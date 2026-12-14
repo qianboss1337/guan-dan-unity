@@ -2591,7 +2591,7 @@ public partial class Main
         public Vector2 Vel;
         public float Life;
         public float Max;
-        public float Diam;
+        public float R;
         public Image Halo;
         public Image Core;
     }

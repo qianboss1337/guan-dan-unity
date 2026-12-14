@@ -23,9 +23,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.0";
+    private const string AppVersion = "V1.1";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
+    // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
+    // 避免内层遮罩缩放时在弹窗外露出灰色边框阶梯）
+    private const float PopupDimAlpha = 0.62f;
 
     private static readonly Color NavyDeep = new Color(0.02f, 0.05f, 0.12f);
     private static readonly Color Navy = new Color(0.04f, 0.10f, 0.22f);
@@ -73,7 +76,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly Dictionary<string, Sprite> ringShapeCache =
         new Dictionary<string, Sprite>();
     private Sprite cutSprite; // 电竞斜切角白图（左上/右下切角）
-    private AudioSource bgmSource;
     private readonly System.Random rng = new System.Random();
 
     private Transform homeLayer;
@@ -206,6 +208,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private bool overlayClosing;
     private GameObject overlayRoot;
     private CanvasGroup overlayGroup;
+    private Image overlayDim;
     private readonly List<RectTransform> dealMyCards =
         new List<RectTransform>();
     private readonly List<RectTransform> dealPiles =
@@ -427,15 +430,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return c;
     }
 
-    private Color StyleCore()
-    {
-        return btnStyle == "esport" ? EsportCore : Jade;
-    }
 
-    private Color StyleRing()
-    {
-        return btnStyle == "esport" ? Neon : Gold;
-    }
 
     private Color StyleFg()
     {
@@ -676,19 +671,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return w / 2f;
     }
 
-    private float WrapHeight(string text, float size, float maxW, float lineH)
-    {
-        if (string.IsNullOrEmpty(text)) return lineH;
-        int lines = 1;
-        float cur = 0f;
-        foreach (char ch in text)
-        {
-            float cw = MeasureText(ch.ToString(), size);
-            if (cur + cw > maxW && cur > 0f) { lines++; cur = cw; }
-            else cur += cw;
-        }
-        return lines * lineH;
-    }
 
     // 逐字折行（照 Godot _wrap：cur+ch 实测超宽才断行）
     private List<string> WrapLines(string text, float size, float maxW)
@@ -1657,6 +1639,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 raw.uvRect = new Rect(0f, (1f - uh) / 2f, 1f, uh);
             }
         }
+        return raw;
+    }
+
+    // 容器内图片：dx/dy 相对容器中心（滚动内容等），勿用 TexImage
+    // 的全屏坐标，否则二次偏移飞到屏外（更新日志表情曾因此不显示）
+    private RawImage TexImageIn(Transform parent, Texture2D tex,
+        float dx, float dy, float w, float h)
+    {
+        var go = new GameObject("Tex", typeof(RectTransform),
+            typeof(RawImage));
+        go.transform.SetParent(parent, false);
+        PlaceIn(go, dx, dy, w, h);
+        var raw = go.GetComponent<RawImage>();
+        raw.texture = tex;
+        raw.raycastTarget = false;
         return raw;
     }
 
@@ -2636,48 +2633,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return new Color(0.35f, 0.38f, 0.45f);
     }
 
-    private void OnCardClicked(Card card)
-    {
-        if (state != "table" || overlay != "" || phase == "dealing") return;
-        if (trustee) { SetTrustee(false); return; }
-        if (!card.Id.HasValue) return;
-        if (selectedIds.Contains(card.Id.Value))
-            selectedIds.Remove(card.Id.Value);
-        else
-            selectedIds.Add(card.Id.Value);
-        RefreshHand();
-        RefreshAction();
-    }
 
-    // 理牌模式点牌：整组未全选时整组选；已整组选中时只留这一张
-    // （Godot 是短按整组/长按单张，这里用点按两段式近似）
-    private void OnGroupedCardClicked(Card card, int col)
-    {
-        if (state != "table" || overlay != "" || phase == "dealing") return;
-        if (trustee) { SetTrustee(false); return; }
-        if (col < 0 || col >= groupedGroups.Count || !card.Id.HasValue) return;
-        var grp = groupedGroups[col];
-        bool allSelected = grp.Cards.Count > 0;
-        foreach (var c in grp.Cards)
-            if (!c.Id.HasValue || !selectedIds.Contains(c.Id.Value))
-                allSelected = false;
-        if (allSelected && grp.Cards.Count > 1)
-        {
-            selectedIds.Clear();
-            selectedIds.Add(card.Id.Value);
-        }
-        else if (allSelected)
-        {
-            selectedIds.Remove(card.Id.Value);
-        }
-        else
-        {
-            foreach (var c in grp.Cards)
-                if (c.Id.HasValue) selectedIds.Add(c.Id.Value);
-        }
-        RefreshHand();
-        RefreshAction();
-    }
 
     private void OnBlankClicked()
     {
@@ -4490,6 +4446,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         overlayT = 1f;
         overlayRoot = null;
         overlayGroup = null;
+        overlayDim = null;
         Clear(overlayLayer);
         if (state == "table")
         {
@@ -4505,10 +4462,20 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         overlayT = 1f;
         overlayRoot = null;
         overlayGroup = null;
+        overlayDim = null;
     }
 
     private void ApplyOverlayAnim()
     {
+        // 遮罩随弹窗淡入/淡出：开 easeOutCubic，关按 0.22s 进度
+        if (overlayDim != null)
+        {
+            float f = overlayClosing
+                ? Mathf.Clamp01(overlayT / 0.22f)
+                : EaseOutCubic(overlayT);
+            overlayDim.color = new Color(0f, 0f, 0f,
+                PopupDimAlpha * f);
+        }
         if (overlayRoot == null) return;
         float e = EaseOutCubic(overlayT);
         float sc = overlayClosing
@@ -4534,14 +4501,22 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         ApplyOverlayAnim();
     }
 
-    // 遮罩按钮：点面板外关闭（面板区由透明挡板/滚动视口挡住）
-    private void DimCloseButton(Image img)
+    // 弹窗统一变暗遮罩：单层、放大到屏外、建在缩放根之外，
+    // 弹窗外整屏均匀变暗且无边框阶梯；onClick 非空时点外关闭
+    // （面板区由透明挡板/滚动视口挡住，不会误关）
+    private Image MakePopupDim(Transform parent, Action onClick = null)
     {
-        img.raycastTarget = true;
-        var btn = img.gameObject.AddComponent<Button>();
-        btn.targetGraphic = img;
-        btn.transition = Selectable.Transition.None;
-        btn.onClick.AddListener(CloseOverlay);
+        var dim = Panel(parent, W / 2f, H / 2f, W + 160f, H + 160f,
+            new Color(0f, 0f, 0f, PopupDimAlpha), false, true);
+        dim.raycastTarget = true;
+        if (onClick != null)
+        {
+            var btn = dim.gameObject.AddComponent<Button>();
+            btn.targetGraphic = dim;
+            btn.transition = Selectable.Transition.None;
+            btn.onClick.AddListener(() => onClick());
+        }
+        return dim;
     }
 
     private void BuildOverlay()
@@ -4552,13 +4527,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         Clear(overlayLayer);
         overlayRoot = null;
         overlayGroup = null;
+        overlayDim = null;
         if (overlay == "settings" || overlay == "rules")
         {
-            // 底遮罩黑 0.45（照 Godot _draw_overlay），点外关闭；
-            // 页遮罩在 BuildSettings/BuildRules 内再叠一层
-            var dim = Panel(overlayLayer, W / 2f, H / 2f, W, H,
-                new Color(0f, 0f, 0f, 0.45f), false, true);
-            DimCloseButton(dim);
+            // 单层变暗遮罩在缩放根之外，点外关闭
+            overlayDim = MakePopupDim(overlayLayer, CloseOverlay);
             overlayRoot = new GameObject("OverlayRoot",
                 typeof(RectTransform), typeof(CanvasGroup));
             overlayRoot.transform.SetParent(overlayLayer, false);
@@ -4569,10 +4542,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             ApplyOverlayAnim();
             return;
         }
-        // 遮罩（吃点击，防点穿到牌桌）
-        var dim2 = Panel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0.01f, 0.08f, 0.12f, 0.55f), false, true);
-        dim2.raycastTarget = true;
+        // 变暗遮罩（吃点击，防点穿到牌桌；联机页重建时同款）
+        overlayDim = MakePopupDim(overlayLayer);
         if (overlay == "lan") BuildLanLobby();
     }
 
@@ -4598,10 +4569,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void BuildSettings()
     {
-        // 遮罩压住首页漂浮牌
-        var dim2 = Panel(overlayRoot.transform, W / 2f, H / 2f, W, H,
-            new Color(0.01f, 0.08f, 0.12f, 0.55f), false, true);
-        DimCloseButton(dim2);
+        // 变暗遮罩已在 BuildOverlay 建于缩放根之外
         float pw = Mathf.Min(800f, W - 48f);
         float ph = Mathf.Min(470f, SafeH - 24f);
         float panelLeft = W / 2f - pw / 2f;
@@ -4630,10 +4598,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float gridH = cellH * 2f + 8f;
         float bgH = 12f + 32f + 8f + gridH + 12f;
         float contentH = 4f + 114f + 10f + 52f + 10f + 52f + 10f +
-            (IsWebExtras() ? 0f : 62f) + bgH + 10f + 30f;
+            (IsWebExtras() ? 0f : 62f) + bgH + 10f;
         float viewTop = panelTop + 54f;
         float viewH = ph - 120f;
-        // 毛玻璃视口底（照 Godot frost 深蓝渐变被双层遮罩压暗后的
+        // 毛玻璃视口底（照 Godot frost 深蓝渐变压暗后的
         // 合成色；标题/关闭区是更亮的裁切带色 (0.03,0.10,0.20)，
         // 故只铺视口区，8 条横带近似竖直渐变）
         for (int i = 0; i < 8; i++)
@@ -4907,16 +4875,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
         y += bgH + 10f;
 
-        // 底部说明（两行，12pt 居中）
-        foreach (string ln in WrapLines(
-            "滑杆同时缩放出牌操作组和四位玩家的倒计时闹钟，操作组固定居中、己方回合才显示。",
-            12f, iw - 16f))
-        {
-            Label(content, ln, 12f, WithA(Cream, 0.65f), W / 2f, y + 8f,
-                iw - 16f, 16);
-            y += 15f;
-        }
-
         // 标题头（饰线 seg=iw/2-54，◆ 在中心±42）
         float hy = panelTop + 29f;
         float seg = iw / 2f - 54f;
@@ -5042,13 +5000,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         handleArea.transform.SetParent(go.transform, false);
         Full(handleArea);
         var haRt = handleArea.GetComponent<RectTransform>();
-        haRt.offsetMin = new Vector2(14f, 0f);
-        haRt.offsetMax = new Vector2(-14f, 0f);
+        // Slider 会把 handle 纵向锚点拉满父高，父高须等于圆钮直径 26
+        haRt.offsetMin = new Vector2(14f, 7f);
+        haRt.offsetMax = new Vector2(-14f, -7f);
         var handleGo = new GameObject("Handle", typeof(RectTransform),
             typeof(Image));
         handleGo.transform.SetParent(handleArea.transform, false);
         var handleRt = handleGo.GetComponent<RectTransform>();
-        handleRt.sizeDelta = new Vector2(26f, 26f);
+        handleRt.sizeDelta = new Vector2(26f, 0f); // 高由锚点拉满 26，照 Godot 半径13
         var handleImg = handleGo.GetComponent<Image>();
         handleImg.sprite = circleSprite;
         handleImg.color = Color.white;
@@ -5135,9 +5094,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void BuildRules()
     {
-        var dim2 = Panel(overlayRoot.transform, W / 2f, H / 2f, W, H,
-            new Color(0f, 0f, 0f, 0.55f), false, true);
-        DimCloseButton(dim2);
+        // 变暗遮罩已在 BuildOverlay 建于缩放根之外
         float pw = Mathf.Min(720f, W - 48f);
         float ph = SafeH - 36f;
         float panelLeft = W / 2f - pw / 2f;
@@ -5208,9 +5165,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         phase = "settlement";
         Clear(overlayLayer);
-        var dim = Panel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0f, 0f, 0f, 0.5f), false, true);
-        dim.raycastTarget = true;
+        overlayDim = MakePopupDim(overlayLayer);
         float pw = Mathf.Min(560f, W - 48f);
         // 正文按 16pt / pw-72 实测折行，动态高 174+min(行*25, 0.42SafeH)
         var lines = new List<string>();
@@ -5705,10 +5660,23 @@ public class PressScale : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
 }
 
 public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
-    IEndDragHandler
+    IEndDragHandler, IPointerDownHandler, IPointerUpHandler
 {
     public Main Main;
     public bool Dragging { get; private set; }
+    // 静止按住也算抓住（高亮微弹、暂停漂移），松开恢复
+    public bool Pressed { get; private set; }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        Pressed = true;
+        transform.SetAsLastSibling();
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        Pressed = false;
+    }
 
     public void OnBeginDrag(PointerEventData eventData)
     {

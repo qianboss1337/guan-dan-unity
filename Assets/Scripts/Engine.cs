@@ -1340,8 +1340,9 @@ public static class GuandanEngine
     /// <summary>
     /// 一键理牌：返回列数组，每列含 Cards/Label/Type/Name/MainRank/
     /// Power/Count/IsBomb，强组合在左、单张在右，组内已排序。
-    /// 提取优先级（v2.0.21）：天王炸 → 6+ 炸 → 同花顺 → 5 炸 → 4 炸 →
-    /// 钢板 → 三连对 → 顺子 → 三带二 → 三张 → 对子 → 单张。
+    /// 提取优先级：天王炸 → 6+ 炸 → 同花顺 → 5 炸 → 4 炸 →
+    /// 三带二 → 三连对 → 顺子 → 三张 → 对子 → 单张。
+    /// 默认不组合钢板（连续三张留作三带二/三张，出牌与提示仍可出钢板）。
     /// </summary>
     public static List<GroupColumn> GroupHand(IList<Card> hand, object levelRank)
     {
@@ -1365,6 +1366,35 @@ public static class GuandanEngine
         return outList;
     }
 
+    // 理牌组三带二时整组取牌：三张/对子须把该点数在牌池里取完，
+    // 不从另一组三张里拆两张凑对（33344455 应组 44455+333，
+    // 而不是 44433+55+3；只有 333444 时保留两组三张，不硬凑）。
+    // 逢人配补齐（对子+逢人配成三张、单张+逢人配成对子）仍可组。
+    private static bool FullKeepsWholeRanks(List<ICard> cs,
+        List<ICard> pool, int level)
+    {
+        Dictionary<int, int> poolCount = new Dictionary<int, int>();
+        foreach (ICard c in pool)
+        {
+            if (c.Joker != 0 || IsWildI(c, level)) continue;
+            poolCount[c.Rank] =
+                (poolCount.ContainsKey(c.Rank) ? poolCount[c.Rank] : 0) + 1;
+        }
+        Dictionary<int, int> taken = new Dictionary<int, int>();
+        foreach (ICard c in cs)
+        {
+            if (c.Joker != 0 || IsWildI(c, level)) continue;
+            taken[c.Rank] =
+                (taken.ContainsKey(c.Rank) ? taken[c.Rank] : 0) + 1;
+        }
+        foreach (KeyValuePair<int, int> kv in taken)
+        {
+            int inPool = poolCount.ContainsKey(kv.Key) ? poolCount[kv.Key] : 0;
+            if (kv.Value != inPool) return false;
+        }
+        return true;
+    }
+
     private static List<List<ICard>> GroupCardsI(List<ICard> hand, int level)
     {
         if (hand.Count == 0) return new List<List<ICard>>();
@@ -1373,9 +1403,9 @@ public static class GuandanEngine
         {
             new object[] { "jokerBomb", 4, 4 }, new object[] { "bomb", 6, 12 },
             new object[] { "sflush", 5, 5 }, new object[] { "bomb", 5, 5 },
-            new object[] { "bomb", 4, 4 }, new object[] { "trioSeq", 6, 6 },
+            new object[] { "bomb", 4, 4 }, new object[] { "full", 5, 5 },
             new object[] { "pairSeq", 6, 6 }, new object[] { "straight", 5, 5 },
-            new object[] { "full", 5, 5 }, new object[] { "trio", 3, 3 },
+            new object[] { "trio", 3, 3 },
             new object[] { "pair", 2, 2 }, new object[] { "single", 1, 1 },
         };
         List<ICard> pool = new List<ICard>(hand);
@@ -1398,6 +1428,9 @@ public static class GuandanEngine
                     List<ICard> cs = entry.Cards;
                     ComboInfo info = entry.Info;
                     if (info.Type != stageType || cs.Count < stageMin || cs.Count > stageMax)
+                        continue;
+                    if (stageType == "full"
+                        && !FullKeepsWholeRanks(cs, pool, level))
                         continue;
                     int wilds = 0;
                     foreach (ICard c in cs) if (IsWildI(c, level)) wilds++;
@@ -1492,10 +1525,10 @@ public static class GuandanEngine
         return outTiers;
     }
 
-    /// <summary>拆牌代价（v2.0.32）：候选部分动了某个成型组合列就按组合价值罚分；
-    /// 整组出/整组拼组/散牌不罚。逢人配另计小价；三带二带王对计大价。</summary>
-    private static int BreakPenalty(List<ICard> cards, GroupedTiers grouped,
-        ComboInfo info, int level)
+    /// <summary>结构拆损：候选只取走某个成型组合列的一部分时，按被拆
+    /// 组合的价值罚分；整组出/散牌为 0。</summary>
+    private static int StructuralBreakPenalty(List<ICard> cards,
+        GroupedTiers grouped)
     {
         Dictionary<int, int> taken = new Dictionary<int, int>();
         foreach (ICard c in cards)
@@ -1509,6 +1542,15 @@ public static class GuandanEngine
             GroupTier g = grouped.Groups[kv.Key];
             if (g.Count > 1 && kv.Value < g.Count) penalty += g.Tier;
         }
+        return penalty;
+    }
+
+    /// <summary>拆牌代价（v2.0.32）：候选部分动了某个成型组合列就按组合价值罚分；
+    /// 整组出/整组拼组/散牌不罚。逢人配另计小价；三带二带王对计大价。</summary>
+    private static int BreakPenalty(List<ICard> cards, GroupedTiers grouped,
+        ComboInfo info, int level)
+    {
+        int penalty = StructuralBreakPenalty(cards, grouped);
         int wildUsed = 0;
         int jokerUsed = 0;
         foreach (ICard c in cards)
@@ -1582,6 +1624,42 @@ public static class GuandanEngine
         return best;
     }
 
+    private static string IdKey(List<ICard> cards)
+    {
+        List<int> ids = new List<int>();
+        foreach (ICard c in cards) ids.Add(c.Id);
+        ids.Sort();
+        return string.Join(",", ids);
+    }
+
+    /// <summary>提示候选补齐理牌的整列组合：GenCombos 按散牌优先取牌，
+    /// 同点数有散牌时顺子/连对等候选会拿散牌拼、只动成型列的一部分，
+    /// 反被计拆损，整列原样出的候选反而不存在。把每列（2 张以上）
+    /// 原样加入候选，提示才能优先整组出。</summary>
+    private static List<Cand> WithGroupedCandidates(List<Cand> cands,
+        List<ICard> hand, GroupedTiers grouped, int level)
+    {
+        List<Cand> outList = new List<Cand>(cands);
+        HashSet<string> seen = new HashSet<string>();
+        foreach (Cand c in cands) seen.Add(IdKey(c.Cards));
+        Dictionary<int, ICard> byId = new Dictionary<int, ICard>();
+        foreach (ICard c in hand) byId[c.Id] = c;
+        foreach (GroupTier g in grouped.Groups)
+        {
+            if (g.Count <= 1) continue;
+            List<ICard> cards = new List<ICard>();
+            foreach (int id in g.Ids)
+                if (byId.ContainsKey(id)) cards.Add(byId[id]);
+            if (cards.Count != g.Count) continue;
+            if (seen.Contains(IdKey(cards))) continue;
+            ComboInfo info = ClassifyI(cards, level);
+            if (info == null) continue;
+            seen.Add(IdKey(cards));
+            outList.Add(new Cand { Cards = cards, Info = info });
+        }
+        return outList;
+    }
+
     private static List<List<ICard>> DedupSorted(List<Cand> cands, GroupedTiers grouped,
         int level, bool lead, Func<Cand, int> extra = null)
     {
@@ -1591,6 +1669,14 @@ public static class GuandanEngine
             int score = lead
                 ? LeadScore(c.Cards, grouped, c.Info, level)
                 : FollowCost(c.Cards, grouped, c.Info, level);
+            // 提示领出不主动拆组合：LeadScore 的牌型偏好差最大约 40000
+            // （三带二 pref0 vs 单张 pref4），拆一列顺子只罚 2500*3，
+            // 三带二拆两列顺子仍排在散牌/整组前面。提示排序再按结构
+            // 拆损重罚（拆顺子 +40000、拆对子 +9600），使任何拆组合
+            // 的候选都排在散牌与整组之后；连点轮换仍可翻到它。
+            // 只影响提示列表顺序，不改 AI 的 LeadScore 决策。
+            if (lead)
+                score += StructuralBreakPenalty(c.Cards, grouped) * 16;
             if (extra != null) score += extra(c);
             scored.Add(new KeyValuePair<Cand, int>(c, score));
         }
@@ -1752,7 +1838,8 @@ public static class GuandanEngine
     private static List<List<ICard>> HintI(List<ICard> hand, ComboInfo last, int level)
     {
         Candidates res = CandidatesOf(hand, level);
-        List<Cand> cands = res.Cands;
+        List<Cand> cands = WithGroupedCandidates(res.Cands, hand,
+            res.Grouped, level);
         if (last != null)
             cands = cands.FindAll(c => CanBeatI(c.Info, last));
         if (cands.Count == 0) return new List<List<ICard>>();
@@ -1778,8 +1865,9 @@ public static class GuandanEngine
         string passAdvice = "";
         string note = "";
         Candidates res = CandidatesOf(hand, level);
-        List<Cand> allCands = res.Cands;
         GroupedTiers grouped = res.Grouped;
+        List<Cand> allCands = WithGroupedCandidates(res.Cands, hand,
+            grouped, level);
         if (allCands.Count == 0)
             return MakeAdvice(combosI, passAdvice, note, level);
         List<Cand> finishing = allCands.FindAll(c =>
@@ -1874,9 +1962,9 @@ public static class GuandanEngine
 
     /// <summary>
     /// 智能提示（Swift AI.hintAdvice）：Combos 由小到大、PassAdvice（无组合时
-    /// 建议文案）、Note。跟牌最小管牌、连点轮换、不轻易拆炸弹/同花顺
-    /// （散牌先行）、队友正赢建议不出、对手残局封堵、队友剩少牌送小牌、
-    /// 一手走完优先。
+    /// 建议文案）、Note。跟牌最小管牌、连点轮换、领出不主动拆组合
+    /// （散牌/整组先行，拆组合的候选排在后面轮换）、队友正赢建议不出、
+    /// 对手残局封堵、队友剩少牌送小牌、一手走完优先。
     /// </summary>
     public static HintAdvice HintAdvice(IList<Card> hand, object prev, object levelRank,
         AiContext context = null)

@@ -45,6 +45,7 @@ public partial class Main
     private bool extrasInited;
     private Transform extrasStatusLayer;
     private Transform extrasParticleLayer;
+    private Transform extrasSnowLayer;
     private Transform extrasAnnounceLayer;
     private Transform extrasUpdateLayer;
     private Transform extrasLaunchLayer;
@@ -203,9 +204,11 @@ public partial class Main
 
         // 层序：状态栏移到 overlay 之下（浮层/结算打开时被遮罩
         // 压暗、不隐藏，照 Godot dyn 层在 overlay 层之下）；
-        // 粒子 < 版本公告 < 更新弹窗 < 启动动画在最上
+        // 下雪/金粒子挂 homeLayer 内（雪在背景之上、UI 之下；
+        // 金粒子在漂浮牌之下，拖尾不盖牌面），见 EnsureHomeFxLayers；
+        // 版本公告 < 更新弹窗 < 启动动画在最上
         extrasStatusLayer = MakeLayer(canvasRoot, "ExtrasStatus");
-        extrasParticleLayer = MakeLayer(canvasRoot, "ExtrasParticles");
+        EnsureHomeFxLayers();
         extrasAnnounceLayer = MakeLayer(canvasRoot, "ExtrasAnnounce");
         extrasUpdateLayer = MakeLayer(canvasRoot, "ExtrasUpdate");
         extrasLaunchLayer = MakeLayer(canvasRoot, "ExtrasLaunch");
@@ -353,6 +356,8 @@ public partial class Main
                 if (!Mathf.Approximately(scroll.scrollSensitivity, 46f))
                     scroll.scrollSensitivity = 46f;
 
+        EnsureHomeFxLayers();
+        UpdateSnow(dt);
         UpdateGoldParticles(dt);
         UpdateUpdateCheck(dt);
 
@@ -2075,7 +2080,8 @@ public partial class Main
     }
 
     // 轮询 FloatCardDrag 状态实现拖动高亮/粒子/甩出（不改 Main.cs
-    // 里的 FloatCardDrag）：拖动中每移动 6pt 在牌中心撒 3 颗金粒子，
+    // 里的 FloatCardDrag）：拖动中每移动 6pt 在牌尾（移动反方向
+    // 的牌边外）撒 3 颗金粒子拖尾，不撒在牌面上，
     // 速度按 0.55/0.45 平滑，松手封顶 240、太慢给随机 32–50
     private void PollFloatDrag()
     {
@@ -2108,8 +2114,11 @@ public partial class Main
                 }
                 if (Vector2.Distance(pos, floatLastSpawnPos[i]) >= 6f)
                 {
+                    Vector2 dir = floatDragVel[i];
+                    if (dir.magnitude < 1f)
+                        dir = pos - floatLastSpawnPos[i];
                     floatLastSpawnPos[i] = pos;
-                    SpawnGoldParticles(pos, 3);
+                    SpawnGoldParticles(pos, dir, 3);
                 }
             }
             else if (!dragging && floatWasDragging[i])
@@ -2337,8 +2346,123 @@ public partial class Main
         }
     }
 
+    // 首页特效层：下雪在背景图之上、标题/按钮/漂浮牌之下；
+    // 金粒子拖尾在漂浮牌之下（牌面遮住粒子，不盖在牌上）。
+    // BuildHome 的 Clear(homeLayer) 会销毁这两层，引用变假 null，
+    // 这里每帧自检重建并清掉已销毁的粒子引用。
+    private void EnsureHomeFxLayers()
+    {
+        if (homeLayer == null) return;
+        if (extrasSnowLayer == null)
+        {
+            snowflakes.Clear();
+            extrasSnowLayer = MakeLayer(homeLayer, "ExtrasSnow");
+            BuildSnow();
+        }
+        else if (extrasSnowLayer.parent != homeLayer)
+            extrasSnowLayer.SetParent(homeLayer, false);
+        if (extrasParticleLayer == null)
+        {
+            goldParticles.Clear();
+            goldParticlePool.Clear();
+            extrasParticleLayer = MakeLayer(homeLayer, "ExtrasParticles");
+        }
+        else if (extrasParticleLayer.parent != homeLayer)
+            extrasParticleLayer.SetParent(homeLayer, false);
+
+        // 雪层紧贴背景（homeLayer 第 0 个子节点）之上
+        int snowIdx = homeLayer.childCount > 1 ? 1 : 0;
+        if (extrasSnowLayer.GetSiblingIndex() != snowIdx)
+            extrasSnowLayer.SetSiblingIndex(snowIdx);
+
+        // 金粒子层移到第一张漂浮牌之前
+        int want = homeLayer.childCount;
+        for (int i = 0; i < floatCards.Count; i++)
+        {
+            var rt = floatCards[i];
+            if (rt != null && rt.parent == homeLayer)
+                want = Mathf.Min(want, rt.GetSiblingIndex());
+        }
+        int cur = extrasParticleLayer.GetSiblingIndex();
+        if (cur > want)
+            extrasParticleLayer.SetSiblingIndex(want);
+        else if (cur < want - 1)
+            extrasParticleLayer.SetSiblingIndex(want - 1);
+    }
+
+    // ------------------------------------------------------------ 下雪
+    // 首页背景下雪：90 片雪花缓降 + 左右摇摆，大小/速度/透明度
+    // 随机，落出底部从顶部重新落。只在首页更新，雪层在 UI 之下
+    // 不挡按钮与漂浮牌，raycastTarget 关不吃点击。
+    private class Snowflake
+    {
+        public Image Img;
+        public Vector2 Pos;
+        public float Speed;
+        public float SwayAmp;
+        public float SwayFreq;
+        public float Phase;
+        public float R;
+        public float Alpha;
+    }
+
+    private readonly List<Snowflake> snowflakes =
+        new List<Snowflake>();
+
+    private void BuildSnow()
+    {
+        for (int i = 0; i < 90; i++)
+        {
+            var go = new GameObject("Snowflake",
+                typeof(RectTransform), typeof(Image));
+            go.transform.SetParent(extrasSnowLayer, false);
+            var img = go.GetComponent<Image>();
+            img.sprite = circleSprite;
+            img.raycastTarget = false;
+            var f = new Snowflake
+            {
+                Img = img,
+                Pos = new Vector2(ExtrasRand(0f, W),
+                    ExtrasRand(0f, H)),
+                Speed = ExtrasRand(22f, 58f),
+                SwayAmp = ExtrasRand(8f, 26f),
+                SwayFreq = ExtrasRand(0.5f, 1.4f),
+                Phase = ExtrasRand(0f, Mathf.PI * 2f),
+                R = ExtrasRand(1.2f, 3.6f),
+            };
+            f.Alpha = Mathf.Lerp(0.35f, 0.9f,
+                (f.R - 1.2f) / 2.4f);
+            // 先定位上色再显示，避免默认居中白圆闪一帧
+            Place(go, f.Pos.x, f.Pos.y, f.R * 2f, f.R * 2f);
+            img.color = new Color(1f, 1f, 1f, f.Alpha);
+            snowflakes.Add(f);
+        }
+    }
+
+    private void UpdateSnow(float dt)
+    {
+        if (state != "home" || extrasSnowLayer == null) return;
+        for (int i = 0; i < snowflakes.Count; i++)
+        {
+            var f = snowflakes[i];
+            if (f.Img == null) continue;
+            f.Pos.y += f.Speed * dt;
+            if (f.Pos.y > H + 6f)
+            {
+                f.Pos.y = -6f;
+                f.Pos.x = ExtrasRand(0f, W);
+            }
+            float drawX = f.Pos.x +
+                Mathf.Sin(Time.time * f.SwayFreq + f.Phase) *
+                f.SwayAmp;
+            Place(f.Img.gameObject, drawX, f.Pos.y,
+                f.R * 2f, f.R * 2f);
+        }
+    }
+
     // ------------------------------------------------------------ 金粒子
-    // 照 _spawn_particles + 绘制：每次 3 颗、散布 ±0.36×牌宽、
+    // 照 _spawn_particles + 绘制：每次 3 颗、沿牌尾横向散布
+    // ±0.36×牌宽、
     // 初速 x ±14 / y -26..2、半径 1.8–4.2、寿命 0.65–1.1，
     // 上限 240 颗丢最旧；光晕半径 2.4r 透明度 0.3a + 核心 r，
     // a=(1-prog)²，半径随寿命缩 55%，绘制 y 另加 18×life² 下落
@@ -2358,10 +2482,21 @@ public partial class Main
     private readonly List<GoldParticle> goldParticlePool =
         new List<GoldParticle>();
 
-    public void SpawnGoldParticles(Vector2 posPt, int n)
+    // posPt 为牌中心，dirPt 为拖动方向：粒子生在牌尾（反方向
+    // 牌边外）形成拖尾，不生在牌面上；层级也在漂浮牌之下。
+    public void SpawnGoldParticles(Vector2 posPt, Vector2 dirPt, int n)
     {
         if (!extrasInited) return;
+        EnsureHomeFxLayers();
         float cw = FloatCardWExtras();
+        float ch = cw * 1.42f;
+        Vector2 dir = dirPt.magnitude > 0.01f
+            ? dirPt.normalized : Vector2.up;
+        Vector2 perp = new Vector2(-dir.y, dir.x);
+        // 牌中心到尾边沿拖动方向的距离（拖动放大 1.14）
+        float tail = (Mathf.Abs(dir.x) * cw / 2f +
+            Mathf.Abs(dir.y) * ch / 2f) * 1.14f;
+        Vector2 tailPos = posPt - dir * (tail + 4f);
         for (int i = 0; i < n; i++)
         {
             GoldParticle p;
@@ -2376,10 +2511,11 @@ public partial class Main
                 p.Halo = MakeParticleImage();
                 p.Core = MakeParticleImage();
             }
-            p.Pos = posPt + new Vector2(ExtrasRand(-0.36f, 0.36f),
-                ExtrasRand(-0.36f, 0.36f)) * cw;
+            p.Pos = tailPos +
+                perp * ExtrasRand(-0.36f, 0.36f) * cw -
+                dir * ExtrasRand(0f, 10f);
             p.Vel = new Vector2(ExtrasRand(-14f, 14f),
-                ExtrasRand(-26f, 2f));
+                ExtrasRand(-26f, 2f)) - dir * 18f;
             p.Life = 0f;
             p.Max = ExtrasRand(0.65f, 1.1f);
             p.R = ExtrasRand(1.8f, 4.2f);

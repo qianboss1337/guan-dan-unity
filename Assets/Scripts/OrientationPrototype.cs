@@ -31,7 +31,7 @@ public class OrientationPrototype : MonoBehaviour
         bgRect.anchorMax = Vector2.one;
         bgRect.offsetMin = Vector2.zero;
         bgRect.offsetMax = Vector2.zero;
-        bgGo.GetComponent<RawImage>().texture = Resources.Load<Texture2D>("TableBg");
+        bgGo.GetComponent<RawImage>().texture = Resources.Load<Texture2D>("TableBgOval1");
 
         var labelGo = new GameObject("Label", typeof(RectTransform), typeof(Text));
         labelGo.transform.SetParent(canvasGo.transform, false);

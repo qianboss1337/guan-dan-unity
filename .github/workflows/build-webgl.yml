@@ -1,0 +1,39 @@
+name: build-webgl
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode binary assets
+        run: |
+          for f in Assets/Resources/*.b64; do
+            base64 -D -i "$f" -o "${f%.b64}"
+            rm "$f"
+          done
+          ls -lh Assets/Resources/
+      - uses: buildalon/unity-setup@v3
+        with:
+          build-targets: WebGL
+      - uses: buildalon/activate-unity-license@v3
+        with:
+          license: 'personal'
+          username: ${{ secrets.UNITY_EMAIL }}
+          password: ${{ secrets.UNITY_PASSWORD }}
+      - uses: buildalon/unity-action@v4
+        name: Build WebGL
+        with:
+          build-target: WebGL
+          log-name: WebGL-Build
+          args: -quit -batchmode -nographics -executeMethod BuildWebGL.Build
+      - name: List WebGL output
+        run: |
+          ls -lhR build/WebGL | head -50
+          du -sh build/WebGL
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YiQiLaiGuanDan-webgl
+          path: build/WebGL

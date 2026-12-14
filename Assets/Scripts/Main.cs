@@ -1965,7 +1965,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 {
                     ClickHaptic();
                     if (web)
-                        Application.OpenURL(
+                        OpenExternalUrl(
                             "https://github.com/qianboss1337/guan-dan-unity/releases/latest");
                     else
                         LanOpenLobby();

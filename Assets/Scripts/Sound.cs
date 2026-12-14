@@ -15,8 +15,10 @@
 //    UnityWebRequestMultimedia 解 MP3（Unity 无内存 MP3 解码 API），
 //    缓存上限 256 条 FIFO 淘汰；串行队列上限 24 条超限丢最旧，
 //    一条播完才播下一条，另有 ms+1.5s 看门狗防卡死。
-//  · 震动：安卓走 Vibrator 按毫秒震，iOS 走 Handheld.Vibrate()
-//    （系统固定时长，durationMs 仅安卓生效）。
+//  · 震动：安卓走 Vibrator 按毫秒震；iOS 走原生插件 Haptic.mm 的
+//    UIImpactFeedbackGenerator 按时长分档轻震（25ms light、60ms
+//    medium，对齐 Godot vibrate_handheld；不用 Handheld.Vibrate()
+//    的系统固定长震）。
 // 所有资源缺失/解析失败时静默降级，绝不崩溃（同 iOS/Godot 版）。
 //
 // 用法（主逻辑集成时）：
@@ -30,6 +32,9 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+#if UNITY_IOS && !UNITY_EDITOR
+using System.Runtime.InteropServices;
+#endif
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -297,7 +302,15 @@ public class GuandanSound : MonoBehaviour
     /// <summary>发牌：落桌轻响。</summary>
     public void DealLand() { Play("deal_land"); }
 
-    /// <summary>轻震动。安卓按毫秒震；iOS 系统固定时长；桌面/WebGL 无效。</summary>
+#if UNITY_IOS && !UNITY_EDITOR
+    // Assets/Plugins/iOS/Haptic.mm：UIImpactFeedbackGenerator 轻震，
+    // 25ms light / 60ms medium（对齐 Godot vibrate_handheld）。
+    [DllImport("__Internal")]
+    static extern void YiQiLaiGuanDanHaptic(int durationMs);
+#endif
+
+    /// <summary>轻震动。安卓按毫秒震；iOS 走原生插件按时长分档轻震
+    /// （25ms light、60ms medium）；桌面/WebGL 无效。</summary>
     public void Haptic(int durationMs = 25)
     {
         if (!VibOn) return;
@@ -315,7 +328,8 @@ public class GuandanSound : MonoBehaviour
         }
         catch (Exception) { /* 静默降级 */ }
 #elif UNITY_IOS && !UNITY_EDITOR
-        Handheld.Vibrate();
+        try { YiQiLaiGuanDanHaptic(durationMs); }
+        catch (Exception) { /* 静默降级 */ }
 #endif
     }
 

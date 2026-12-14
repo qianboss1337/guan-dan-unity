@@ -1060,6 +1060,10 @@ public partial class Main
     {
         if (IsWebExtras()) return 0f;
         GlassRow(parent, cx, cy, w, 52f);
+        // 整行可点（照 Godot _add_btn 整行 rect），命中层在按钮下，
+        // 点按钮本体走 Btn 按压反馈、点行内其余处走这里
+        HitButton(parent, cx, cy, w, 52f,
+            () => { ClickHaptic(); CheckUpdateManual(); });
         float left = cx - w / 2f;
         SettingsIcon(parent, left + 30f, cy, "restart");
         LabelLeft(parent, "检查更新", 16, Cream, left + 56f, cy - 7f);
@@ -1586,44 +1590,7 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.1.4", Current = true,
-            Items = new[] { new[] { "🧭", "彻底修复屏幕双翻" } },
-        },
-        new ChangelogSection
-        {
-            Version = "V1.1.3", Current = false,
-            Items = new[]
-            {
-                new[] { "🧭", "修复APP启动方向" },
-                new[] { "🌀",
-                    "首页添加陀螺仪，漂浮牌可根据手机倾斜移动（漂浮牌可按住拖动）" },
-            },
-        },
-        new ChangelogSection
-        {
-            Version = "V1.1.2", Current = false,
-            Items = new[] { new[] { "🖼️", "加入了3套首页主题" } },
-        },
-        new ChangelogSection
-        {
-            Version = "V1.1.1", Current = false,
-            Items = new[]
-            {
-                new[] { "🎨", "加入了2套局内按钮风格" },
-                new[] { "🛠️", "本次更新修复了一些已知bug" },
-            },
-        },
-        new ChangelogSection
-        {
-            Version = "V1.1", Current = false,
-            Items = new[]
-            {
-                new[] { "📶", "局域网联机上线，同 WiFi 建房与好友同桌" },
-            },
-        },
-        new ChangelogSection
-        {
-            Version = "V1.0", Current = false,
+            Version = "V1.0", Current = true,
             Items = new[] { new[] { "🎉", "一起来掼蛋 V1.0 首发" } },
         },
     };
@@ -1945,12 +1912,7 @@ public partial class Main
 
         string[][] items =
         {
-            new[] { "🧭", "修复APP启动方向" },
-            new[]
-            {
-                "🌀",
-                "首页添加陀螺仪，漂浮牌可根据手机倾斜移动（漂浮牌可按住拖动）",
-            },
+            new[] { "🎉", "一起来掼蛋 V1.0 首发" },
         };
         for (int idx = 0; idx < items.Length; idx++)
         {

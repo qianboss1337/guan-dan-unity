@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.1.4";
+    private const string AppVersion = "V1.0";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
 
@@ -68,7 +68,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Sprite roundedSprite;
     private Sprite circleSprite;
     private readonly Dictionary<int, Sprite> roundedCache = new Dictionary<int, Sprite>();
-    private Sprite gradSprite; // 竖直渐变白图（上白下灰），tint 后得渐变芯/边
+    private readonly Dictionary<string, Sprite> gradCache =
+        new Dictionary<string, Sprite>();
+    private readonly Dictionary<string, Sprite> ringShapeCache =
+        new Dictionary<string, Sprite>();
     private Sprite cutSprite; // 电竞斜切角白图（左上/右下切角）
     private AudioSource bgmSource;
     private readonly System.Random rng = new System.Random();
@@ -246,7 +249,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         roundedSprite = RoundedSprite(10f);
         circleSprite = MakeCircleSprite();
-        gradSprite = MakeGradientSprite();
         cutSprite = MakeCutSprite();
         LoadSettings();
         ComputeSafe();
@@ -483,20 +485,154 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return sp;
     }
 
-    private Sprite MakeGradientSprite()
+    // 竖直渐变圆角图（照 Godot _grad_rect：顶/底色逐行 lerp，
+    // alpha 含圆角形状；9-slice 边框 = 半径，中心拉伸）
+    private Sprite GradRoundedSprite(Color top, Color bottom, float radius)
     {
+        float r = Mathf.Clamp(radius, 0.5f, 60f);
+        string key = "gr" + ColorUtility.ToHtmlStringRGBA(top) +
+            ColorUtility.ToHtmlStringRGBA(bottom) + "_" +
+            Mathf.RoundToInt(r * 2f);
+        Sprite sp;
+        if (gradCache.TryGetValue(key, out sp)) return sp;
         const int size = 128;
-        var tex = new Texture2D(4, size, TextureFormat.RGBA32, false);
-        var px = new Color[4 * size];
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
         for (int y = 0; y < size; y++)
         {
-            float v = 0.52f + 0.48f * (y / (float)(size - 1)); // 底暗顶亮
-            for (int x = 0; x < 4; x++) px[y * 4 + x] = new Color(v, v, v, 1f);
+            Color col = Color.Lerp(bottom, top, y / (float)(size - 1));
+            float baseA = col.a;
+            for (int x = 0; x < size; x++)
+            {
+                float dx = Mathf.Max(Mathf.Abs(x - size / 2f + 0.5f) -
+                    (size / 2f - r * 2f), 0f);
+                float dy = Mathf.Max(Mathf.Abs(y - size / 2f + 0.5f) -
+                    (size / 2f - r * 2f), 0f);
+                float d = Mathf.Sqrt(dx * dx + dy * dy);
+                col.a = baseA * Mathf.Clamp01(r * 2f - d + 0.5f);
+                px[y * size + x] = col;
+            }
         }
         tex.SetPixels(px);
         tex.Apply();
-        return Sprite.Create(tex, new Rect(0, 0, 4, size),
-            new Vector2(0.5f, 0.5f), 100f);
+        int border = Mathf.RoundToInt(r * 2f);
+        sp = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 200f, 0, SpriteMeshType.FullRect,
+            new Vector4(border, border, border, border));
+        gradCache[key] = sp;
+        return sp;
+    }
+
+    // 竖直渐变斜切图（电竞芯：左上/右下切角 cut，渐变同上）
+    private Sprite CutGradSprite(Color top, Color bottom, float cut)
+    {
+        float c = Mathf.Clamp(cut, 1f, 30f);
+        string key = "cg" + ColorUtility.ToHtmlStringRGBA(top) +
+            ColorUtility.ToHtmlStringRGBA(bottom) + "_" +
+            Mathf.RoundToInt(c * 2f);
+        Sprite sp;
+        if (gradCache.TryGetValue(key, out sp)) return sp;
+        const int size = 128;
+        float ct = c * 2f; // 2x 超采样
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        {
+            Color col = Color.Lerp(bottom, top, y / (float)(size - 1));
+            float baseA = col.a;
+            for (int x = 0; x < size; x++)
+            {
+                float a = 1f;
+                if (x < ct && size - 1 - y < ct)
+                    a = Mathf.Clamp01((x + (size - 1 - y) - ct) / 1.414f + 0.5f);
+                if (size - 1 - x < ct && y < ct)
+                    a = Mathf.Clamp01(((size - 1 - x) + y - ct) / 1.414f + 0.5f);
+                col.a = baseA * a;
+                px[y * size + x] = col;
+            }
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        int border = Mathf.RoundToInt(ct);
+        sp = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 200f, 0, SpriteMeshType.FullRect,
+            new Vector4(border, border, border, border));
+        gradCache[key] = sp;
+        return sp;
+    }
+
+    // 圆角描边环（只有边、中心透明：半透明芯下不能垫实心边框图，
+    // 否则边色透过芯把整行染成边色，如玻璃行/风格段未选态）
+    private Sprite RoundedRingSprite(float radius, float thickness)
+    {
+        float r = Mathf.Clamp(radius, 0.5f, 60f);
+        string key = "rr" + Mathf.RoundToInt(r * 2f) + "_" +
+            Mathf.RoundToInt(thickness * 2f);
+        Sprite sp;
+        if (ringShapeCache.TryGetValue(key, out sp)) return sp;
+        const int size = 128;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = Mathf.Max(Mathf.Abs(x - size / 2f + 0.5f) -
+                (size / 2f - r * 2f), 0f);
+            float dy = Mathf.Max(Mathf.Abs(y - size / 2f + 0.5f) -
+                (size / 2f - r * 2f), 0f);
+            float d = Mathf.Sqrt(dx * dx + dy * dy);
+            float a = Mathf.Clamp01(r * 2f - d + 0.5f) -
+                Mathf.Clamp01(r * 2f - thickness * 2f - d + 0.5f);
+            px[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(a));
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        int border = Mathf.RoundToInt(r * 2f);
+        sp = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 200f, 0, SpriteMeshType.FullRect,
+            new Vector4(border, border, border, border));
+        ringShapeCache[key] = sp;
+        return sp;
+    }
+
+    // 斜切描边环（电竞段边，中心透明同上）
+    private Sprite CutRingSprite(float cut, float thickness)
+    {
+        float c = Mathf.Clamp(cut, 1f, 30f);
+        string key = "cr" + Mathf.RoundToInt(c * 2f) + "_" +
+            Mathf.RoundToInt(thickness * 2f);
+        Sprite sp;
+        if (ringShapeCache.TryGetValue(key, out sp)) return sp;
+        const int size = 128;
+        float ct = c * 2f;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            // 到斜切边的有符号距离（左上/右下两条斜边取小者）
+            float dTl = (x + (size - 1 - y) - ct) / 1.414f;
+            float dBr = ((size - 1 - x) + y - ct) / 1.414f;
+            float d = Mathf.Min(dTl, dBr);
+            float a = Mathf.Clamp01(d + 0.5f) -
+                Mathf.Clamp01(d - thickness * 2f + 0.5f);
+            // 直边（上/右/下/左）同样留环
+            float edge = Mathf.Min(Mathf.Min(x, size - 1 - x),
+                Mathf.Min(y, size - 1 - y));
+            a = Mathf.Max(a, Mathf.Clamp01(edge + 0.5f) -
+                Mathf.Clamp01(edge - thickness * 2f + 0.5f));
+            // 斜切外侧必须透明
+            a *= Mathf.Clamp01(d + 0.5f);
+            px[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(a));
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        int border = Mathf.RoundToInt(ct);
+        sp = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 200f, 0, SpriteMeshType.FullRect,
+            new Vector4(border, border, border, border));
+        ringShapeCache[key] = sp;
+        return sp;
     }
 
     // 电竞斜切角（左上/右下切14，9-slice 边框14）
@@ -673,11 +809,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 new Vector2(dx + w / 2f - 9f, dy + h / 2f - 9f) })
             {
                 var ring = PanelIn(parent, cpos.x, cpos.y, 9f, 9f, cc,
-                    true, 4.5f);
-                ring.sprite = circleSprite;
-                var hole = PanelIn(parent, cpos.x, cpos.y, 5.8f, 5.8f,
-                    new Color(0.05f, 0.30f, 0.22f), true, 2.9f);
-                hole.sprite = circleSprite;
+                    false);
+                ring.sprite = RingSprite(5.8f / 9f);
+                ring.type = Image.Type.Simple;
             }
         }
     }
@@ -695,22 +829,25 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void GlassRow(Transform parent, float cx, float cy, float w,
         float h)
     {
-        Panel(parent, cx, cy, w, h, new Color(0.95f, 0.75f, 0.35f, 0.35f),
+        Panel(parent, cx, cy, w, h, new Color(1f, 1f, 1f, 0.07f),
             true, false, 26f);
-        Panel(parent, cx, cy, w - 2f, h - 2f,
-            new Color(1f, 1f, 1f, 0.07f), true, false, 25f);
+        var ring = Panel(parent, cx, cy, w, h,
+            new Color(0.95f, 0.75f, 0.35f, 0.35f), true, false, 26f);
+        ring.sprite = RoundedRingSprite(26f, 1f);
+        ring.type = Image.Type.Sliced;
     }
 
     // 设置行金圈图标（照 Godot _settings_icon：r16 金圈 + 15 图标）
     private void SettingsIcon(Transform parent, float cx, float cy,
         string kind)
     {
-        var ring = Panel(parent, cx, cy, 32f, 32f, WithA(Gold, 0.45f),
+        var fill = Panel(parent, cx, cy, 32f, 32f, WithA(Gold, 0.16f),
             true, false, 16f);
-        ring.sprite = circleSprite;
-        var fill = Panel(parent, cx, cy, 30f, 30f, WithA(Gold, 0.16f),
-            true, false, 15f);
         fill.sprite = circleSprite;
+        var ring = Panel(parent, cx, cy, 33f, 33f, WithA(Gold, 0.45f),
+            false);
+        ring.sprite = RingSprite(31f / 33f);
+        ring.type = Image.Type.Simple;
         var holder = new GameObject("IconHolder", typeof(RectTransform));
         holder.transform.SetParent(parent, false);
         Place(holder, cx, cy, 15f, 15f);
@@ -745,7 +882,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         scroll.vertical = true;
         scroll.movementType = ScrollRect.MovementType.Clamped;
         scroll.inertia = false;
-        scroll.scrollSensitivity = 24f;
+        scroll.scrollSensitivity = 46f;
         return contentGo.transform;
     }
 
@@ -797,7 +934,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return img;
     }
 
-    // 渐变面板：外框渐变色 top，芯色 bottom 近似（tint 渐变图）
+    // 渐变面板（照 Godot _grad_rect 单层顶→底渐变，颜色烘进图）
     private Image GradPanel(Transform parent, float cx, float cy, float w, float h,
         Color top, Color bottom, float radius = 14f)
     {
@@ -805,14 +942,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, w, h);
         var img = go.GetComponent<Image>();
-        img.sprite = RoundedSprite(Mathf.Min(radius, h / 2f));
+        img.sprite = GradRoundedSprite(top, bottom,
+            Mathf.Min(radius, h / 2f));
         img.type = Image.Type.Sliced;
-        img.color = top;
+        img.color = Color.white;
         img.raycastTarget = false;
-        var inner = PanelIn(go.transform, 0, h * 0.18f, w - 2f, h * 0.62f,
-            WithA(bottom, Mathf.Max(0.55f, bottom.a * 0.72f)), true, radius);
-        inner.sprite = gradSprite;
-        inner.type = Image.Type.Simple;
         return img;
     }
 
@@ -823,14 +957,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         go.transform.SetParent(parent, false);
         PlaceIn(go, dx, dy, w, h);
         var img = go.GetComponent<Image>();
-        img.sprite = RoundedSprite(Mathf.Min(radius, h / 2f));
+        img.sprite = GradRoundedSprite(top, bottom,
+            Mathf.Min(radius, h / 2f));
         img.type = Image.Type.Sliced;
-        img.color = top;
+        img.color = Color.white;
         img.raycastTarget = false;
-        var shade = PanelIn(go.transform, 0, h * 0.20f, w - 2f, h * 0.58f,
-            WithA(bottom, Mathf.Max(0.60f, bottom.a * 0.75f)), true, radius);
-        shade.sprite = gradSprite;
-        shade.type = Image.Type.Simple;
         return img;
     }
 
@@ -891,17 +1022,36 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         Place(go, cx, cy, w, h);
         var border = go.GetComponent<Image>();
         border.raycastTarget = raycast;
-        border.sprite = esport ? cutSprite : RoundedSprite(Mathf.Min(10f, h / 2f));
-        border.type = Image.Type.Sliced;
-        Color edge = dim ? new Color(0.35f, 0.38f, 0.43f)
-            : esport ? (prominent ? new Color(0.72f, 0.30f, 1.0f) : Neon)
+        float cut = Mathf.Min(14f, h * 0.32f); // Godot 电竞切角
+        Color edge = esport
+            ? (dim ? new Color(0.35f, 0.38f, 0.43f)
+                : prominent ? new Color(0.72f, 0.30f, 1.0f) : Neon)
             : Gold;
-        border.color = edge;
+        if (esport)
+        {
+            border.sprite = cutSprite;
+            border.type = Image.Type.Sliced;
+            border.pixelsPerUnitMultiplier = 14f / cut;
+            border.color = edge;
+        }
+        else
+        {
+            // 国风外框金渐变（dim 也不变灰，照 _game_btn_preview）
+            border.sprite = GradRoundedSprite(GoldLight, GoldDark,
+                Mathf.Min(10f, h / 2f));
+            border.type = Image.Type.Sliced;
+            border.color = Color.white;
+        }
         // 阴影/发光（垫在按钮下，偏移 y+3 向下）
         var sh = PanelIn(go.transform, 0, 3f, w, h,
             esport && prominent ? new Color(0.72f, 0.30f, 1.0f, 0.26f)
                 : new Color(0f, 0f, 0f, 0.45f), true, 10f);
-        if (esport) { sh.sprite = cutSprite; sh.type = Image.Type.Sliced; }
+        if (esport)
+        {
+            sh.sprite = cutSprite;
+            sh.type = Image.Type.Sliced;
+            sh.pixelsPerUnitMultiplier = 14f / cut;
+        }
         sh.transform.SetAsFirstSibling();
         // 芯
         float inset = esport ? 1.8f : 2f;
@@ -923,7 +1073,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
         var inner = GradPanelIn(go.transform, 0, 0, w - inset * 2f, h - inset * 2f,
             coreTop, coreBot, 8f);
-        if (esport) { inner.sprite = cutSprite; inner.type = Image.Type.Sliced; }
+        if (esport)
+        {
+            inner.sprite = CutGradSprite(coreTop, coreBot, cut - 1.8f);
+            inner.type = Image.Type.Sliced;
+        }
         if (!esport)
         {
             // 内细金线 + 云纹角（四角小弧用小圆环近似）
@@ -940,18 +1094,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 new Vector2(-w / 2f + 9f, h / 2f - 9f),
                 new Vector2(w / 2f - 9f, h / 2f - 9f) })
             {
-                var ring = PanelIn(go.transform, cpos.x, cpos.y, 9f, 9f, cc, true, 4.5f);
-                ring.sprite = circleSprite;
-                var hole = PanelIn(go.transform, cpos.x, cpos.y, 5.8f, 5.8f, coreTop, true, 2.9f);
-                hole.sprite = circleSprite;
+                var ring = PanelIn(go.transform, cpos.x, cpos.y, 9f, 9f, cc, false);
+                ring.sprite = RingSprite(5.8f / 9f);
+                ring.type = Image.Type.Simple;
             }
         }
         else
         {
-            // 右下 accent 短线
-            var acc = PanelIn(go.transform, w / 2f - 8f, h / 2f - 6f, 14f, 2.2f,
-                edge, false);
-            acc.transform.localRotation = Quaternion.Euler(0, 0, 45f);
+            // 右下 accent 短线（照 Godot：(e.x-cut-10,e.y-1.8)-
+            // (e.x-1.8,e.y-cut+8)，贴底边斜切）
+            float ax1 = w / 2f - cut - 10f, ay1 = h / 2f - 1.8f;
+            float ax2 = w / 2f - 1.8f, ay2 = h / 2f - cut + 8f;
+            float alen = Mathf.Sqrt((ax2 - ax1) * (ax2 - ax1) +
+                (ay2 - ay1) * (ay2 - ay1));
+            var acc = PanelIn(go.transform, (ax1 + ax2) / 2f,
+                (ay1 + ay2) / 2f, alen, 2.2f, edge, false);
+            acc.transform.localRotation = Quaternion.Euler(0, 0,
+                Mathf.Atan2(-(ay2 - ay1), ax2 - ax1) * Mathf.Rad2Deg);
         }
         Color fg = prominent
             ? (esport ? Color.white : new Color(1.0f, 0.93f, 0.78f))
@@ -1208,16 +1367,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 PanelIn(t, 0, size * 0.16f, size * 0.58f, size * 0.52f, color, false);
                 break;
             case "restart":
-                var ring = PanelIn(t, 0, 0, size * 0.80f, size * 0.80f, color, true, size * 0.40f);
-                ring.sprite = circleSprite;
-                var ringHole = PanelIn(t, 0, 0, size * 0.58f, size * 0.58f,
-                    new Color(0.04f, 0.10f, 0.22f), true, size * 0.29f);
-                ringHole.sprite = circleSprite;
-                PanelIn(t, size * 0.30f, -size * 0.34f, size * 0.30f, size * 0.30f,
-                    new Color(0.04f, 0.10f, 0.22f), false);
-                var head = PanelIn(t, size * 0.34f, -size * 0.30f, size * 0.34f, 3f * u, color, true, 1.5f * u);
-                head.transform.localRotation = Quaternion.Euler(0, 0, 55f);
+            {
+                float v = size / 16f;
+                IconArc(t, 0, 0, 6.2f * v, Mathf.PI * 0.35f,
+                    Mathf.PI * 2.05f, 2f * v, color);
+                float tx = Mathf.Cos(Mathf.PI * 0.35f) * 6.2f * v;
+                float ty = Mathf.Sin(Mathf.PI * 0.35f) * 6.2f * v;
+                // 箭头三角三边（Godot tip 偏移点）
+                IconBar(t, tx + 3.6f * v, ty - 0.6f * v,
+                    tx - 0.8f * v, ty - 3.8f * v, 2.2f * v, color);
+                IconBar(t, tx - 0.8f * v, ty - 3.8f * v,
+                    tx - 0.6f * v, ty + 2.6f * v, 2.2f * v, color);
+                IconBar(t, tx - 0.6f * v, ty + 2.6f * v,
+                    tx + 3.6f * v, ty - 0.6f * v, 2.2f * v, color);
                 break;
+            }
             case "doc":
                 PanelIn(t, 0, 0, size * 0.62f, size * 0.80f, color, true, 2f * u);
                 PanelIn(t, 0, -size * 0.14f, size * 0.40f, 2.2f * u,
@@ -1228,11 +1392,25 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     new Color(0.04f, 0.10f, 0.22f), false);
                 break;
             case "speaker":
-                PanelIn(t, -size * 0.26f, 0, size * 0.30f, size * 0.40f, color, false);
-                var cone = PanelIn(t, -size * 0.02f, 0, size * 0.42f, size * 0.72f, color, true, 3f * u);
-                cone.transform.localRotation = Quaternion.Euler(0, 0, 0f);
-                LabelIn(t, ")))", size * 0.55f, color, size * 0.30f, 0, size * 0.5f, size);
+            {
+                float v = size / 16f;
+                // 喇叭体多边形近似：左柄 + 梯形锥（横条填充）
+                PanelIn(t, -5f * v, 0, 4f * v, 5f * v, color, false);
+                for (int i = 0; i < 13; i++)
+                {
+                    float yy = -6f * v + i * 1f * v;
+                    float ay = Mathf.Abs(yy) / v;
+                    float xl = ay <= 2.5f ? -3f
+                        : -3f + (ay - 2.5f) * 1.25f;
+                    PanelIn(t, (xl + 2f) / 2f * v, yy,
+                        (2f - xl) * v, 1.05f * v, color, false);
+                }
+                for (int i = 0; i < 2; i++)
+                    IconArc(t, 2.5f * v, 0, (3.5f + i * 3f) * v,
+                        -Mathf.PI * 0.32f, Mathf.PI * 0.32f,
+                        1.7f * v, color);
                 break;
+            }
             case "check":
                 var c1 = PanelIn(t, -size * 0.16f, size * 0.10f, size * 0.42f, 3f * u, color, true, 1.5f * u);
                 c1.transform.localRotation = Quaternion.Euler(0, 0, -45f);
@@ -3934,9 +4112,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             bombCount++;
         }
-        // 牌型特效（炸弹/同花顺/钢板/连对/顺子/天王炸）+ 炸弹震动
-        if (info.Type == "bomb" || info.Type == "jokerBomb")
-            SndHaptic(60);
+        // 牌型特效（炸弹震动在 Bomb() 内部，只震一次）
         ShowFx(info, cards, seat);
 
         string bubble = PlaySpeechText(info, cards.Count);
@@ -4441,22 +4617,40 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             new Color(1f, 1f, 1f, 0.14f), true, false, 28f);
         Panel(overlayRoot.transform, W / 2f, SafeH / 2f, pw - 6f, ph - 6f,
             new Color(0.03f, 0.10f, 0.20f, 0.97f), true, false, 27f);
-        // 面板区透明挡板：点面板内不关闭（照 Godot panel rect 判定）
-        Panel(overlayRoot.transform, W / 2f, SafeH / 2f, pw, ph,
-            new Color(0f, 0f, 0f, 0f), true, true, 30f);
+        // 面板区透明挡板：点面板内不关闭（照 Godot panel rect 判定），
+        // 标题/关闭区拖动转发滚动（Godot 面板内非按钮区拖动滚动）
+        var blocker = Panel(overlayRoot.transform, W / 2f, SafeH / 2f,
+            pw, ph, new Color(0f, 0f, 0f, 0f), true, true, 30f);
 
-        // 滚动内容（照 Godot _settings_metrics，内容高约662）
+        // 滚动内容（照 Godot _settings_metrics，内容高约662；
+        // 网页版无检查更新行，内容高与排版同步少 62）
         float colW = (iw - 28f - 24f) / 4f;
         float thumbH = colW * 9f / 16f;
         float cellH = thumbH + 18f;
         float gridH = cellH * 2f + 8f;
         float bgH = 12f + 32f + 8f + gridH + 12f;
-        float contentH = 4f + 114f + 10f + 52f + 10f + 52f + 10f + 62f +
-            bgH + 10f + 30f;
+        float contentH = 4f + 114f + 10f + 52f + 10f + 52f + 10f +
+            (IsWebExtras() ? 0f : 62f) + bgH + 10f + 30f;
         float viewTop = panelTop + 54f;
         float viewH = ph - 120f;
+        // 毛玻璃视口底（照 Godot frost 深蓝渐变被双层遮罩压暗后的
+        // 合成色；标题/关闭区是更亮的裁切带色 (0.03,0.10,0.20)，
+        // 故只铺视口区，8 条横带近似竖直渐变）
+        for (int i = 0; i < 8; i++)
+        {
+            float t = (viewTop + viewH * (i + 0.5f) / 8f - panelTop) / ph;
+            var frost = new Color(
+                0.2475f * (0.03f + 0.05f * (1f - t)) + 0.0055f,
+                0.2475f * (0.12f + 0.045f * (1f - t)) + 0.044f,
+                0.2475f * (0.23f + 0.03f * (1f - t)) + 0.066f, 0.99f);
+            Panel(overlayRoot.transform, W / 2f,
+                viewTop + viewH * (i + 0.5f) / 8f, pw - 6f,
+                viewH / 8f + 0.5f, frost, false);
+        }
         Transform content = MakeScrollView(overlayRoot.transform, W / 2f,
             viewTop + viewH / 2f, iw, viewH, contentH);
+        var fwd = blocker.gameObject.AddComponent<DragScrollForwarder>();
+        fwd.Target = content.parent.GetComponent<ScrollRect>();
         settingsContentRt = content.GetComponent<RectTransform>();
         if (settingsScrollY > 0f)
             settingsContentRt.anchoredPosition = new Vector2(0f,
@@ -4507,31 +4701,59 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             var img = go.GetComponent<Image>();
             if (sid == "guofeng")
             {
-                img.sprite = RoundedSprite(10f);
-                img.type = Image.Type.Sliced;
-                img.color = sel ? Gold : WithA(Gold, 0.45f);
-                GradPanelIn(go.transform, 0, 0, segW - (sel ? 4f : 2.4f),
-                    34f - (sel ? 4f : 2.4f),
+                img.sprite = GradRoundedSprite(
                     new Color(0.07f, 0.38f, 0.28f, sel ? 1f : 0.55f),
-                    new Color(0.02f, 0.20f, 0.15f, sel ? 1f : 0.55f), 9f);
+                    new Color(0.02f, 0.20f, 0.15f, sel ? 1f : 0.55f),
+                    10f);
+                img.type = Image.Type.Sliced;
+                img.color = Color.white;
+                var ring = PanelIn(go.transform, 0, 0, segW, 34f,
+                    sel ? Gold : WithA(Gold, 0.45f), true, 10f);
+                ring.sprite = RoundedRingSprite(10f, sel ? 2f : 1.2f);
+                ring.type = Image.Type.Sliced;
                 LabelIn(go.transform, styleNames[i], 14f,
                     sel ? GoldLight : WithA(GoldLight, 0.75f),
                     0, 0, segW, 30);
             }
             else
             {
-                img.sprite = cutSprite;
+                // 霓虹外发光两层（grow5/2.5）+ 芯 + 斜切边环，
+                // 本体图透明只吃点击，避免边色垫在半透明芯下
+                img.sprite = RoundedSprite(10f);
                 img.type = Image.Type.Sliced;
-                img.color = WithA(Neon, sel ? 1f : 0.75f);
+                img.color = new Color(0f, 0f, 0f, 0f);
+                foreach (float grow in new[] { 5f, 2.5f })
+                {
+                    float ga = grow > 2.5f
+                        ? (sel ? 0.20f : 0.08f)
+                        : (sel ? 0.38f : 0.16f);
+                    var glow = PanelIn(go.transform, 0, 0,
+                        segW + grow * 2f, 34f + grow * 2f,
+                        WithA(Neon, ga), true, 10f);
+                    glow.sprite = CutGradSprite(WithA(Neon, ga),
+                        WithA(Neon, ga), 10f + grow);
+                    glow.type = Image.Type.Sliced;
+                    glow.color = Color.white;
+                }
                 var core = PanelIn(go.transform, 0, 0, segW - 3.6f, 30.4f,
                     new Color(0.05f, 0.07f, 0.16f, sel ? 1f : 0.82f),
                     true, 8f);
-                core.sprite = cutSprite;
+                core.sprite = CutGradSprite(
+                    new Color(0.05f, 0.07f, 0.16f, sel ? 1f : 0.82f),
+                    new Color(0.05f, 0.07f, 0.16f, sel ? 1f : 0.82f),
+                    8.2f);
                 core.type = Image.Type.Sliced;
-                var acc = PanelIn(go.transform, segW / 2f - 10f, 15.2f,
-                    16f, 2.2f,
+                core.color = Color.white;
+                var edgeRing = PanelIn(go.transform, 0, 0, segW, 34f,
+                    WithA(Neon, sel ? 1f : 0.75f), true, 10f);
+                edgeRing.sprite = CutRingSprite(10f, 1.8f);
+                edgeRing.type = Image.Type.Sliced;
+                // 右下 accent（照 Godot 段内斜线端点）
+                var acc = PanelIn(go.transform, segW / 2f - 10.9f,
+                    17f - 4.9f, 19.2f, 2.2f,
                     new Color(0.72f, 0.30f, 1.0f, sel ? 1f : 0.7f), false);
-                acc.transform.localRotation = Quaternion.Euler(0, 0, 45f);
+                acc.transform.localRotation = Quaternion.Euler(0, 0,
+                    Mathf.Atan2(6.2f, 18.2f) * Mathf.Rad2Deg);
                 LabelIn(go.transform, styleNames[i], 14f,
                     new Color(0.75f, 0.95f, 1.0f, sel ? 1f : 0.8f),
                     0, 0, segW, 30);
@@ -4582,12 +4804,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             });
         y += 62f;
 
-        // 检查更新行（Extras 构建，含金圈图标，不再重复叠图标）
+        // 检查更新行（Extras 构建，整行命中在按钮下层，按钮保留按压）
         float updH = BuildUpdateSettingsRow(content, W / 2f, y + 26f, iw);
-        if (updH > 0f)
-            HitButton(content, W / 2f, y + 26f, iw, 52f,
-                () => { ClickHaptic(); CheckUpdateManual(); });
-        y += 62f;
+        if (updH > 0f) y += 62f;
 
         // 牌桌背景 4×2 网格
         GlassRow(content, W / 2f, y + bgH / 2f, iw, bgH);
@@ -4725,7 +4944,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         closeBtn.targetGraphic = closeImg;
         closeBtn.transition = Selectable.Transition.None;
         closeBtn.onClick.AddListener(() => { ClickHaptic(); CloseOverlay(); });
-        closeGo.AddComponent<PressScale>().Scale = 0.98f;
     }
 
     // 首页换按钮风格后重建首页但保留设置浮层在最上
@@ -4789,7 +5007,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var go = new GameObject("Slider", typeof(RectTransform),
             typeof(Slider));
         go.transform.SetParent(parent, false);
-        Place(go, cx, cy, w, 44f);
+        // 命中区照 Godot：轨道左右各扩 14、高 40；轨道在内缩 14 处
+        Place(go, cx, cy, w + 28f, 40f);
 
         var bgGo = new GameObject("Background", typeof(RectTransform),
             typeof(Image));
@@ -4800,15 +5019,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bgImg.type = Image.Type.Sliced;
         bgImg.color = new Color(1f, 1f, 1f, 0.3f);
         var bgRt = bgGo.GetComponent<RectTransform>();
-        bgRt.offsetMin = new Vector2(0f, 20f);
-        bgRt.offsetMax = new Vector2(0f, -20f);
+        bgRt.offsetMin = new Vector2(14f, 18f);
+        bgRt.offsetMax = new Vector2(-14f, -18f);
 
         var fillArea = new GameObject("Fill Area", typeof(RectTransform));
         fillArea.transform.SetParent(go.transform, false);
         Full(fillArea);
         var faRt = fillArea.GetComponent<RectTransform>();
-        faRt.offsetMin = new Vector2(5f, 20f);
-        faRt.offsetMax = new Vector2(-15f, -20f);
+        faRt.offsetMin = new Vector2(14f, 18f);
+        faRt.offsetMax = new Vector2(-14f, -18f);
         var fillGo = new GameObject("Fill", typeof(RectTransform),
             typeof(Image));
         fillGo.transform.SetParent(fillArea.transform, false);
@@ -4823,8 +5042,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         handleArea.transform.SetParent(go.transform, false);
         Full(handleArea);
         var haRt = handleArea.GetComponent<RectTransform>();
-        haRt.offsetMin = new Vector2(10f, 0f);
-        haRt.offsetMax = new Vector2(-10f, 0f);
+        haRt.offsetMin = new Vector2(14f, 0f);
+        haRt.offsetMax = new Vector2(-14f, 0f);
         var handleGo = new GameObject("Handle", typeof(RectTransform),
             typeof(Image));
         handleGo.transform.SetParent(handleArea.transform, false);
@@ -5447,6 +5666,25 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             rt.localRotation = Quaternion.Euler(0f, 0f,
                 rt.localEulerAngles.z + vel.x * dt * 0.06f);
         }
+    }
+}
+
+// 面板非滚动区拖动转发到 ScrollRect（设置页标题/关闭区滚动）
+public class DragScrollForwarder : MonoBehaviour, IBeginDragHandler,
+    IDragHandler, IEndDragHandler
+{
+    public ScrollRect Target;
+    public void OnBeginDrag(PointerEventData e)
+    {
+        if (Target != null) Target.OnBeginDrag(e);
+    }
+    public void OnDrag(PointerEventData e)
+    {
+        if (Target != null) Target.OnDrag(e);
+    }
+    public void OnEndDrag(PointerEventData e)
+    {
+        if (Target != null) Target.OnEndDrag(e);
     }
 }
 

@@ -4,6 +4,8 @@
 
 <h1 align="center">一起来掼蛋</h1>
 
+<p align="center">作者：qian<br>Author: qian</p>
+
 <p align="center">
   <b>在 iPhone 上打掼蛋。</b>单机 AI 对局与同 WiFi 局域网联机，
   两副牌、逢人配、炸弹、进贡还贡、升级打 A，规则完整，真随机洗牌不控牌。

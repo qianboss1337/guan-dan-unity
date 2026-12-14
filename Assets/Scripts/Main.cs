@@ -9,8 +9,8 @@
 //
 // 座位序与 Godot 一致：0 你（底）/ 1 左家 / 2 对家（顶）/ 3 右家；
 // 出牌逆时针，下家在右手边（NextSeat = seat+3 mod 4）。
-// 本文件只做单机：局域网联机、人物语音（VoiceData）、启动动画、
-// 按住空白透明、滑动选牌等未移植，见文件末尾的缺口清单注释。
+// 本文件只做单机：局域网联机、人物语音、启动动画、滑动选牌、漂浮粒子/陀螺仪、
+// 状态栏、更新检测见 Main.LanUi.cs / Main.Extras.cs / Main.Input.cs。
 
 using System;
 using System.Collections.Generic;
@@ -18,7 +18,7 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-public class Main : MonoBehaviour
+public partial class Main : MonoBehaviour, IGuandanNetGame
 {
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
@@ -218,6 +218,7 @@ public class Main : MonoBehaviour
             new GameObject("EventSystem", typeof(EventSystem),
                 typeof(StandaloneInputModule));
 
+        canvasRt = canvasGo.GetComponent<RectTransform>();
         homeLayer = MakeLayer(canvasGo.transform, "Home");
         tableLayer = MakeLayer(canvasGo.transform, "Table");
         tableBgLayer = MakeLayer(tableLayer, "TableBg");
@@ -247,8 +248,10 @@ public class Main : MonoBehaviour
 
         string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
         homeBgIdx = rng.Next(0, homeBgs.Length);
-        StartBgm();
         BuildHome();
+        LanInit();
+        StartBgm();
+        InitExtras(canvasGo.transform);
     }
 
     private void LoadSettings()
@@ -277,17 +280,7 @@ public class Main : MonoBehaviour
 
     private void StartBgm()
     {
-        if (bgmSource == null)
-        {
-            bgmSource = gameObject.AddComponent<AudioSource>();
-            bgmSource.loop = true;
-            bgmSource.volume = 0.45f;
-            bgmSource.clip = Resources.Load<AudioClip>("BGM");
-        }
-        if (setBgm && bgmSource.clip != null && !bgmSource.isPlaying)
-            bgmSource.Play();
-        else if (!setBgm && bgmSource.isPlaying)
-            bgmSource.Stop();
+        if (lanSound != null) lanSound.SetBgm(setBgm);
     }
 
     private void ComputeSafe()
@@ -789,22 +782,22 @@ public class Main : MonoBehaviour
 
         float bw = Mathf.Min(360f, W * 0.40f);
         ModeCard(cxr, y + modeH / 2f, bw, modeH, "轻松短局", "快速开始",
-            "只打一副牌 · 打完立即结算", false, () => StartGame("quick"));
+            "只打一副牌 · 打完立即结算", false, () => { ClickHaptic(); StartGame("quick"); });
         y += modeH + 10f;
         ModeCard(cxr, y + modeH / 2f, bw, modeH, "经典长局", "完整对局",
-            "升级打 A · 进贡还贡，一路打到过 A", true, () => StartGame("full"));
+            "升级打 A · 进贡还贡，一路打到过 A", true, () => { ClickHaptic(); StartGame("full"); });
         y += modeH + 10f;
 
         // 局域网联机：单机版先占位（Unity 联机未移植）
         Btn(homeLayer, "局域网联机　同 WiFi · 可添加 AI", cxr, y + lanH / 2f,
             330, lanH, false, 17,
-            () => ShowToast("局域网联机迁移中，敬请期待"));
+            () => { ClickHaptic(); LanOpenLobby(); });
         y += lanH + 10f;
 
         Btn(homeLayer, "规则", cxr - 76f, y + smallH / 2f, 138, smallH,
-            false, 16, () => OpenOverlay("rules"));
+            false, 16, () => { SndClick(); OpenOverlay("rules"); });
         Btn(homeLayer, "设置", cxr + 76f, y + smallH / 2f, 138, smallH,
-            false, 16, () => OpenOverlay("settings"));
+            false, 16, () => { SndClick(); OpenOverlay("settings"); });
 
         Label(homeLayer, AppVersion, 13, WithA(GoldLight, 0.95f),
             W - safeM - 16f - 30f, SafeH - 16.5f, 60, 18,
@@ -910,6 +903,7 @@ public class Main : MonoBehaviour
         Full(blankGo);
         var blankImg = blankGo.GetComponent<Image>();
         blankImg.color = new Color(0f, 0f, 0f, 0f);
+        blankImg.raycastTarget = false;
         var blankBtn = blankGo.GetComponent<Button>();
         blankBtn.transition = Selectable.Transition.None;
         blankBtn.onClick.AddListener(OnBlankClicked);
@@ -1193,7 +1187,7 @@ public class Main : MonoBehaviour
                     int capturedCol = col;
                     CardView(handLayer, card, gx,
                         bottom - ch / 2f - row * stepY - lift, cw, sel, dim,
-                        () => OnGroupedCardClicked(captured, capturedCol));
+                        null);
                 }
                 string tag = grp.Label ?? "";
                 if (tag != "")
@@ -1228,7 +1222,7 @@ public class Main : MonoBehaviour
                 Card captured = card;
                 CardView(handLayer, card, x0 + i * step + cw / 2f,
                     bottom - ch / 2f - lift, cw, sel, dim,
-                    () => OnCardClicked(captured));
+                    null);
             }
         }
 
@@ -1357,15 +1351,15 @@ public class Main : MonoBehaviour
         if (noBeat)
         {
             Btn(actionLayer, "不出", W / 2f + 64f * scale, posY, bw, bh,
-                false, fs, PassMine, canPass);
+                false, fs, () => { SndHaptic(); PassMine(); }, true);
             return;
         }
         Btn(actionLayer, "不出", W / 2f - 172f * scale, posY, bw, bh,
-            false, fs, PassMine, canPass);
+            false, fs, () => { SndHaptic(); PassMine(); }, true);
         Btn(actionLayer, "提示", W / 2f + 32f * scale, posY, bw, bh,
             false, fs, Hint);
         Btn(actionLayer, "出牌", W / 2f + 172f * scale, posY, bw, bh,
-            false, fs, PlayMine, CanPlaySelected());
+            false, fs, () => { SndHaptic(); PlayMine(); }, CanPlaySelected());
     }
 
     private Vector2 ClockPos(int seat)
@@ -1523,6 +1517,7 @@ public class Main : MonoBehaviour
 
     private void StartGame(string m)
     {
+        LanPrepareSingleGame();
         mode = m;
         teamLevelIdx[0] = 0;
         teamLevelIdx[1] = 0;
@@ -1539,6 +1534,7 @@ public class Main : MonoBehaviour
 
     private void RestartRound()
     {
+        if (LanInterceptRestart()) return;
         if (state != "table") return;
         trustee = false;
         matchOver = false;
@@ -1549,6 +1545,7 @@ public class Main : MonoBehaviour
 
     private void NextRound()
     {
+        if (LanInterceptNextRound()) return;
         Clear(overlayLayer);
         overlay = "";
         if (mode == "quick") { GoHome(); return; }
@@ -1584,6 +1581,7 @@ public class Main : MonoBehaviour
 
     private void GoHome()
     {
+        if (LanInterceptGoHome()) return;
         gameToken++;
         trustee = false;
         phase = "idle";
@@ -1652,8 +1650,10 @@ public class Main : MonoBehaviour
         dealHandShown = false;
         phase = "dealing";
         broadcast = "发牌中…";
+        dealPrevT = 0f;
         BuildDealLayer();
         RefreshTable();
+        LanOnStartRound();
     }
 
     // 进贡/还贡/抗贡（照 main.gd _do_tribute），返回先出座位
@@ -1712,6 +1712,7 @@ public class Main : MonoBehaviour
 
     private void FinishDeal()
     {
+        if (LanGuestFinishDeal()) return;
         if (phase != "dealing") return;
         for (int seat = 0; seat < 4; seat++)
             counts[seat] = hands[seat].Count;
@@ -1728,6 +1729,7 @@ public class Main : MonoBehaviour
             tributeT = 1.6f;
             ShowTributePanel();
             RefreshTable();
+            LanOnTributeShown();
         }
         else
         {
@@ -1766,10 +1768,11 @@ public class Main : MonoBehaviour
         phase = seat == 0 && !trustee ? "my" : "ai";
         if (seat == 0 && trustee)
             ScheduleAi(seat);
-        else if (seat != 0)
+        else if (seat != 0 && !LanHostWaitsRemote(seat))
             ScheduleAi(seat);
-        else
+        else if (seat == 0)
             CheckNoBeat();
+        LanOnBeginTurn(seat);
         RefreshTable();
     }
 
@@ -1812,9 +1815,9 @@ public class Main : MonoBehaviour
                 : (lastPlayInfo != null && lastPlayInfo.IsBomb ? 0.55f : 0.15f)) +
             (ctx.OpponentMinRemaining <= 2 || ctx.PartnerRemaining <= 2
                 ? 0.2f : 0f);
-        aiTimer = Mathf.Clamp(
+        aiTimer = LanAdjustAiTimer(Mathf.Clamp(
             1.05f + complexity * 0.9f + (float)rng.NextDouble() * 0.25f,
-            1.2f, 2.5f);
+            1.2f, 2.5f));
         aiThinkingSeat = seat;
         var decision = GuandanAI.Decide(hands[seat], prev, roundLevel, ctx);
         aiPendingCards = decision.Cards;
@@ -1827,14 +1830,14 @@ public class Main : MonoBehaviour
         var cards = SelectedCards();
         if (cards.Count == 0)
         {
-            broadcast = "先点选手牌，再出牌";
+            SndError(); broadcast = "先点选手牌，再出牌";
             RefreshStatic();
             return;
         }
         var info = GuandanEngine.Classify(cards, roundLevel);
         if (!info.Valid)
         {
-            broadcast = "这不是合法牌型，换一组合试试";
+            SndError(); broadcast = "这不是合法牌型，换一组合试试";
             RefreshStatic();
             return;
         }
@@ -1847,7 +1850,8 @@ public class Main : MonoBehaviour
             return;
         }
         noBeat = false;
-        DoPlay(0, cards);
+        SndClick();
+        if (!LanGuestSendPlay(cards)) DoPlay(0, cards);
     }
 
     private void PassMine()
@@ -1855,12 +1859,12 @@ public class Main : MonoBehaviour
         if (!IsMyTurn) return;
         if (lastPlaySeat < 0 || lastPlaySeat == 0)
         {
-            broadcast = "这一轮由你先出，不能不出";
+            SndError(); broadcast = "这一轮由你先出，不能不出";
             RefreshStatic();
             return;
         }
         noBeat = false;
-        DoPass(0);
+        if (!LanGuestSendPass()) DoPass(0);
     }
 
     private void RemoveCards(int seat, List<Card> cards)
@@ -1898,7 +1902,6 @@ public class Main : MonoBehaviour
         if (info.IsBomb)
         {
             bombCount++;
-            if (setVib) Handheld.Vibrate();
         }
         // 牌型特效大字（炸弹/同花顺/钢板/连对/顺子/天王炸）
         string fx = FxWord(info, cards.Count);
@@ -1914,6 +1917,7 @@ public class Main : MonoBehaviour
         else if (remaining >= 1 && remaining <= 3)
             bubble += "，还剩" + remaining + "张";
         SetBubble(seat, bubble);
+        LanOnPlay(seat, cards, info);
 
         var ordered = GuandanEngine.OrderedGroup(cards, roundLevel);
         RemoveCards(seat, cards);
@@ -1996,6 +2000,7 @@ public class Main : MonoBehaviour
         bool cannot = GuandanEngine.HintList(hands[seat], lastPlayInfo,
             roundLevel).Count == 0;
         SetBubble(seat, cannot ? "要不起" : "不出");
+        LanOnPass(seat);
         hintStep = 0;
         broadcast = names[seat] + " 不出";
         Advance(seat);
@@ -2084,6 +2089,7 @@ public class Main : MonoBehaviour
         phase = "settling";
         settleDelay = 0.65f;
         RefreshTable();
+        LanOnSettle();
     }
 
     // ------------------------------------------------------------ 提示/花色/理牌/托管
@@ -2097,13 +2103,14 @@ public class Main : MonoBehaviour
     private void Hint()
     {
         if (!IsMyTurn) return;
+        SndClick();
         object prev = null;
         if (lastPlaySeat >= 0 && lastPlaySeat != 0) prev = lastPlayInfo;
         var advice = GuandanEngine.HintAdvice(Hand, prev, roundLevel,
             MakeContext(0));
         if (advice.Combos.Count == 0)
         {
-            broadcast = advice.PassAdvice != ""
+            SndError(); broadcast = advice.PassAdvice != ""
                 ? advice.PassAdvice
                 : "没有能管住的牌，建议点「不出」";
             RefreshStatic();
@@ -2125,6 +2132,7 @@ public class Main : MonoBehaviour
     private void SuitPick(string suit)
     {
         if (!IsMyTurn) return;
+        SndClick();
         var groups = GuandanEngine.FindSuitSflushes(Hand, suit, roundLevel);
         if (groups.Count == 0)
         {
@@ -2163,6 +2171,7 @@ public class Main : MonoBehaviour
     private void SortToggle()
     {
         if (state != "table" || phase == "dealing") return;
+        SndClick();
         grouped = !grouped;
         if (grouped)
         {
@@ -2182,6 +2191,7 @@ public class Main : MonoBehaviour
 
     private void SetTrustee(bool on)
     {
+        if (LanInterceptSetTrustee(on)) return;
         if (state != "table") return;
         trustee = on;
         if (on)
@@ -2207,10 +2217,12 @@ public class Main : MonoBehaviour
             broadcast = "已取消托管，恢复手动出牌";
         }
         RefreshTable();
+        LanAfterSetTrustee();
     }
 
     private void OnTimeout()
     {
+        if (netRole == "guest") return;
         int seat = currentSeat;
         if (seat != 0 || trustee) return; // AI 由思考计时出牌
         if (lastPlaySeat >= 0 && lastPlaySeat != seat)
@@ -2245,6 +2257,7 @@ public class Main : MonoBehaviour
 
     private void CloseOverlay()
     {
+        if (overlay == "lan") { LanCloseLobby(); return; }
         overlay = "";
         Clear(overlayLayer);
         if (state == "table")
@@ -2252,6 +2265,7 @@ public class Main : MonoBehaviour
             RefreshAction();
             RefreshClock();
         }
+        LanAfterCloseOverlay();
     }
 
     private void BuildOverlay()
@@ -2263,6 +2277,7 @@ public class Main : MonoBehaviour
         dim.raycastTarget = true;
         if (overlay == "settings") BuildSettings();
         else if (overlay == "rules") BuildRules();
+        else if (overlay == "lan") BuildLanLobby();
     }
 
     private void OverlayPanel(float pw, float ph, string title)
@@ -2279,7 +2294,7 @@ public class Main : MonoBehaviour
     private void BuildSettings()
     {
         float pw = Mathf.Min(800f, W - 48f);
-        float ph = Mathf.Min(470f, SafeH - 24f);
+        float ph = Mathf.Min(532f, SafeH - 8f);
         OverlayPanel(pw, ph, "设置");
         float cy0 = SafeH / 2f - ph / 2f;
         float ix = W / 2f - pw / 2f + 18f;
@@ -2292,7 +2307,7 @@ public class Main : MonoBehaviour
             "牌桌背景乐", setBgm, v => { setBgm = v; SaveSettings(); StartBgm(); });
         SettingToggle(ix + colW + 10f + colW / 2f, y + 26f, colW,
             "音效与人物语音", "出牌与台词", setSfx,
-            v => { setSfx = v; SaveSettings(); });
+            v => { setSfx = v; SaveSettings(); LanSyncSound(); SndClick(); SndHaptic(); });
         y += 62f;
         SettingToggle(ix + colW / 2f, y + 26f, colW, "显示帧率",
             "左上角帧数", setFps, v =>
@@ -2302,7 +2317,7 @@ public class Main : MonoBehaviour
                 if (fpsText != null) fpsText.gameObject.SetActive(v);
             });
         SettingToggle(ix + colW + 10f + colW / 2f, y + 26f, colW,
-            "震动反馈", "按钮触感", setVib, v => { setVib = v; SaveSettings(); });
+            "震动反馈", "按钮触感", setVib, v => { setVib = v; SaveSettings(); LanSyncSound(); SndClick(); if (v) SndHaptic(60); });
         y += 62f;
 
         // 按钮风格两段式
@@ -2369,6 +2384,9 @@ public class Main : MonoBehaviour
                 SaveSettings();
                 if (state == "table") { RefreshAction(); RefreshClock(); }
             });
+        y += 62f;
+
+        BuildUpdateSettingsRow(overlayLayer, W / 2f, y + 26f, iw);
         y += 62f;
 
         // 牌桌背景 4×2 网格
@@ -2670,6 +2688,8 @@ public class Main : MonoBehaviour
     {
         float dt = Time.deltaTime;
         time += dt;
+        LanUpdate(dt);
+        InputUpdate();
 
         // 屏幕尺寸/安全区变化（左右横屏翻转）→ 重算并重排
         if (Screen.width != lastScreenW || Screen.height != lastScreenH ||
@@ -2709,11 +2729,8 @@ public class Main : MonoBehaviour
             }
         }
 
-        if (state == "home")
-        {
-            UpdateFloatCards(dt);
-            return;
-        }
+        if (UpdateExtras(dt)) return;
+        if (state == "home") return;
         if (state != "table") return;
 
         // 特效大字淡出
@@ -2758,7 +2775,7 @@ public class Main : MonoBehaviour
         switch (phase)
         {
             case "dealing":
-                UpdateDealing(dt);
+                UpdateDealing(dt * LanDealSpeedFactor());
                 break;
             case "tribute":
                 tributeT -= dt;
@@ -2766,7 +2783,7 @@ public class Main : MonoBehaviour
                 {
                     tributeT = -1f;
                     Clear(fxLayer);
-                    BeginTurn(pendingLeader);
+                    if (!LanGuestTributeDone()) BeginTurn(pendingLeader);
                 }
                 break;
             case "my":
@@ -2804,7 +2821,9 @@ public class Main : MonoBehaviour
     // 计数分 7 批 +4，1.86 理牌（手牌出现），2.48 首出徽章，2.82 结束。
     private void UpdateDealing(float dt)
     {
+        float prevT = dealT;
         dealT += dt;
+        DealSounds(prevT, dealT);
         Vector2 from = new Vector2(W / 2f, SafeH * 0.42f);
         int[] seatOrder = { 0, 3, 2, 1 }; // 逆时针发牌方向
         for (int i = 0; i < dealBacks.Count; i++)

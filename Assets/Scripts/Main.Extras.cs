@@ -53,6 +53,7 @@ public partial class Main
     private float extrasLastSafeH = -1f;
     private string extrasPrevState = "";
     private bool extrasWasFocused = true;
+    private bool extrasLastSetFps;
 
     // rng 是 Main 的 System.Random；统一走它，避免每帧 new Random
     private float ExtrasRand(float a, float b)
@@ -212,6 +213,7 @@ public partial class Main
         updateSeenTag = PlayerPrefs.GetString("update_seen_tag", "");
         seenVersion = PlayerPrefs.GetString("seen_version", "");
         extrasWasFocused = Application.isFocused;
+        extrasLastSetFps = setFps;
         extrasPrevState = state;
         extrasLastSafeM = safeM;
         extrasLastSafeH = SafeH;
@@ -322,8 +324,24 @@ public partial class Main
         }
         if (!extrasStatusLayer.gameObject.activeSelf)
             extrasStatusLayer.gameObject.SetActive(true);
-        if (fpsText != null && fpsText.gameObject.activeSelf != setFps)
+        // FPS 开关立即刷新状态栏：设置里切换时 Main 会同步改
+        // fpsText 的 activeSelf，靠 activeSelf 与 setFps 对比发现
+        // 不了变化（胶囊要等 2 秒轮询），故盯 setFps 本身翻转。
+        if (setFps != extrasLastSetFps)
+        {
+            extrasLastSetFps = setFps;
             RefreshStatusBar();
+        }
+        else if (fpsText != null && fpsText.gameObject.activeSelf != setFps)
+            RefreshStatusBar();
+        // 滚轮步长 46（照 Godot _scroll_overlay(±46)）：浮层里
+        // Main 建的滚动视图默认 24，这里统一改到 46；日志/许可
+        // 页自建的已是 46。只改数值不重建，滚动位置不受影响。
+        if (overlay != "" && overlayLayer != null)
+            foreach (var scroll in
+                     overlayLayer.GetComponentsInChildren<ScrollRect>(true))
+                if (!Mathf.Approximately(scroll.scrollSensitivity, 46f))
+                    scroll.scrollSensitivity = 46f;
 
         UpdateGoldParticles(dt);
         UpdateUpdateCheck(dt);

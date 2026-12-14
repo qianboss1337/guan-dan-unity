@@ -10,6 +10,7 @@ public static class BuildiOS
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 Godot sRGB 直出一致，防 Linear 提亮发灰
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "YiQiLaiGuanDan";
+        PlayerSettings.iOS.applicationDisplayName = "一起来掼蛋"; // 主屏显示名（对齐 Godot config/name）
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.qianboss1337.yiqilaiguandan.unity");
         PlayerSettings.bundleVersion = "1.1.4";
         PlayerSettings.iOS.buildNumber = "114";
@@ -23,11 +24,18 @@ public static class BuildiOS
         PlayerSettings.allowedAutorotateToLandscapeRight = true;
 
         PlayerSettings.SplashScreen.show = false;
+        // 启动背景深蓝（对齐 Godot boot_splash/bg_color=Color(0.05, 0.11, 0.23, 1)）
+        PlayerSettings.SplashScreen.backgroundColor = new Color(0.05f, 0.11f, 0.23f, 1f);
 
-        // 应用图标（素材照搬自 Godot 版）
+        // 应用图标（素材照搬自 Godot 版）；加载失败直接构建失败，禁止无图标包流出
         var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Resources/icon_1024.png");
-        if (icon != null)
-            PlayerSettings.SetIconsForTargetGroup(BuildTargetGroup.iOS, new[] { icon });
+        if (icon == null)
+        {
+            Debug.LogError("BUILD_FAILED 应用图标加载失败：Assets/Resources/icon_1024.png 不存在或未导入");
+            EditorApplication.Exit(1);
+            return;
+        }
+        PlayerSettings.SetIconsForTargetGroup(BuildTargetGroup.iOS, new[] { icon });
 
         var options = new BuildPlayerOptions
         {

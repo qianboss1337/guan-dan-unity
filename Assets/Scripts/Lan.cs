@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using UnityEngine;
@@ -364,14 +365,41 @@ public class GuandanLan : MonoBehaviour
         public bool Closed;
         public bool JoinSent;
         bool _connecting;
+        IAsyncResult _connectResult;
+        long _connectDeadlineMs;
+        // 连接超时：目标不可达时 BeginConnect 可能长时间不返回，
+        // 9 秒未连上判死，避免客人一直卡在 connecting。
+        public const int ConnectTimeoutMs = 9000;
+        // 发送超时：对端假死/网络拥塞时 Write 不无限阻塞主线程。
+        public const int SendTimeoutMs = 3000;
 
         public Conn(TcpClient client)
         {
             Client = client;
             Client.NoDelay = true;
             LastSeenMs = NowMs();
-            try { Stream = client.GetStream(); }
+            ApplySendTimeout();
+            try { Stream = client.GetStream(); ApplySendTimeout(); }
             catch (Exception) { _connecting = true; } // 异步连接未完成
+        }
+
+        // 异步连接专用：保存 BeginConnect 的结果，连接完成/失败/
+        // 超时都在 IsConnectedPeer 里收尾（EndConnect 只调一次）。
+        public Conn(TcpClient client, IAsyncResult connectResult)
+            : this(client)
+        {
+            _connectResult = connectResult;
+            _connecting = connectResult != null;
+            _connectDeadlineMs = NowMs() + ConnectTimeoutMs;
+            if (connectResult == null) Closed = true; // BeginConnect 已抛错
+        }
+
+        void ApplySendTimeout()
+        {
+            try { if (Client != null) Client.SendTimeout = SendTimeoutMs; }
+            catch (Exception) { }
+            try { if (Stream != null) Stream.WriteTimeout = SendTimeoutMs; }
+            catch (Exception) { }
         }
 
         public static long NowMs()
@@ -382,9 +410,28 @@ public class GuandanLan : MonoBehaviour
         public bool IsConnectedPeer()
         {
             if (Closed || Client == null) return false;
+            if (_connectResult != null)
+            {
+                if (!_connectResult.IsCompleted)
+                {
+                    if (NowMs() > _connectDeadlineMs) Close(); // 连接超时判死
+                    return false;
+                }
+                try { Client.EndConnect(_connectResult); }
+                catch (Exception)
+                {
+                    _connectResult = null;
+                    _connecting = false;
+                    Closed = true;
+                    return false;
+                }
+                _connectResult = null;
+                _connecting = false;
+                LastSeenMs = NowMs();
+            }
             if (Stream == null)
             {
-                try { Stream = Client.GetStream(); }
+                try { Stream = Client.GetStream(); ApplySendTimeout(); }
                 catch (Exception) { return false; }
                 _connecting = false;
             }
@@ -472,37 +519,73 @@ public class GuandanLan : MonoBehaviour
         return GuandanJson.Parse(text) as Dictionary<string, object>;
     }
 
+    // 本机 IPv4 候选：优先枚举网卡（NetworkInterface，只取已启用
+    // 网卡的单播地址），Dns.GetHostAddresses 在移动端常返回蜂窝/
+    // 过期地址，只作枚举为空时的兜底。排序保留原规则：
+    // 192.168.* > 10.* > 172.16-31.* > 其它，同分保持枚举顺序。
     public static List<string> LocalIpv4Candidates()
     {
         var scored = new List<KeyValuePair<int, string>>();
         try
         {
-            foreach (var addr in Dns.GetHostAddresses(Dns.GetHostName()))
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
-                if (addr.AddressFamily != AddressFamily.InterNetwork) continue;
-                string a = addr.ToString();
-                if (a.StartsWith("127.") || a.StartsWith("169.254.")
-                    || a == "0.0.0.0") continue;
-                var parts = a.Split('.');
-                if (parts.Length != 4) continue;
-                int score = 3;
-                if (a.StartsWith("192.168.")) score = 0;
-                else if (a.StartsWith("10.")) score = 1;
-                else if (a.StartsWith("172."))
-                {
-                    int second;
-                    if (int.TryParse(parts[1], out second)
-                        && second >= 16 && second <= 31) score = 2;
-                }
-                scored.Add(new KeyValuePair<int, string>(score, a));
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    continue;
+                IPInterfaceProperties props;
+                try { props = ni.GetIPProperties(); }
+                catch (Exception) { continue; }
+                foreach (var unicast in props.UnicastAddresses)
+                    AddIpv4Candidate(scored, unicast.Address);
             }
         }
-        catch (Exception) { /* 无网络时返回空，调用方显示占位 */ }
-        scored.Sort((x, y) => x.Key.CompareTo(y.Key));
+        catch (Exception) { /* 枚举失败走下面兜底 */ }
+        if (scored.Count == 0)
+        {
+            try
+            {
+                foreach (var addr in Dns.GetHostAddresses(Dns.GetHostName()))
+                    AddIpv4Candidate(scored, addr);
+            }
+            catch (Exception) { /* 无网络时返回空，调用方显示占位 */ }
+        }
+        var order = new Dictionary<string, int>();
+        for (int i = 0; i < scored.Count; i++)
+            if (!order.ContainsKey(scored[i].Value))
+                order[scored[i].Value] = i;
+        scored.Sort((x, y) =>
+        {
+            int byScore = x.Key.CompareTo(y.Key);
+            return byScore != 0 ? byScore
+                : order[x.Value].CompareTo(order[y.Value]);
+        });
         var res = new List<string>();
         foreach (var item in scored)
             if (!res.Contains(item.Value)) res.Add(item.Value);
         return res;
+    }
+
+    static void AddIpv4Candidate(
+        List<KeyValuePair<int, string>> scored, IPAddress addr)
+    {
+        if (addr == null
+            || addr.AddressFamily != AddressFamily.InterNetwork) return;
+        string a = addr.ToString();
+        if (a.StartsWith("127.") || a.StartsWith("169.254.")
+            || a == "0.0.0.0") return;
+        var parts = a.Split('.');
+        if (parts.Length != 4) return;
+        int score = 3;
+        if (a.StartsWith("192.168.")) score = 0;
+        else if (a.StartsWith("10.")) score = 1;
+        else if (a.StartsWith("172."))
+        {
+            int second;
+            if (int.TryParse(parts[1], out second)
+                && second >= 16 && second <= 31) score = 2;
+        }
+        scored.Add(new KeyValuePair<int, string>(score, a));
     }
 
     // ---------- 房间状态 ----------
@@ -1086,9 +1169,10 @@ public class GuandanLan : MonoBehaviour
         StatusText = "正在连接房间…";
         if (_guestConn != null) _guestConn.Close();
         var client = new TcpClient();
-        try { client.BeginConnect(_guestHost, _guestPort, null, null); }
-        catch (Exception) { /* PollMsgs 会判死 */ }
-        _guestConn = new Conn(client);
+        IAsyncResult connectResult = null;
+        try { connectResult = client.BeginConnect(_guestHost, _guestPort, null, null); }
+        catch (Exception) { /* Conn 标记 Closed，Update 里判连接失败 */ }
+        _guestConn = new Conn(client, connectResult);
         State = MySeat < 0 ? "connecting" : "guest";
         _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
         LobbyChanged();
@@ -1381,7 +1465,7 @@ public class GuandanLan : MonoBehaviour
     {
         // 客人自报头像：座位未分配前按昵称哈希在男/女池各选一，
         // 房主按实际座位性别池校验，不合池则用座位默认头像。
-        int h = Math.Abs(Nickname.GetHashCode());
+        int h = Nickname.GetHashCode() & int.MaxValue; // 防 Math.Abs(int.MinValue) 溢出抛错
         return h % 2 == 0
             ? "AvatarMale" + (h % 4 + 1)
             : "AvatarFemale" + (h % 4 + 1);
@@ -1453,11 +1537,12 @@ public class GuandanLan : MonoBehaviour
         for (int i = 1; i < 4; i++)
         {
             var client = new TcpClient();
-            try { client.BeginConnect("127.0.0.1", _port, null, null); }
+            IAsyncResult connectResult = null;
+            try { connectResult = client.BeginConnect("127.0.0.1", _port, null, null); }
             catch (Exception) { }
             _selftest.Clients.Add(new SelftestClient
             {
-                Conn = new Conn(client), Index = i,
+                Conn = new Conn(client, connectResult), Index = i,
             });
         }
     }

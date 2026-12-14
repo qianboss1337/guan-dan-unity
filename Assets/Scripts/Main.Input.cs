@@ -3,6 +3,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.UI;
 
 public partial class Main
 {
@@ -140,19 +141,41 @@ public partial class Main
         return s;
     }
 
-    // 按住空白透明（照 Godot peek）：只手牌 alpha 0.4（_draw_hand
-    // alpha := 0.4 if peek），隐藏操作组与倒计时（_draw_action_cluster
-    // /_draw_clock 均 not peek 才画）；徽章/底栏/出牌区在
-    // tableStaticLayer、气泡在 bubbleLayer，照 Godot 保持不透明。
+    // 按住空白透明（照 Godot peek）：只手牌 + 理牌标签 alpha 0.4
+    // （_draw_hand 里 alpha 只传给 _draw_card 与标签），手牌层里
+    // 的大字（「取消托管」「对家的牌」「当前没有大过上家的牌」）
+    // 照 Godot _gold_big_text 不淡；隐藏操作组与倒计时
+    // （_draw_action_cluster/_draw_clock 均 not peek 才画）；
+    // 徽章/底栏/出牌区/气泡保持不透明。
     private void SetPeek(bool on)
     {
-        if (peek == on) return;
         peek = on;
+        ApplyPeekAlpha();
+        if (actionLayer != null) actionLayer.gameObject.SetActive(!on);
+        if (clockLayer != null) clockLayer.gameObject.SetActive(!on);
+    }
+
+    // 逐个手牌层子件调 alpha：大字标签（Label 字号 2 倍存储，
+    // 大字 >=16pt 即 fontSize>=32，理牌标签 10pt 即 20）保持
+    // 不透明，其余（牌、标签底板/文字）peek 时 0.4。按住期间
+    // RefreshHand 重建的新子件靠 InputUpdate 每帧重套。
+    private void ApplyPeekAlpha()
+    {
         if (handLayer != null)
         {
-            var cg = handLayer.GetComponent<CanvasGroup>();
-            if (cg == null) cg = handLayer.gameObject.AddComponent<CanvasGroup>();
-            cg.alpha = on ? 0.4f : 1f;
+            var layerCg = handLayer.GetComponent<CanvasGroup>();
+            if (layerCg != null) layerCg.alpha = 1f; // 整层不再淡
+            foreach (Transform child in handLayer)
+            {
+                var t = child.GetComponent<Text>();
+                bool bigText = t != null && t.fontSize >= 32;
+                var cg = child.GetComponent<CanvasGroup>();
+                if (cg == null)
+                    cg = child.gameObject.AddComponent<CanvasGroup>();
+                cg.blocksRaycasts = false;
+                cg.interactable = false;
+                cg.alpha = peek && !bigText ? 0.4f : 1f;
+            }
         }
         // 徽章/底栏/出牌区/气泡不透明（清掉可能残留的 alpha）
         foreach (var layer in new[] { tableStaticLayer, bubbleLayer })
@@ -161,8 +184,6 @@ public partial class Main
             var cg = layer.GetComponent<CanvasGroup>();
             if (cg != null) cg.alpha = 1f;
         }
-        if (actionLayer != null) actionLayer.gameObject.SetActive(!on);
-        if (clockLayer != null) clockLayer.gameObject.SetActive(!on);
     }
 
     // 屏幕坐标 -> pt 坐标（原点左上、y 向下）：按画布实际尺寸
@@ -205,8 +226,9 @@ public partial class Main
 
     private void InputUpdate()
     {
-        // 长按选单张（理牌）
-        if (pressKind == "group" && !pressLongDone &&
+        if (peek) ApplyPeekAlpha(); // 按住期间手牌重建也要保持透明
+        // 长按选单张（理牌；托管中不选牌）
+        if (!trustee && pressKind == "group" && !pressLongDone &&
             time - pressTime >= 0.4f && pressCardIdx >= 0)
         {
             pressLongDone = true;
@@ -251,9 +273,13 @@ public partial class Main
         { pressKind = "button"; return; }
         if (HitButton(screen)) { pressKind = "button"; return; }
 
-        if (trustee && pos.y > HandTop() && pos.y < SafeH - 46f)
+        if (trustee)
         {
-            pressKind = "trustee_hand";
+            // 托管拦截全部选牌：点到牌面任何位置（理牌列顶、选中
+            // 抬升等伸出手牌带的部分）都不选牌。手牌带内短按 =
+            // 取消托管（照 Godot trustee_hand），带外只 peek。
+            pressKind = pos.y > HandTop() && pos.y < SafeH - 46f
+                ? "trustee_hand" : "blank";
             if (phase == "my" || phase == "ai") SetPeek(true);
             return;
         }
@@ -298,6 +324,7 @@ public partial class Main
 
     private void OnDrag(Vector2 pos)
     {
+        if (trustee) return; // 按压中途开托管，滑动不再选牌
         if (pressKind == "hand")
         {
             int idx = HandIndexAt(pos);
@@ -341,7 +368,7 @@ public partial class Main
     {
         float held = time - pressTime;
         float dist = Vector2.Distance(pos, pressPos);
-        if (pressKind == "group" && !pressLongDone && held < 0.4f &&
+        if (!trustee && pressKind == "group" && !pressLongDone && held < 0.4f &&
             dist < 24f && pressGroupCol >= 0)
         {
             int s = ColStart(pressGroupCol);

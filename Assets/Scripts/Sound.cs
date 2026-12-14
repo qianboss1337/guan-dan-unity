@@ -50,6 +50,7 @@ public class GuandanSound : MonoBehaviour
     AudioClip _bgmClip;
     bool _bgmLoadRequested;
     bool _bgmWasPlayingBeforeFocusLoss;
+    bool _appInBackground; // 后台状态机，Focus/Pause 重复回调幂等
 
     readonly Dictionary<string, AudioClip> _clipCache = new Dictionary<string, AudioClip>();
     readonly Dictionary<string, AudioSource[]> _pools = new Dictionary<string, AudioSource[]>();
@@ -147,16 +148,27 @@ public class GuandanSound : MonoBehaviour
 
     void OnApplicationFocus(bool hasFocus)
     {
-        // 切后台暂停 BGM、回前台按开关恢复（同 iOS）
+        // 切后台暂停 BGM、回前台按开关恢复（同 iOS）。Focus 与
+        // Pause 两个回调都会报同一状态，只认状态翻转，重复回调
+        // 直接返回——否则第二次失焦会把「切后台前在播」覆盖成
+        // false（此时已 Pause），回前台就再也恢复不了。
         if (!hasFocus)
         {
+            if (_appInBackground) return;
+            _appInBackground = true;
             _bgmWasPlayingBeforeFocusLoss = _bgmPlayer != null && _bgmPlayer.isPlaying;
             if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.Pause();
         }
         else
         {
-            if (_bgmWasPlayingBeforeFocusLoss && BgmOn && _bgmPlayer != null)
-                _bgmPlayer.UnPause();
+            if (!_appInBackground) return;
+            _appInBackground = false;
+            if (BgmOn && _bgmPlayer != null)
+            {
+                if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.UnPause();
+                // 后台期间才加载完/才打开开关的，回到前台补开播
+                else MaybeStartBgm();
+            }
             _bgmWasPlayingBeforeFocusLoss = false;
         }
     }
@@ -171,8 +183,12 @@ public class GuandanSound : MonoBehaviour
     {
         BgmOn = on;
         EnsurePlayers();
-        if (on) MaybeStartBgm();
-        else if (_bgmPlayer.isPlaying) _bgmPlayer.Pause();
+        if (on) MaybeStartBgm(); // 后台时 MaybeStartBgm 拦住，回前台补播
+        else
+        {
+            _bgmWasPlayingBeforeFocusLoss = false;
+            if (_bgmPlayer.isPlaying) _bgmPlayer.Pause();
+        }
     }
 
     /// <summary>WebGL 首次手势后调用：解锁自动播放并开 BGM，同时趁还
@@ -188,6 +204,7 @@ public class GuandanSound : MonoBehaviour
     void MaybeStartBgm()
     {
         if (!BgmOn || !_gestureUnlocked || _bgmPlayer == null) return;
+        if (_appInBackground) return; // 后台不偷播，回前台由 Focus 恢复
         if (_bgmClip == null) return; // 等 LoadBgm 完成再开播
         if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
         if (!_bgmPlayer.isPlaying) _bgmPlayer.Play();
@@ -196,7 +213,18 @@ public class GuandanSound : MonoBehaviour
     public void SetSfx(bool on)
     {
         SfxOn = on;
-        if (!on) _voiceQueue.Clear();
+        if (!on)
+        {
+            // 关音效：清排队语音，并停掉正在播/正在解码的一条
+            // （代次作废，解码回来也不会再播，见 PlayVoiceItem 复查）
+            _voiceQueue.Clear();
+            if (_voicePlaying || (_voicePlayer != null && _voicePlayer.isPlaying))
+            {
+                _voiceGen++;
+                _voicePlaying = false;
+                if (_voicePlayer != null) _voicePlayer.Stop();
+            }
+        }
     }
 
     public void SetVib(bool on) { VibOn = on; }
@@ -516,6 +544,13 @@ public class GuandanSound : MonoBehaviour
         AudioClip clip = null;
         yield return LoadVoiceClip(speaker, key, c => clip = c);
         if (gen != _voiceGen) yield break; // 已被看门狗/关音效作废
+        if (!SfxOn)
+        {
+            // 播放前复查：解码期间关了音效，这条不播、队列清掉
+            _voiceQueue.Clear();
+            _voicePlaying = false;
+            yield break;
+        }
         if (clip == null)
         {
             // 缺失/解码失败：跳过，继续下一条
@@ -590,7 +625,19 @@ public class GuandanSound : MonoBehaviour
         using (var req = UnityWebRequestMultimedia.GetAudioClip(
                    "file://" + path, AudioType.MPEG))
         {
-            yield return req.SendWebRequest();
+            // 解码看门狗：本地文件解 MP3 正常远小于 1 秒，5 秒未
+            // 完成视为卡死，Abort 后跳过本条，免得语音队列永久堵住
+            req.timeout = 5;
+            var op = req.SendWebRequest();
+            float decodeDeadline = Time.realtimeSinceStartup + 5f;
+            while (!op.isDone && Time.realtimeSinceStartup < decodeDeadline)
+                yield return null;
+            if (!op.isDone)
+            {
+                req.Abort();
+                done(null);
+                yield break;
+            }
             if (req.result != UnityWebRequest.Result.Success)
             {
                 done(null);

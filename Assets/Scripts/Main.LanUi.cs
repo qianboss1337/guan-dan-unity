@@ -22,81 +22,20 @@
 //    本地不改牌局，等房主快照回显。房主侧远程真人回合不调度 AI，
 //    等意图或 15 秒倒计时超时由房主代打（LanUpdate 里判）。
 //  · 语音/气泡：出牌/不出/接风/压牌/炸弹嘲讽/剩张/头游/进贡抗贡/
-//    开局招呼/催促/结算台词照 main.gd 的 _speak 池子，房主把语音
-//    记入 recentNetVoices 随快照下发，客人按 seq 去重播放；本地
-//    播放走 Sound.cs 的 GuandanSound（BGM 仍用 Main.cs 的
-//    bgmSource，本文件把 GuandanSound 的 BGM 关掉防双播，音效/
-//    震动开关每次使用前与设置同步）。
+//    开局招呼（只语音不气泡）/催促/结算台词照 main.gd 的 _speak
+//    池子，房主把语音记入 recentNetVoices 随快照下发，客人按 seq
+//    去重播放；本地播放走 Sound.cs 的 GuandanSound，BGM/音效/震动
+//    开关每次使用前经 LanSyncSound 与设置同步。
 //
-// ---------------------------------------------------------------
-// 需要 Main.cs 配合的钩子（本文件只新建，不改 Main.cs；假设另一
-// 任务已把 Main 改为 partial）。逐项如下，缺一处对应功能不通：
-//
-// 1) 类声明：Main.cs 保持 public partial class Main : MonoBehaviour
-//    即可，IGuandanNetGame 已在本文件 partial 声明里带上；Main.cs
-//    那边重复写 , IGuandanNetGame 也不冲突（partial 接口取并集）。
-// 2) Awake() 末尾（BuildHome() 之后）：LanInit();
-// 3) BuildHome() 局域网按钮回调：ShowToast(...) 改为 LanOpenLobby
-//    （方法组或 () => LanOpenLobby() 均可）。
-// 4) BuildOverlay() 分支加：else if (overlay == "lan") BuildLanLobby();
-//    （屏幕翻转重建浮层时大厅不丢；BuildLanLobby 自带遮罩重绘。）
-// 5) CloseOverlay() 开头加：
-//      if (overlay == "lan") { LanCloseLobby(); return; }
-//    末尾（state=="table" 刷新之后）加：LanAfterCloseOverlay();
-//    （设置/规则盖住结算时，关浮层后补弹结算面板。）
-// 6) Update() 里 time += dt; 之后加：LanUpdate(dt);
-//    （挂起快照套用、房主远程超时、催促语音、浮层打开时联机
-//    计时继续走——单机浮层暂停不变，联机照 Godot 不停表。）
-//    发牌分支 UpdateDealing(dt) 改为 UpdateDealing(dt * LanDealSpeedFactor());
-//    （自测发牌加速 4.7 倍。）
-// 7) StartGame(string m) 开头加：LanPrepareSingleGame();
-//    RestartRound() 开头加：if (LanInterceptRestart()) return;
-//    NextRound() 开头加：if (LanInterceptNextRound()) return;
-//    GoHome() 开头加：if (LanInterceptGoHome()) return;
-//    （客人不能重开/下一局；回首页时房主解散、客人离开房间。）
-// 8) StartRound(bool first) 末尾（RefreshTable() 之后）加：
-//      LanOnStartRound();
-//    （dealSeq 递增、清结算信息、房主广播 dealing 快照。）
-// 9) FinishDeal() 开头加：if (LanGuestFinishDeal()) return;
-//    进贡分支 RefreshTable() 之后加：LanOnTributeShown();
-//    （客人发牌播完等快照不本地开打；房主进贡语音 + 广播。）
-// 10) BeginTurn(int seat) 里 seat != 0 分支改为：
-//       else if (!LanHostWaitsRemote(seat)) ScheduleAi(seat);
-//     RefreshTable() 之前加：LanOnBeginTurn(seat);
-//     （远程真人等意图不调度 AI；首回合招呼语音；房主广播。）
-// 11) ScheduleAi(int seat) 的 aiTimer 赋值改为：
-//       aiTimer = LanAdjustAiTimer(Mathf.Clamp(...原表达式...));
-//     （自测思考时间压到 0.05 秒。）
-// 12) PlayMine() 里 DoPlay(0, cards); 改为：
-//       if (!LanGuestSendPlay(cards)) DoPlay(0, cards);
-//     PassMine() 里 DoPass(0); 改为：
-//       if (!LanGuestSendPass()) DoPass(0);
-//     （校验照旧在本地做，客人校验通过只发意图。）
-// 13) DoPlay 里 SetBubble(seat, bubble); 之后加：
-//       LanOnPlay(seat, cards, info);
-//     DoPass 里 SetBubble(seat, ...); 之后加：LanOnPass(seat);
-//     （照 Godot 气泡文案覆盖、人物语音、音效、剩 10 张警报、
-//     房主记录 event 供客人去重播放；广播在随后的 BeginTurn/
-//     Settle 里发，event/voices 已在快照里。注意 DoPlay 里原有
-//     Handheld.Vibrate() 保留，LanOnPlay 不再震，客人侧事件
-//     处理里震。）
-// 14) SetTrustee(bool on) 开头加：
-//       if (LanInterceptSetTrustee(on)) return;
-//     末尾 RefreshTable() 之后加：LanAfterSetTrustee();
-//     （客人发托管意图；房主/单机点击音 + 房主广播。）
-// 15) Settle() 末尾 RefreshTable() 之后加：LanOnSettle();
-//     （结算信息 settlementInfo、结算语音、房主广播结算快照；
-//     自测结算延迟压缩。）
-// 16) OnTimeout() 开头加：if (netRole == "guest") return;
-//     （客人倒计时只显示，超时由房主权威处理后广播。）
-// 17) Update() 进贡分支 tributeT 到期处：
-//       Clear(fxLayer);
-//       if (!LanGuestTributeDone()) BeginTurn(pendingLeader);
-//     （客人进贡面板播完只切到等待回合，不本地调度 AI；
-//     pendingLeader 是房主坐标，客人不能用。）
-//
-// 可选（不做不影响联机）：把 BGM 迁到 GuandanSound 并删 Main.cs
-// 的 bgmSource/StartBgm，届时去掉 LanSyncSound 里关 BGM 的一行。
+// Main.cs 侧钩子已接好（LanInit / LanOpenLobby / BuildLanLobby /
+// LanCloseLobby / LanUpdate / LanPrepareSingleGame /
+// LanInterceptRestart / LanInterceptNextRound / LanInterceptGoHome /
+// LanOnStartRound / LanGuestFinishDeal / LanOnTributeShown /
+// LanHostWaitsRemote / LanOnBeginTurn / LanAdjustAiTimer /
+// LanDealSpeedFactor / LanGuestSendPlay / LanGuestSendPass /
+// LanOnPlay / LanOnPass / LanInterceptSetTrustee /
+// LanAfterSetTrustee / LanOnSettle / LanGuestTributeDone 等），
+// 改钩子签名时两边一起改。
 
 using System;
 using System.Collections.Generic;
@@ -160,14 +99,15 @@ public partial class Main : IGuandanNetGame
         }
     }
 
-    // 音效/震动开关与设置同步；BGM 用 Main.cs 的 bgmSource，
-    // GuandanSound 的 BGM 恒关，防双播。
+    // BGM/音效/震动开关与设置同步。必须走 SetSfx/SetVib（不要
+    // 直接给字段赋值）：关音效时 SetSfx 会清语音队列并停掉正在
+    // 播/解码的一条，直接赋值绕过清理会残留旧语音。
     private void LanSyncSound()
     {
         if (lanSound == null) return;
         lanSound.SetBgm(setBgm);
-        lanSound.SfxOn = setSfx;
-        lanSound.VibOn = setVib;
+        lanSound.SetSfx(setSfx);
+        lanSound.SetVib(setVib);
     }
 
     private void LanClick()
@@ -1468,27 +1408,18 @@ public partial class Main : IGuandanNetGame
         lanTurnSeq++;
         if (lanGreetPending && (phase == "my" || phase == "ai"))
         {
-            // 开局招呼（照 main.gd _begin_playing，只在首回合）
+            // 开局招呼（照 main.gd _begin_playing，只在首回合；
+            // 只播语音、不出气泡）
             lanGreetPending = false;
-            string[,] greets =
-            {
-                { "greet1", "来吧" }, { "greet2", "这把我赢定了" },
-                { "greet3", "手下留情" }, { "greet4", "我牌不错哦" },
-            };
+            string[] greets = { "greet1", "greet2", "greet3", "greet4" };
             if (rng.NextDouble() < 0.85)
-            {
-                int g = rng.Next(0, 4);
-                LanSpeak(seat, greets[g, 0]);
-                SetBubble(seat, greets[g, 1]);
-            }
+                LanSpeak(seat, greets[rng.Next(0, 4)]);
             if (rng.NextDouble() < 0.5)
             {
                 var others = new List<int>();
                 for (int s = 0; s < 4; s++) if (s != seat) others.Add(s);
-                int other = others[rng.Next(0, others.Count)];
-                int g = rng.Next(0, 4);
-                LanSpeak(other, greets[g, 0]);
-                SetBubble(other, greets[g, 1]);
+                LanSpeak(others[rng.Next(0, others.Count)],
+                    greets[rng.Next(0, 4)]);
             }
         }
         LanNetBroadcast();
@@ -1642,12 +1573,23 @@ public partial class Main : IGuandanNetGame
     }
 
     // 牌型音效（照 main.gd _show_fx 里的 sound 分支；特效大字由
-    // DoPlay/客人事件处理另行 ShowFx）
-    private void LanPlayComboSound(ComboInfo info, int count)
+    // DoPlay/客人事件处理另行 ShowFx）。客人事件 guestOnly=true：
+    // 照 Godot 客人侧只播出牌声 + 炸弹声，同花顺/顺子/钢板/连对
+    // 的牌型音效客人侧不播（只出特效大字）。
+    private void LanPlayComboSound(ComboInfo info, int count,
+        bool guestOnly = false)
     {
         LanSyncSound();
         if (lanSound == null) return;
         lanSound.PlayCards();
+        if (guestOnly)
+        {
+            // Bomb() 内部已带一次震动，这里不要再补 Haptic，
+            // 否则客人炸弹震两下
+            if (info.Type == "bomb" || info.Type == "jokerBomb")
+                lanSound.Bomb(count);
+            return;
+        }
         switch (info.Type)
         {
             case "bomb":
@@ -2223,13 +2165,8 @@ public partial class Main : IGuandanNetGame
                 var info = GuandanEngine.Classify(cs, roundLevel);
                 if (info.Valid)
                 {
-                    LanPlayComboSound(info, cs.Count);
-                    if ((info.Type == "bomb" || info.Type == "jokerBomb")
-                        && setVib)
-                    {
-                        LanSyncSound();
-                        if (lanSound != null) lanSound.Haptic(60);
-                    }
+                    // 客人只出牌声+炸弹声，震动由 Bomb() 内部带一次
+                    LanPlayComboSound(info, cs.Count, true);
                     string fx = FxWord(info, cs.Count);
                     if (fx != "") ShowFx(fx);
                 }

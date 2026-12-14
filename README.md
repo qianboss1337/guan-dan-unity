@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/qianboss1337/guan-dan/main/docs/screenshots/icon.png" width="128" alt="一起来掼蛋图标">
+</p>
+
 <h1 align="center">一起来掼蛋</h1>
 
 <p align="center">

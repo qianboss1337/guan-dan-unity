@@ -728,8 +728,12 @@ public partial class Main
     }
 
     // ------------------------------------------------------------ 更新检测
-    // 照 main.gd 4985-5152：三源依次尝试 version.json（任一可解析即
-    // 判定），全源失败按 5/15/30 秒递增重试 3 次；自动检测进首页
+    // 照 main.gd 4985-5152：多源依次尝试 version-unity.json。
+    // 2026-12-14 实测 jsDelivr 分支缓存会返回旧版本号（V1.0 检
+    // 测不到 V1.1），故某源返回的版本不高于当前版时不能直接判
+    // 定「已是最新」，必须把其余源也查完、取最高版本再判定；
+    // 任一源已高于当前版则立即判定弹窗，不等其余源。全源失败
+    // 按 5/15/30 秒递增重试 3 次；自动检测进首页
     // 1.5 秒后后台查、有新版每次冷启动都弹（本次启动内只弹
     // 一次，回前台重查不重复弹），手动检查照样弹；
     // 回前台 60 秒节流重查。只跳转下载页，不做游戏内热更新。
@@ -758,6 +762,7 @@ public partial class Main
     private bool updateManual;
     private int updateAttempt;
     private int updateSourceIdx;
+    private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
     private float updateRetryWait = -1f;
     private string updateStatus = ""; // checking / latest / failed / newer
     private double updateLastStart;   // Time.realtimeSinceStartup
@@ -803,17 +808,23 @@ public partial class Main
         return outParts;
     }
 
-    public static bool IsNewerVersion(string tag)
+    // tag 高于 other 返回正数，相等 0，低于负数
+    private static int CompareVersions(string tag, string other)
     {
         int[] a = VersionParts(tag);
-        int[] b = VersionParts(AppVersion);
+        int[] b = VersionParts(other);
         for (int i = 0; i < Mathf.Max(a.Length, b.Length); i++)
         {
             int x = i < a.Length ? a[i] : 0;
             int y = i < b.Length ? b[i] : 0;
-            if (x != y) return x > y;
+            if (x != y) return x > y ? 1 : -1;
         }
-        return false;
+        return 0;
+    }
+
+    public static bool IsNewerVersion(string tag)
+    {
+        return CompareVersions(tag, AppVersion) > 0;
     }
 
     private void OnExtrasAppFocus()
@@ -887,6 +898,7 @@ public partial class Main
         updateManual = manual;
         updateAttempt = 0;
         updateSourceIdx = 0;
+        updateBestData = null;
         updateStatus = "checking";
         updateLastStart = Time.realtimeSinceStartup;
         TryUpdateSource();
@@ -896,7 +908,15 @@ public partial class Main
     {
         if (updateSourceIdx >= UpdateSources.Length)
         {
-            UpdateRoundFailed();
+            // 各源都查完：有一份可解析就按其中最高版本判定
+            // （不高于当前版即已是最新），全失败才走重试
+            if (updateBestData != null)
+            {
+                UpdateVersionData best = updateBestData;
+                updateBestData = null;
+                HandleUpdateData(best);
+            }
+            else UpdateRoundFailed();
             return;
         }
         // 加时间戳防 CDN/中间缓存返回旧版本
@@ -928,10 +948,21 @@ public partial class Main
         }
         if (data != null && ParseUpdateTag(data) != "")
         {
-            HandleUpdateData(data);
-            yield break;
+            string tag = ParseUpdateTag(data);
+            if (IsNewerVersion(tag))
+            {
+                // 已确认有新版，立即判定，不等其余源
+                updateBestData = null;
+                HandleUpdateData(data);
+                yield break;
+            }
+            // 不高于当前版：可能是该源缓存的旧数据，先记下，
+            // 继续查其余源，全部查完取最高版本再判定
+            if (updateBestData == null ||
+                CompareVersions(tag, ParseUpdateTag(updateBestData)) > 0)
+                updateBestData = data;
         }
-        // 本源失败（连不上/超时/404/解析不了），换下一个源
+        // 本源失败或返回旧版本，换下一个源
         updateSourceIdx++;
         TryUpdateSource();
     }
@@ -943,6 +974,7 @@ public partial class Main
             updateRetryWait = UpdateRetryDelays[updateAttempt];
             updateAttempt++;
             updateSourceIdx = 0;
+            updateBestData = null;
             updateStatus = "checking";
         }
         else

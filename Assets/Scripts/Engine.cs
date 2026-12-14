@@ -1545,6 +1545,27 @@ public static class GuandanEngine
         return penalty;
     }
 
+    /// <summary>候选是否拆了炸弹类整组（炸弹/同花顺/天王炸列只取走一部分）。
+    /// 提示专用：拆炸弹拼三带二等普通牌型不进提示候选（见 HintAdviceI）。</summary>
+    private static bool BreaksBombGroup(List<ICard> cards, GroupedTiers grouped)
+    {
+        Dictionary<int, int> taken = new Dictionary<int, int>();
+        foreach (ICard c in cards)
+        {
+            int gi = grouped.ById.ContainsKey(c.Id) ? grouped.ById[c.Id] : -1;
+            if (gi >= 0) taken[gi] = (taken.ContainsKey(gi) ? taken[gi] : 0) + 1;
+        }
+        foreach (KeyValuePair<int, int> kv in taken)
+        {
+            GroupTier g = grouped.Groups[kv.Key];
+            if (g.Count > 1 && kv.Value < g.Count
+                && (g.Type == "bomb" || g.Type == "sflush"
+                    || g.Type == "jokerBomb"))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>拆牌代价（v2.0.32）：候选部分动了某个成型组合列就按组合价值罚分；
     /// 整组出/整组拼组/散牌不罚。逢人配另计小价；三带二带王对计大价。</summary>
     private static int BreakPenalty(List<ICard> cards, GroupedTiers grouped,
@@ -1888,13 +1909,34 @@ public static class GuandanEngine
                 passAdvice = "队友正赢，建议点「不出」让队友走";
                 return MakeAdvice(combosI, passAdvice, note, level);
             }
-            List<Cand> nonBomb = beatable.FindAll(c => !c.Info.IsBomb);
-            bool bombNecessary = nonBomb.Count == 0 || opponentMin <= 2
-                || hand.Count <= 6
+            // 提示不拆炸弹：拆炸弹/同花顺/天王炸整组拼出的普通牌型
+            // （如 AAA44 拆两个四炸管 QQQKK）不进候选；一手走完除外。
+            // 只有残局封堵（对手 ≤2 张/自己 ≤6 张/桌面炸弹且对手 ≤4 张）
+            // 且别无不拆炸弹的管法时，拆炸弹才作最后手段放行。
+            bool bombWorth = opponentMin <= 2 || hand.Count <= 6
                 || (last.IsBomb && opponentMin <= 4);
-            List<Cand> pool = bombNecessary ? beatable : nonBomb;
+            List<Cand> intact = beatable.FindAll(c =>
+                c.Cards.Count == hand.Count
+                || !BreaksBombGroup(c.Cards, grouped));
+            bool breaksBombOnly = intact.Count == 0;
+            if (breaksBombOnly && !bombWorth)
+            {
+                passAdvice = "管牌需拆炸弹，建议点「不出」";
+                return MakeAdvice(combosI, passAdvice, note, level);
+            }
+            List<Cand> usable = breaksBombOnly ? beatable : intact;
+            List<Cand> nonBomb = usable.FindAll(c => !c.Info.IsBomb);
+            List<Cand> pool = nonBomb.Count == 0 || bombWorth
+                ? usable : nonBomb;
             combosI = DedupSorted(pool, grouped, level, false);
-            if (opponentMin <= 2 && combosI.Count > 0)
+            if (nonBomb.Count == 0 && !bombWorth && finishing.Count == 0
+                && combosI.Count > 0)
+                // 只剩整组炸弹能管（或本要拆炸弹才拼得出普通牌型）：
+                // 先建议不出，整组炸弹作备选轮换，不拆炸弹。
+                note = intact.Count < beatable.Count
+                    ? "管牌需拆炸弹，建议点「不出」；整组炸弹备选"
+                    : "只能整组炸弹管牌，建议点「不出」；整组炸弹备选";
+            else if (opponentMin <= 2 && combosI.Count > 0)
                 note = "对手只剩 " + opponentMin + " 张，封堵！";
         }
         else
@@ -1907,16 +1949,30 @@ public static class GuandanEngine
             }
             if (partnerRemaining > 0 && partnerRemaining <= 2 && opponentMin != 1)
             {
-                List<Cand> singles = allCands.FindAll(c => c.Info.Type == "single");
-                List<Cand> rest = allCands.FindAll(c =>
-                    c.Info.Type != "single" && !c.Info.IsBomb);
-                combosI = DedupSorted(singles, grouped, level, false);
-                combosI.AddRange(DedupSorted(rest, grouped, level, true));
-                note = "队友只剩 " + partnerRemaining + " 张，出小牌送队友";
-                return MakeAdvice(combosI, passAdvice, note, level);
+                // 送队友也不拆炸弹：单张/其余候选都先剔除拆炸弹组的
+                List<Cand> singles = allCands.FindAll(c =>
+                    c.Info.Type == "single"
+                    && !BreaksBombGroup(c.Cards, grouped));
+                if (singles.Count > 0)
+                {
+                    List<Cand> rest = allCands.FindAll(c =>
+                        c.Info.Type != "single" && !c.Info.IsBomb
+                        && !BreaksBombGroup(c.Cards, grouped));
+                    combosI = DedupSorted(singles, grouped, level, false);
+                    combosI.AddRange(DedupSorted(rest, grouped, level, true));
+                    note = "队友只剩 " + partnerRemaining + " 张，出小牌送队友";
+                    return MakeAdvice(combosI, passAdvice, note, level);
+                }
+                // 无不拆炸弹的单张可送：落到下面普通领出（整组优先）
             }
-            List<Cand> nonBomb = allCands.FindAll(c => !c.Info.IsBomb);
-            List<Cand> pool = nonBomb.Count > 0 ? nonBomb : allCands;
+            // 领出提示同样不拆炸弹：非炸弹候选先剔除拆炸弹组的；
+            // 剔完只剩整组炸弹就提示最小整组炸弹，实在无候选才放行原池
+            List<Cand> nonBomb = allCands.FindAll(c => !c.Info.IsBomb
+                && !BreaksBombGroup(c.Cards, grouped));
+            List<Cand> wholeBombs = allCands.FindAll(c => c.Info.IsBomb
+                && !BreaksBombGroup(c.Cards, grouped));
+            List<Cand> pool = nonBomb.Count > 0 ? nonBomb
+                : (wholeBombs.Count > 0 ? wholeBombs : allCands);
             combosI = DedupSorted(pool, grouped, level, true, (c) =>
             {
                 int extra = 0;
@@ -1965,6 +2021,9 @@ public static class GuandanEngine
     /// 建议文案）、Note。跟牌最小管牌、连点轮换、领出不主动拆组合
     /// （散牌/整组先行，拆组合的候选排在后面轮换）、队友正赢建议不出、
     /// 对手残局封堵、队友剩少牌送小牌、一手走完优先。
+    /// 提示不拆炸弹：拆炸弹/同花顺/天王炸整组拼的普通牌型不进候选，
+    /// 只剩整组炸弹能管时先建议不出、整组炸弹备选；一手走完与残局
+    /// 封堵别无管法时除外。
     /// </summary>
     public static HintAdvice HintAdvice(IList<Card> hand, object prev, object levelRank,
         AiContext context = null)

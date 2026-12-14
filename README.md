@@ -22,6 +22,7 @@
 </p>
 
 <p align="center">
+  <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
   <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.1"><b>下载 App</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·

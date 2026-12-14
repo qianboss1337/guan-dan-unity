@@ -625,19 +625,29 @@ public class GuandanSound : MonoBehaviour
         catch (Exception) { done(null); yield break; }
         if (raw.Length == 0) { done(null); yield break; }
 
-        string path;
-        try
+        // 网页版虚拟文件系统 file:// 解不了 MP3：改 data URI 内存解码
+        string url;
+        if (Application.platform == RuntimePlatform.WebGLPlayer)
         {
-            string dir = Path.Combine(Application.temporaryCachePath, "voice");
-            Directory.CreateDirectory(dir);
-            path = Path.Combine(dir, speaker + "_" + key + ".mp3");
-            if (!File.Exists(path) || new FileInfo(path).Length != raw.Length)
-                File.WriteAllBytes(path, raw);
+            url = "data:audio/mpeg;base64," + b64;
         }
-        catch (Exception) { done(null); yield break; }
+        else
+        {
+            string path;
+            try
+            {
+                string dir = Path.Combine(Application.temporaryCachePath, "voice");
+                Directory.CreateDirectory(dir);
+                path = Path.Combine(dir, speaker + "_" + key + ".mp3");
+                if (!File.Exists(path) || new FileInfo(path).Length != raw.Length)
+                    File.WriteAllBytes(path, raw);
+            }
+            catch (Exception) { done(null); yield break; }
+            url = "file://" + path;
+        }
 
         using (var req = UnityWebRequestMultimedia.GetAudioClip(
-                   "file://" + path, AudioType.MPEG))
+                   url, AudioType.MPEG))
         {
             // 解码看门狗：本地文件解 MP3 正常远小于 1 秒，5 秒未
             // 完成视为卡死，Abort 后跳过本条，免得语音队列永久堵住

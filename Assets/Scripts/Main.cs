@@ -1953,13 +1953,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         y += modeH + 10f;
 
         // 局域网联机行：宽=60+20+8+实测标题19+8+实测说明12.5，高41
+        // 网页版不支持 TCP 联机：同位置换下载 App 提示，点击跳发布页
         {
-            string lanTitle = "局域网联机";
-            string lanDesc = "同 WiFi · 可添加 AI";
+            bool web = IsWebExtras();
+            string lanTitle = web ? "下载 App" : "局域网联机";
+            string lanDesc = web ? "联机对战请用 App" : "同 WiFi · 可添加 AI";
             float lanW = 60f + 20f + 8f + MeasureText(lanTitle, 19f) + 8f +
                 MeasureText(lanDesc, 12.5f);
             var lanBtn = Btn(homeLayer, "", cxr, y + lanH / 2f, lanW, lanH,
-                false, 19f, () => { ClickHaptic(); LanOpenLobby(); });
+                false, 19f, () =>
+                {
+                    ClickHaptic();
+                    if (web)
+                        Application.OpenURL(
+                            "https://github.com/qianboss1337/guan-dan-unity/releases/latest");
+                    else
+                        LanOpenLobby();
+                });
             Color fg = StyleFg();
             IconIn(lanBtn.transform, "wifi", -lanW / 2f + 40f, 0f, 19f, fg);
             float lx = -lanW / 2f + 30f + 20f + 8f;
@@ -5045,9 +5055,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // 照 Godot _rules_sections（含局域网联机章 5 条、操作小贴士 5 条）
+    // 网页版无联机：隐藏局域网联机章（同 Godot 网页版）
     private static List<RuleSection> RulesSections()
     {
-        return new List<RuleSection>
+        var sections = new List<RuleSection>
         {
             new RuleSection("基本玩法", "person",
                 "四人两副牌（108 张），对家为一队，每人 27 张。",
@@ -5083,13 +5094,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 "花色按钮一键选取该花色的同花顺；「理牌」按牌型分组显示。",
                 "出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。",
                 "托管后由 AI 代打，点中央「取消托管」大字或右下「托管中」按钮随时接管。"),
-            new RuleSection("局域网联机", "wifi",
+        };
+        if (!IsWebExtras())
+            sections.Add(new RuleSection("局域网联机", "wifi",
                 "和朋友连同一个 WiFi，一人点「创建房间」，把页面上的房间地址（IP:端口）告诉朋友。",
                 "朋友点「局域网联机」，输入房间地址即可加入；第一次联机时记得允许「本地网络」权限。",
                 "空座位旁点「+ AI」可手动添加 AI 陪打，不想要了点「移除」；真人进房后点「准备」。",
                 "四个座位都满了，房主点「开始游戏」开打；联机固定完整对局，升级打 A。",
-                "中途掉线不用慌，会自动托管代打，重新进房就能回到自己的座位。"),
-        };
+                "中途掉线不用慌，会自动托管代打，重新进房就能回到自己的座位。"));
+        return sections;
     }
 
     private void BuildRules()

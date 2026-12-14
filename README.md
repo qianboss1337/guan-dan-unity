@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%2038MB-brightgreen" alt="下载 IPA 38MB">
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
-  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-OFL%201.1-orange" alt="许可证 OFL 1.1">
+  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-orange" alt="许可证 GPL-3.0">
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone-purple" alt="平台 iPhone">
 </p>
 
@@ -75,4 +75,4 @@
 
 ## 许可
 
-游戏内「开源许可」页（首页右上角）含 Unity Engine 与 Noto 字体（OFL 1.1）的许可声明。
+本仓库采用 [GPL-3.0](LICENSE) 许可。游戏内「开源许可」页（首页右上角）含 Unity Engine 与 Noto 字体（OFL 1.1）的许可声明。

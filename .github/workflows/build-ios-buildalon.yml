@@ -7,7 +7,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Decode binary assets
-        run: base64 -d Assets/Resources/TableBg.jpg.b64 > Assets/Resources/TableBg.jpg
+        run: base64 -D -i Assets/Resources/TableBg.jpg.b64 -o Assets/Resources/TableBg.jpg
       - uses: buildalon/unity-setup@v3
         with:
           build-targets: iOS
@@ -33,3 +33,4 @@ jobs:
         with:
           name: YiQiLaiGuanDan-UnityPrototype-ipa
           path: build/iOS/YiQiLaiGuanDan-UnityPrototype.ipa
+

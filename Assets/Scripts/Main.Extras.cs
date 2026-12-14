@@ -77,19 +77,25 @@ public partial class Main
             onClick);
     }
 
-    // 表情单独用 emoji.ttf 绘制（照 Godot emoji_font 放大到 21），
-    // 缺字体时退回金菱形，不出豆腐块
+    // 表情用彩色 PNG 显示：emoji.ttf 是 CBDT 彩色位图字体，
+    // Unity 旧版 Font 渲染不了彩色字形（会空白），故预先提取
+    // Resources/emoji_<码点>.png；缺图退回金菱形，不出豆腐块
+    private static Texture2D EmojiTex(string emoji)
+    {
+        if (string.IsNullOrEmpty(emoji)) return null;
+        int code = char.ConvertToUtf32(emoji, 0);
+        return Resources.Load<Texture2D>(
+            "emoji_" + code.ToString("x"));
+    }
+
     private Text EmojiLabel(Transform parent, string emoji, float cx,
         float cy, float size)
     {
-        if (extrasEmojiFont == null)
-            extrasEmojiFont = Resources.Load<Font>("emoji");
-        if (extrasEmojiFont == null)
+        var tex = EmojiTex(emoji);
+        if (tex == null)
             return Label(parent, "◆", 11, GoldLight, cx, cy, 24, 18);
-        var t = Label(parent, emoji, size, Color.white, cx, cy,
-            size * 1.5f, size * 1.3f);
-        t.font = extrasEmojiFont;
-        return t;
+        TexImage(parent, tex, cx, cy, size, size);
+        return null;
     }
 
     // 照 Godot _shadow：3 层扩散阴影，dy 为最外层下移
@@ -744,16 +750,17 @@ public partial class Main
     // 判定），全源失败按 5/15/30 秒递增重试 3 次；自动检测进首页
     // 1.5 秒后后台查、同版本只提示一次，手动检查忽略已提示记录；
     // 回前台 60 秒节流重查。只跳转下载页，不做游戏内热更新。
+    // Unity 版自己的版本文件 version-unity.json（与 Godot 版
+    // version.json 分开，版本号线独立：Unity 从 V1.0 起）
     private static readonly string[] UpdateSources =
     {
-        "https://qianboss1337.github.io/guan-dan/version.json",
-        "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version.json",
-        "https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version.json",
+        "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
+        "https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
     };
     private const float UpdateTimeout = 15f; // 单源超时，国内慢网
     private static readonly float[] UpdateRetryDelays = { 5f, 15f, 30f };
     private const string UpdateFallbackUrl =
-        "https://github.com/qianboss1337/guan-dan/releases/latest";
+        "https://github.com/qianboss1337/yi-qi-lai-guan-dan-unity-prototype/releases/latest";
 
     private string updateSeenTag = ""; // 已提示过的新版本号
     private bool updateChecked;
@@ -1530,16 +1537,14 @@ public partial class Main
     private void ContentEmoji(ExtrasScrollCtx ctx, string emoji,
         float cx, float cy, float size)
     {
-        if (extrasEmojiFont == null)
-            extrasEmojiFont = Resources.Load<Font>("emoji");
-        if (extrasEmojiFont == null)
+        var tex = EmojiTex(emoji);
+        if (tex == null)
         {
             ContentLabel(ctx, "◆", 11, GoldLight, cx, cy, 24, 18);
             return;
         }
-        var t = ContentLabel(ctx, emoji, size, Color.white, cx, cy,
-            size * 1.5f, size * 1.3f);
-        t.font = extrasEmojiFont;
+        TexImage(ctx.Content, tex, ContentDx(ctx, cx),
+            ContentDy(ctx, cy), size, size);
     }
 
     // 英文按词换行（照 Godot _wrap_words），无空格长串逐字
@@ -1695,15 +1700,13 @@ public partial class Main
     {
         new LicenseSection
         {
-            Title = "Godot Engine", Sub = "MIT License",
+            Title = "Unity Engine", Sub = "Unity Terms of Service",
             Paras = new[]
             {
-                "This game uses Godot Engine, available under the following license:",
-                "Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.",
-                "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:",
-                "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.",
-                "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
-                "Godot Engine 内含第三方组件，相关声明见 godotengine.org/license。",
+                "This game is made with Unity.",
+                "Unity is a trademark or registered trademark of Unity Technologies or its affiliates in the U.S. and elsewhere.",
+                "本游戏使用 Unity 引擎开发，引擎的使用遵循 Unity 服务条款与最终用户许可协议（EULA）。",
+                "完整条款见 unity.com/legal。",
             },
         },
         new LicenseSection
@@ -1760,7 +1763,7 @@ public partial class Main
             viewBot, contentH + 8f, licensesScroll);
 
         float y = viewTop + 8f;
-        ContentLabelLeft(ctx, "本游戏使用以下开源软件与字体，感谢开源社区。",
+        ContentLabelLeft(ctx, "本游戏使用的引擎与字体声明如下，感谢开源社区。",
             13.5f, WithA(Cream, 0.75f), px + 32f, y);
         y += 28f;
         foreach (var sec in LicenseSections)
@@ -2392,6 +2395,14 @@ public partial class Main
             p.Life = 0f;
             p.Max = ExtrasRand(0.65f, 1.1f);
             p.R = ExtrasRand(1.8f, 4.2f);
+            // 先定位上色再激活：新 Image 默认居中白色大圆，
+            // 若等下一帧 Update 才 Place 会在屏幕中间闪白圈
+            Place(p.Halo.gameObject, p.Pos.x, p.Pos.y,
+                p.R * 4.8f, p.R * 4.8f);
+            p.Halo.color = WithA(Gold, 0.30f);
+            Place(p.Core.gameObject, p.Pos.x, p.Pos.y,
+                p.R * 2f, p.R * 2f);
+            p.Core.color = WithA(GoldLight, 1f);
             p.Halo.gameObject.SetActive(true);
             p.Core.gameObject.SetActive(true);
             goldParticles.Add(p);

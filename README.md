@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
   <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-orange" alt="许可证 GPL-3.0">
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone-purple" alt="平台 iPhone">
+  <a href="https://t.me/qianboss1337"><img src="https://img.shields.io/badge/Telegram-%40qianboss1337-26A5E4?logo=telegram&logoColor=white" alt="Telegram @qianboss1337"></a>
 </p>
 
 <p align="center">

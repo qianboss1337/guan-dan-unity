@@ -11,8 +11,8 @@
 //   4) 更新检测：version.json 三源依次尝试 + 递增间隔重试 + 两风格弹窗
 //      + 设置页手动检查（照 main.gd 4985-5152；绝不用 api.github.com，
 //      未认证请求按出口 IP 限流，Hayden 实测会 rate limit 没弹窗）
-//   5) 首页漂浮牌物理 + 金色粒子拖尾 + 陀螺仪倾斜
-//      （照 _screen_gravity / _step_float_cards / _spawn_particles 参数）
+//   5) 首页漂浮牌物理 + 金色粒子拖尾（随机飘 + 可拖动，
+//      按住金色光晕描边 + 放大微弹）
 //
 // ---- 需要在 Main.cs 接的钩子（本文件不改 Main.cs 逻辑）----
 //   a) 类声明：public partial class Main
@@ -49,10 +49,8 @@ public partial class Main
     private Transform extrasAnnounceLayer;
     private Transform extrasUpdateLayer;
     private Transform extrasLaunchLayer;
-    private Font extrasEmojiFont;
     private float extrasLastSafeM = -1f;
     private float extrasLastSafeH = -1f;
-    private string extrasPrevState = "";
     private bool extrasWasFocused = true;
     private bool extrasLastSetFps;
 
@@ -172,18 +170,6 @@ public partial class Main
         Label(parent, "◆", 10, Gold, cx + tw / 2f + 18f, hy, 18, 16);
     }
 
-    // 全屏遮罩按钮（点面板外关闭浮层用；面板区被滚动视口挡住）
-    private void DimButton(Transform parent, Color color, Action onClick)
-    {
-        var dim = Panel(parent, W / 2f, H / 2f, W, H, color, false,
-            true);
-        dim.raycastTarget = true;
-        var btn = dim.gameObject.AddComponent<Button>();
-        btn.targetGraphic = dim;
-        btn.transition = Selectable.Transition.None;
-        if (onClick != null) btn.onClick.AddListener(() => onClick());
-    }
-
     private static float EaseOutCubic(float v)
     {
         float t = Mathf.Clamp01(v);
@@ -216,18 +202,9 @@ public partial class Main
             extrasStatusLayer.SetSiblingIndex(
                 overlayLayer.GetSiblingIndex());
 
-        if (SystemInfo.supportsGyroscope)
-        {
-            // 正式版 deviceMotion 采样 30Hz
-            Input.gyro.updateInterval = 1f / 30f;
-            Input.gyro.enabled = true;
-        }
-
-        updateSeenTag = PlayerPrefs.GetString("update_seen_tag", "");
         seenVersion = PlayerPrefs.GetString("seen_version", "");
         extrasWasFocused = Application.isFocused;
         extrasLastSetFps = setFps;
-        extrasPrevState = state;
         extrasLastSafeM = safeM;
         extrasLastSafeH = SafeH;
 
@@ -314,10 +291,6 @@ public partial class Main
             }
         }
 
-        // 进首页重采样陀螺仪（正式版 start/stop 重置 hasSample）
-        if (extrasPrevState != "home" && state == "home")
-            gyroHasSample = false;
-        extrasPrevState = state;
 
         // 首页右上角按钮：BuildHome 重建后补挂、保持 homeLayer
         // 最上层（浮层打开时在 overlay 之下被压暗）
@@ -364,7 +337,7 @@ public partial class Main
         if (state == "home" && overlay == "")
         {
             SyncFloatPhysics();
-            PollFloatDrag();
+            PollFloatDrag(Mathf.Min(dt, 0.05f));
             StepFloatCardsExtras(Mathf.Min(dt, 0.05f));
         }
         return false;
@@ -755,9 +728,14 @@ public partial class Main
     }
 
     // ------------------------------------------------------------ 更新检测
-    // 照 main.gd 4985-5152：三源依次尝试 version.json（任一可解析即
-    // 判定），全源失败按 5/15/30 秒递增重试 3 次；自动检测进首页
-    // 1.5 秒后后台查、同版本只提示一次，手动检查忽略已提示记录；
+    // 照 main.gd 4985-5152：多源依次尝试 version-unity.json。
+    // 2026-12-14 实测 jsDelivr 分支缓存会返回旧版本号（V1.0 检
+    // 测不到 V1.1），故某源返回的版本不高于当前版时不能直接判
+    // 定「已是最新」，必须把其余源也查完、取最高版本再判定；
+    // 任一源已高于当前版则立即判定弹窗，不等其余源。全源失败
+    // 按 5/15/30 秒递增重试 3 次；自动检测进首页
+    // 1.5 秒后后台查、有新版每次冷启动都弹（本次启动内只弹
+    // 一次，回前台重查不重复弹），手动检查照样弹；
     // 回前台 60 秒节流重查。只跳转下载页，不做游戏内热更新。
     // Unity 版自己的版本文件 version-unity.json（与 Godot 版
     // version.json 分开，版本号线独立：Unity 从 V1.0 起）
@@ -769,9 +747,9 @@ public partial class Main
     private const float UpdateTimeout = 15f; // 单源超时，国内慢网
     private static readonly float[] UpdateRetryDelays = { 5f, 15f, 30f };
     private const string UpdateFallbackUrl =
-        "https://github.com/qianboss1337/yi-qi-lai-guan-dan-unity-prototype/releases/latest";
+        "https://github.com/qianboss1337/guan-dan-unity/releases/latest";
 
-    private string updateSeenTag = ""; // 已提示过的新版本号
+    private bool updatePromptedThisLaunch; // 本次冷启动已弹/待弹更新弹窗
     private bool updateChecked;
     private float updateWait;
     private bool updatePending;
@@ -784,11 +762,13 @@ public partial class Main
     private bool updateManual;
     private int updateAttempt;
     private int updateSourceIdx;
+    private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
     private float updateRetryWait = -1f;
     private string updateStatus = ""; // checking / latest / failed / newer
     private double updateLastStart;   // Time.realtimeSinceStartup
     private string extrasSettingsStatusSeen = "";
     private GameObject updatePromptRoot;
+    private Image updateDim;
     private CanvasGroup updatePromptGroup;
 
     public string UpdateCheckStatus { get { return updateStatus; } }
@@ -828,17 +808,23 @@ public partial class Main
         return outParts;
     }
 
-    public static bool IsNewerVersion(string tag)
+    // tag 高于 other 返回正数，相等 0，低于负数
+    private static int CompareVersions(string tag, string other)
     {
         int[] a = VersionParts(tag);
-        int[] b = VersionParts(AppVersion);
+        int[] b = VersionParts(other);
         for (int i = 0; i < Mathf.Max(a.Length, b.Length); i++)
         {
             int x = i < a.Length ? a[i] : 0;
             int y = i < b.Length ? b[i] : 0;
-            if (x != y) return x > y;
+            if (x != y) return x > y ? 1 : -1;
         }
-        return false;
+        return 0;
+    }
+
+    public static bool IsNewerVersion(string tag)
+    {
+        return CompareVersions(tag, AppVersion) > 0;
     }
 
     private void OnExtrasAppFocus()
@@ -912,6 +898,7 @@ public partial class Main
         updateManual = manual;
         updateAttempt = 0;
         updateSourceIdx = 0;
+        updateBestData = null;
         updateStatus = "checking";
         updateLastStart = Time.realtimeSinceStartup;
         TryUpdateSource();
@@ -921,7 +908,15 @@ public partial class Main
     {
         if (updateSourceIdx >= UpdateSources.Length)
         {
-            UpdateRoundFailed();
+            // 各源都查完：有一份可解析就按其中最高版本判定
+            // （不高于当前版即已是最新），全失败才走重试
+            if (updateBestData != null)
+            {
+                UpdateVersionData best = updateBestData;
+                updateBestData = null;
+                HandleUpdateData(best);
+            }
+            else UpdateRoundFailed();
             return;
         }
         // 加时间戳防 CDN/中间缓存返回旧版本
@@ -953,10 +948,21 @@ public partial class Main
         }
         if (data != null && ParseUpdateTag(data) != "")
         {
-            HandleUpdateData(data);
-            yield break;
+            string tag = ParseUpdateTag(data);
+            if (IsNewerVersion(tag))
+            {
+                // 已确认有新版，立即判定，不等其余源
+                updateBestData = null;
+                HandleUpdateData(data);
+                yield break;
+            }
+            // 不高于当前版：可能是该源缓存的旧数据，先记下，
+            // 继续查其余源，全部查完取最高版本再判定
+            if (updateBestData == null ||
+                CompareVersions(tag, ParseUpdateTag(updateBestData)) > 0)
+                updateBestData = data;
         }
-        // 本源失败（连不上/超时/404/解析不了），换下一个源
+        // 本源失败或返回旧版本，换下一个源
         updateSourceIdx++;
         TryUpdateSource();
     }
@@ -968,6 +974,7 @@ public partial class Main
             updateRetryWait = UpdateRetryDelays[updateAttempt];
             updateAttempt++;
             updateSourceIdx = 0;
+            updateBestData = null;
             updateStatus = "checking";
         }
         else
@@ -998,9 +1005,13 @@ public partial class Main
             updateUrl = (!string.IsNullOrEmpty(data.url)
                 ? data.url : (data.html_url ?? "")).Trim();
             updateStatus = "newer";
-            // 自动检测同版本只提示一次；手动检查照样弹
-            if (updateManual || tag != updateSeenTag)
+            // 有新版每次冷启动都弹；本次启动内已弹过则回前台
+            // 重查不重复弹，手动检查照样弹
+            if (updateManual || !updatePromptedThisLaunch)
+            {
                 updatePending = true;
+                updatePromptedThisLaunch = true;
+            }
         }
         else
         {
@@ -1009,17 +1020,12 @@ public partial class Main
         updateManual = false;
     }
 
-    private void SaveUpdateSeen()
-    {
-        PlayerPrefs.SetString("update_seen_tag", updateSeenTag);
-        PlayerPrefs.Save();
-    }
-
     private void CloseUpdatePrompt()
     {
         updateShow = false;
         updatePromptRoot = null;
         updatePromptGroup = null;
+        updateDim = null;
         Clear(extrasUpdateLayer);
     }
 
@@ -1029,8 +1035,6 @@ public partial class Main
     {
         if (updateStatus == "newer" && IsNewerVersion(updateTag))
         {
-            updateSeenTag = updateTag;
-            SaveUpdateSeen();
             updatePending = false;
             if (updateShow) CloseUpdatePrompt();
             Application.OpenURL(updateUrl != "" ? updateUrl
@@ -1151,9 +1155,7 @@ public partial class Main
     private void BuildUpdatePrompt()
     {
         Clear(extrasUpdateLayer);
-        var dim = Panel(extrasUpdateLayer, W / 2f, H / 2f, W, H,
-            new Color(0f, 0f, 0f, 0.62f), false, true);
-        dim.raycastTarget = true;
+        updateDim = MakePopupDim(extrasUpdateLayer);
 
         updatePromptRoot = new GameObject("UpdatePrompt",
             typeof(RectTransform), typeof(CanvasGroup));
@@ -1212,16 +1214,12 @@ public partial class Main
             false, 17, () =>
             {
                 ClickHaptic();
-                updateSeenTag = updateTag;
-                SaveUpdateSeen();
                 CloseUpdatePrompt();
             });
         ExtrasBtn(root, "去下载", pcx + bw / 2f + 14f, by, bw, bh,
             true, 17, () =>
             {
                 ClickHaptic();
-                updateSeenTag = updateTag;
-                SaveUpdateSeen();
                 string url = updateUrl != "" ? updateUrl
                                              : UpdateFallbackUrl;
                 CloseUpdatePrompt();
@@ -1232,6 +1230,9 @@ public partial class Main
 
     private void ApplyUpdatePromptAnim()
     {
+        if (updateDim != null)
+            updateDim.color = new Color(0f, 0f, 0f,
+                PopupDimAlpha * EaseOutCubic(updateT));
         if (updatePromptRoot == null) return;
         float e = EaseOutBack(updateT);
         float sc = Mathf.Lerp(0.82f, 1f, e);
@@ -1307,12 +1308,13 @@ public partial class Main
     }
 
     // ------------------------------------------------------------ 日志/许可浮层
-    // 照 Godot _draw_overlay：底遮罩黑 0.45 + 页遮罩（日志 0.62 /
-    // 许可 0.55），开 0.30s easeOutCubic 缩放 0.92→1、关照
+    // 与其他弹窗统一：单层变暗遮罩在缩放根之外（黑 0.62），
+    // 开 0.30s easeOutCubic 缩放 0.92→1、关照
     // _close_overlay 公式；点面板外关闭。页面建在 overlayLayer，
     // Main.BuildOverlay 不认识这两页，尺寸变化重建后由
     // UpdateExtrasPage 轮询补挂（滚动位置保留）。
     private GameObject extrasPageRoot;
+    private Image extrasPageDim;
     private CanvasGroup extrasPageGroup;
     private string extrasPageKind = "";
     private float extrasOverlayT;
@@ -1343,6 +1345,7 @@ public partial class Main
         {
             overlay = "";
             extrasPageKind = "";
+            extrasPageDim = null;
             Clear(overlayLayer);
             return;
         }
@@ -1351,11 +1354,10 @@ public partial class Main
         extrasOverlayT = Mathf.Min(extrasOverlayT, 0.22f);
     }
 
-    private Transform BeginExtrasPage(string kind, float dimAlpha)
+    private Transform BeginExtrasPage(string kind)
     {
         Clear(overlayLayer);
-        DimButton(overlayLayer, new Color(0f, 0f, 0f, 0.45f),
-            CloseExtrasPage);
+        extrasPageDim = MakePopupDim(overlayLayer, CloseExtrasPage);
         extrasPageRoot = new GameObject("ExtrasPage",
             typeof(RectTransform), typeof(CanvasGroup));
         extrasPageRoot.transform.SetParent(overlayLayer, false);
@@ -1363,14 +1365,20 @@ public partial class Main
         extrasPageGroup = extrasPageRoot.GetComponent<CanvasGroup>();
         extrasPageKind = kind;
         var root = extrasPageRoot.transform;
-        DimButton(root, new Color(0f, 0f, 0f, dimAlpha),
-            CloseExtrasPage);
         ApplyExtrasPageAnim();
         return root;
     }
 
     private void ApplyExtrasPageAnim()
     {
+        if (extrasPageDim != null)
+        {
+            float f = extrasOverlayClosing
+                ? Mathf.Clamp01(extrasOverlayT / 0.22f)
+                : EaseOutCubic(extrasOverlayT);
+            extrasPageDim.color = new Color(0f, 0f, 0f,
+                PopupDimAlpha * f);
+        }
         if (extrasPageRoot == null) return;
         float e = EaseOutCubic(extrasOverlayT);
         float sc = extrasOverlayClosing
@@ -1411,6 +1419,7 @@ public partial class Main
                 extrasPageKind = "";
                 extrasPageRoot = null;
                 extrasPageGroup = null;
+                extrasPageDim = null;
                 extrasPageContentRt = null;
                 extrasOverlayClosing = false;
                 Clear(overlayLayer);
@@ -1552,7 +1561,7 @@ public partial class Main
             ContentLabel(ctx, "◆", 11, GoldLight, cx, cy, 24, 18);
             return;
         }
-        TexImage(ctx.Content, tex, ContentDx(ctx, cx),
+        TexImageIn(ctx.Content, tex, ContentDx(ctx, cx),
             ContentDy(ctx, cy), size, size);
     }
 
@@ -1604,14 +1613,19 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.0", Current = true,
+            Version = "V1.1", Current = true,
+            Items = new[] { new[] { "🛠️", "修正了一些错误并改善了一些交互体验" } },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.0", Current = false,
             Items = new[] { new[] { "🎉", "一起来掼蛋 V1.0 首发" } },
         },
     };
 
     private void BuildChangelogPage()
     {
-        var root = BeginExtrasPage("changelog", 0.62f);
+        var root = BeginExtrasPage("changelog");
         float pw = Mathf.Min(680f, W - 56f);
         float ph = Mathf.Min(458f, SafeH - 32f);
         float px = (W - pw) / 2f;
@@ -1715,7 +1729,7 @@ public partial class Main
                 "This game is made with Unity.",
                 "Unity is a trademark or registered trademark of Unity Technologies or its affiliates in the U.S. and elsewhere.",
                 "本游戏使用 Unity 引擎开发，引擎的使用遵循 Unity 服务条款与最终用户许可协议（EULA）。",
-                "完整条款见 unity.com/legal。",
+                "完整条款见 https://unity.com/legal。",
             },
         },
         new LicenseSection
@@ -1728,7 +1742,7 @@ public partial class Main
                 "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
                 "可免费使用、研究、复制、合并、嵌入、修改、再分发及销售字体软件的修改或未修改副本；字体软件及其组成部分不得单独出售，随软件再分发或销售时，每份副本须包含版权声明与本许可。",
                 "修改版不得在未经版权持有人书面许可时使用保留字体名称（如有），也不得使用作者或版权持有人名称推广修改版。字体软件按原样提供，不附带任何明示或默示担保。",
-                "游戏内为字体子集版本，仍遵循上述许可。完整文本：http://scripts.sil.org/OFL",
+                "游戏内为字体子集版本，仍遵循上述许可。完整文本：https://openfontlicense.org",
             },
         },
         new LicenseSection
@@ -1741,14 +1755,24 @@ public partial class Main
                 "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
                 "可免费使用、研究、复制、合并、嵌入、修改、再分发及销售字体软件的修改或未修改副本；字体软件及其组成部分不得单独出售，随软件再分发或销售时，每份副本须包含版权声明与本许可。",
                 "修改版不得在未经版权持有人书面许可时使用保留字体名称（如有），也不得使用作者或版权持有人名称推广修改版。字体软件按原样提供，不附带任何明示或默示担保。",
-                "游戏内为字体子集版本，仍遵循上述许可。完整文本：http://scripts.sil.org/OFL",
+                "游戏内为由该字体提取的表情图片，仍遵循上述许可。完整文本：https://openfontlicense.org",
+            },
+        },
+        new LicenseSection
+        {
+            Title = "一起来掼蛋", Sub = "GPL-3.0",
+            Paras = new[]
+            {
+                "Copyright (c) qian",
+                "本游戏源代码以 GNU General Public License v3.0 发布，可自由使用、修改与再分发，修改版须同样以 GPL-3.0 开源。",
+                "完整文本见仓库 LICENSE 文件：https://www.gnu.org/licenses/gpl-3.0.html",
             },
         },
     };
 
     private void BuildLicensesPage()
     {
-        var root = BeginExtrasPage("licenses", 0.55f);
+        var root = BeginExtrasPage("licenses");
         float pw = Mathf.Min(720f, W - 48f);
         float ph = SafeH - 36f;
         float px = (W - pw) / 2f;
@@ -1826,6 +1850,7 @@ public partial class Main
     private float announceT;
     private float announceWait = -1f;
     private GameObject announceRoot;
+    private Image announceDim;
     private CanvasGroup announceGroup;
     private RectTransform announceBtnRt;
     private Image announceGlow;
@@ -1866,9 +1891,7 @@ public partial class Main
         announceT = 0f;
         Clear(extrasAnnounceLayer);
         announceParticles.Clear();
-        var dim = Panel(extrasAnnounceLayer, W / 2f, H / 2f, W, H,
-            new Color(0f, 0f, 0f, 0.62f), false, true);
-        dim.raycastTarget = true;
+        announceDim = MakePopupDim(extrasAnnounceLayer);
 
         announceRoot = new GameObject("Announce",
             typeof(RectTransform), typeof(CanvasGroup));
@@ -1924,7 +1947,7 @@ public partial class Main
 
         string[][] items =
         {
-            new[] { "🎉", "一起来掼蛋 V1.0 首发" },
+            new[] { "🛠️", "修正了一些错误并改善了一些交互体验" },
         };
         for (int idx = 0; idx < items.Length; idx++)
         {
@@ -1956,6 +1979,7 @@ public partial class Main
                 announceShow = false;
                 announceRoot = null;
                 announceGroup = null;
+                announceDim = null;
                 announceBtnRt = null;
                 announceGlow = null;
                 announceParticles.Clear();
@@ -1967,6 +1991,9 @@ public partial class Main
 
     private void ApplyAnnounceAnim()
     {
+        if (announceDim != null)
+            announceDim.color = new Color(0f, 0f, 0f,
+                PopupDimAlpha * EaseOutCubic(announceT));
         if (announceRoot == null) return;
         float e = EaseOutBack(announceT);
         float sc = Mathf.Lerp(0.82f, 1f, e);
@@ -1999,11 +2026,12 @@ public partial class Main
     }
 
     // ------------------------------------------------------------ 漂浮牌
-    // 照 _step_float_cards / _screen_gravity / _spawn_particles：
-    // 9 张牌全屏自由飘、可拖（最上层、放大 1.14、金边高亮、沿轨迹
-    // 留金色粒子）、松手按甩出速度继续飘不回原位；倾斜手机牌随
-    // 重力滑动。坐标一律 pt（x 向右、y 向下，与 Godot 一致），
-    // floatVel 也按 pt 解释，写回 anchoredPosition 时换算。
+    // 照 _step_float_cards / _spawn_particles：9 张牌全屏随机飘、
+    // 可拖（最上层、按住金色光晕描边呼吸 + 弹簧放大微弹、沿轨迹
+    // 在牌尾留金色粒子）、松手回弹恢复原大小、按甩出速度继续飘
+    // 不回原位，倾斜手机不影响漂浮牌。坐标一律 pt
+    // （x 向右、y 向下，与 Godot 一致），floatVel 也按 pt 解释，
+    // 写回 anchoredPosition 时换算。
     private readonly List<float> floatTarget = new List<float>();
     private readonly List<float> floatVr = new List<float>(); // rad/s
     private readonly List<RectTransform> floatKnown =
@@ -2013,10 +2041,12 @@ public partial class Main
     private readonly List<Vector2> floatLastDragPos = new List<Vector2>();
     private readonly List<float> floatLastDragTime = new List<float>();
     private readonly List<Vector2> floatLastSpawnPos = new List<Vector2>();
-
-    private Vector3 gyroSmooth;      // 设备坐标重力（g），低通滤波后
-    private bool gyroHasSample;
-    private float gyroTiltRate;      // 倾斜角速度 rad/s
+    // 按住高亮：光晕强度 0..1 平滑进出；缩放走欠阻尼弹簧，
+    // 按下冲过目标再回落、松手略 undershoot 再稳住（微弹）
+    private readonly List<float> floatHi = new List<float>();
+    private readonly List<float> floatHiScale = new List<float>();
+    private readonly List<float> floatHiVel = new List<float>();
+    private readonly List<Shadow[]> floatHiFx = new List<Shadow[]>();
 
     private float FloatCardWExtras()
     {
@@ -2053,6 +2083,10 @@ public partial class Main
         floatLastDragPos.Clear();
         floatLastDragTime.Clear();
         floatLastSpawnPos.Clear();
+        floatHi.Clear();
+        floatHiScale.Clear();
+        floatHiVel.Clear();
+        floatHiFx.Clear();
         for (int i = 0; i < floatCards.Count; i++)
         {
             floatKnown.Add(floatCards[i]);
@@ -2064,6 +2098,10 @@ public partial class Main
             floatLastDragPos.Add(Vector2.zero);
             floatLastDragTime.Add(0f);
             floatLastSpawnPos.Add(new Vector2(-9999f, -9999f));
+            floatHi.Add(0f);
+            floatHiScale.Add(1f);
+            floatHiVel.Add(0f);
+            floatHiFx.Add(null);
             if (i < floatVel.Count)
             {
                 Vector2 vel = floatVel[i];
@@ -2082,8 +2120,10 @@ public partial class Main
     // 轮询 FloatCardDrag 状态实现拖动高亮/粒子/甩出（不改 Main.cs
     // 里的 FloatCardDrag）：拖动中每移动 6pt 在牌尾（移动反方向
     // 的牌边外）撒 3 颗金粒子拖尾，不撒在牌面上，
-    // 速度按 0.55/0.45 平滑，松手封顶 240、太慢给随机 32–50
-    private void PollFloatDrag()
+    // 速度按 0.55/0.45 平滑，松手封顶 240、太慢给随机 32–50。
+    // 高亮每帧走 UpdateFloatHighlight：金色描边 + 四向光晕呼吸，
+    // 缩放弹簧微弹，松开平滑恢复。
+    private void PollFloatDrag(float dt)
     {
         for (int i = 0; i < floatCards.Count; i++)
         {
@@ -2098,16 +2138,13 @@ public partial class Main
                 floatLastDragPos[i] = pos;
                 floatLastDragTime[i] = Time.time;
                 floatLastSpawnPos[i] = pos;
-                rt.localScale = new Vector3(1.14f, 1.14f, 1f);
-                var border = rt.GetComponent<Image>();
-                if (border != null) border.color = Gold;
             }
             else if (dragging)
             {
-                float dt = Time.time - floatLastDragTime[i];
-                if (dt > 0.008f)
+                float dragDt = Time.time - floatLastDragTime[i];
+                if (dragDt > 0.008f)
                 {
-                    Vector2 v = (pos - floatLastDragPos[i]) / dt;
+                    Vector2 v = (pos - floatLastDragPos[i]) / dragDt;
                     floatDragVel[i] = floatDragVel[i] * 0.55f + v * 0.45f;
                     floatLastDragPos[i] = pos;
                     floatLastDragTime[i] = Time.time;
@@ -2134,95 +2171,104 @@ public partial class Main
                 }
                 if (i < floatVel.Count) floatVel[i] = v;
                 floatTarget[i] = ExtrasRand(30f, 52f);
-                rt.localScale = Vector3.one;
-                var border = rt.GetComponent<Image>();
-                if (border != null) border.color = WithA(GoldDark, 0.38f);
             }
             floatWasDragging[i] = dragging;
+            bool held = dragging || (drag != null && drag.Pressed);
+            UpdateFloatHighlight(i, rt, held, dt);
         }
     }
 
-    // 界面岛侧判定：安全区岛侧内缩大。不能用 Input.deviceOrientation
-    // （物理姿态）：左右倾斜时它会在左右横屏/FaceUp 间跳变而界面
-    // 没翻，映射随之翻号，牌就不按倾斜方向飘。安全区跟随界面，
-    // 岛在左 = 设备顶朝左，岛在右 = 设备顶朝右。
-    private static bool IslandOnLeft()
+    // 按住高亮：描边由淡金褐渐亮到亮金，Outline + 四向 Shadow
+    // 在牌根图下叠出金色光晕并呼吸脉动；缩放欠阻尼弹簧
+    // （目标按下 1.16 / 松开 1.0），冲过头再回落即微弹。
+    // 光晕只在按住及松开淡出期间启用，平时关掉不增绘制。
+    private void UpdateFloatHighlight(int i, RectTransform rt,
+        bool dragging, float dt)
     {
-        float left = Screen.safeArea.x;
-        float right = Screen.width - Screen.safeArea.xMax;
-        if (Mathf.Abs(left - right) > 4f)
-            return left > right;
-        // 无岛设备安全区对称：退回界面方向（Unity LandscapeLeft
-        // 为逆时针横屏、设备顶朝左）
-        return Screen.orientation != ScreenOrientation.LandscapeRight;
-    }
+        float hi = floatHi[i];
+        float target = dragging ? 1f : 0f;
+        hi += (target - hi) * (1f - Mathf.Exp(-11f * dt));
+        if (!dragging && hi < 0.01f) hi = 0f;
+        floatHi[i] = hi;
 
-    // 照正式版 GravitySensor.mapToScreen：设备坐标重力先低通
-    // （每采样 a=0.18@30Hz，按 dt 折算），再按界面岛侧映射到
-    // 屏幕坐标（x 右、y 下），减固定正持基线 (0,1)、死区 0.03、
-    // 平放缩放。旧版在屏幕坐标平滑 + 捕获基线：捕获时稍倾斜就
-    // 恒偏一侧，翻面后基线符号反了偏差翻倍。
-    // 倾斜角速度合成平滑 0.30@30Hz（按 dt 折算，120 帧不衰减
-    // 过快）、<0.02 归零。无传感器静默返回零。
-    private Vector2 ScreenGravityExtras(float dt)
-    {
-        Vector3 g;
-        bool hasGyro = SystemInfo.supportsGyroscope;
-        if (hasGyro)
-            g = Input.gyro.gravity;
-        else
-            g = Input.acceleration; // 无陀螺仪时加速度计兜底（含重力）
-        if (g.magnitude < 0.1f)
+        // 弹簧缩放：k=190、阻尼比约 0.5，子步防大 dt 发散
+        float scale = floatHiScale[i];
+        float vel = floatHiVel[i];
+        float goal = dragging ? 1.16f : 1f;
+        int steps = 2;
+        float h = dt / steps;
+        for (int k = 0; k < steps; k++)
         {
-            gyroTiltRate = 0f;
-            return Vector2.zero;
+            float acc = (goal - scale) * 190f - vel * 14f;
+            vel += acc * h;
+            scale += vel * h;
         }
-        float a = 1f - Mathf.Pow(0.82f, dt * 30f);
-        if (gyroHasSample)
-            gyroSmooth += (g - gyroSmooth) * a;
-        else
+        if (!dragging && Mathf.Abs(scale - 1f) < 0.001f &&
+            Mathf.Abs(vel) < 0.01f)
         {
-            gyroSmooth = g;
-            gyroHasSample = true;
+            scale = 1f;
+            vel = 0f;
         }
-        float gz = Mathf.Abs(gyroSmooth.z);
-        if (gz > 0.85f)
+        floatHiScale[i] = scale;
+        floatHiVel[i] = vel;
+        rt.localScale = new Vector3(scale, scale, 1f);
+
+        var border = rt.GetComponent<Image>();
+        if (border != null)
+            border.color = Color.Lerp(WithA(GoldDark, 0.38f),
+                GoldLight, hi);
+
+        var fx = floatHiFx[i];
+        if (hi <= 0f)
         {
-            gyroTiltRate = 0f;
-            return Vector2.zero; // 平放不滑（正式版）
+            if (fx != null)
+                foreach (var e in fx)
+                    if (e != null) e.enabled = false;
+            return;
         }
-        // 设备坐标：x 向右、y 向上（竖屏参考系），gravity 指向地面。
-        // 岛左（顶朝左）：屏右 = 设备 -y、屏下 = 设备 -x；
-        // 岛右相反。与正式版 landscapeRight/Left 两式逐字对应。
-        float sx, sy;
-        if (IslandOnLeft()) { sx = -gyroSmooth.y; sy = -gyroSmooth.x; }
-        else { sx = gyroSmooth.y; sy = gyroSmooth.x; }
-        var t = new Vector2(sx, sy - 1f); // 减正持基线（正式版）
-        if (Mathf.Abs(t.x) < 0.03f) t.x = 0f;
-        if (Mathf.Abs(t.y) < 0.03f) t.y = 0f;
-        t *= Mathf.Max(0f, 1f - gz); // 平放程度缩放（正式版）
-        float rate = 0f;
-        if (hasGyro)
+        if (fx == null)
         {
-            Vector3 r = Input.gyro.rotationRate;
-            rate = new Vector2(r.x, r.y).magnitude;
+            // [0] 描边，[1..4] 四向光晕；useGraphicAlpha 关，
+            // 强度只由 effectColor 的 alpha 控制
+            fx = new Shadow[5];
+            var outline = rt.gameObject.AddComponent<Outline>();
+            outline.useGraphicAlpha = false;
+            fx[0] = outline;
+            for (int k = 1; k < 5; k++)
+            {
+                var sh = rt.gameObject.AddComponent<Shadow>();
+                sh.useGraphicAlpha = false;
+                fx[k] = sh;
+            }
+            floatHiFx[i] = fx;
         }
-        float ra = 1f - Mathf.Pow(0.70f, dt * 30f);
-        gyroTiltRate += (rate - gyroTiltRate) * ra;
-        if (gyroTiltRate < 0.02f) gyroTiltRate = 0f;
-        return t;
+        float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * 6.5f);
+        float glowA = hi * (0.42f + 0.20f * pulse);
+        float glowD = (2.6f + 1.1f * pulse) * (0.55f + 0.45f * hi);
+        Vector2[] dirs =
+        {
+            new Vector2(1.7f, -1.7f),
+            new Vector2(glowD, 0f), new Vector2(-glowD, 0f),
+            new Vector2(0f, glowD), new Vector2(0f, -glowD),
+        };
+        for (int k = 0; k < fx.Length; k++)
+        {
+            var e = fx[k];
+            if (e == null) continue;
+            e.enabled = true;
+            e.effectDistance = dirs[k];
+            e.effectColor = k == 0
+                ? WithA(GoldLight, hi * 0.95f)
+                : WithA(Gold, glowA);
+        }
     }
 
     // 照 _step_float_cards：随机转向、目标速度、中央区排斥、牌间
-    // 分离、边界柔和转向+硬反弹 0.85、旋转弹簧回正；陀螺仪倾斜
-    // 时 accel=170+460|g|+300×角速度、阻尼 exp(-0.55dt)、
-    // 速度上限 330+130×角速度封顶 580
+    // 分离、边界柔和转向+硬反弹 0.85、旋转弹簧回正。纯随机飘，
+    // 倾斜手机不影响。
     private void StepFloatCardsExtras(float dt)
     {
         if (dt <= 0f || floatCards.Count == 0) return;
-        bool inHome = state == "home" && launchDone;
-        Vector2 sg = inHome ? ScreenGravityExtras(dt) : Vector2.zero;
-        float gMag = sg.magnitude;
         // 正式版中央区：safe 内 x 20%..80%、y 24%..80%
         var zone = new Rect(safeM + SafeW * 0.20f, SafeH * 0.24f,
             SafeW * 0.60f, SafeH * 0.56f);
@@ -2241,7 +2287,8 @@ public partial class Main
             var rt = floatCards[i];
             if (rt == null || i >= floatVel.Count) continue;
             var drag = rt.GetComponent<FloatCardDrag>();
-            if (drag != null && drag.Dragging) continue;
+            if (drag != null && (drag.Dragging || drag.Pressed))
+                continue; // 按住抓住：暂停漂移，松开继续飘
             Vector2 pos = posList[i];
             Vector2 vel = floatVel[i];
 
@@ -2252,25 +2299,12 @@ public partial class Main
                               vel.x * sin + vel.y * cos);
             if (rng.NextDouble() < dt * 0.22f)
                 floatTarget[i] = ExtrasRand(30f, 52f);
-            if (gMag > 0.04f)
+            float speed = vel.magnitude;
+            if (speed > 0.01f)
             {
-                float rateBoost = Mathf.Min(gyroTiltRate, 2.2f);
-                vel += sg * (170f + 460f * gMag + rateBoost * 300f) * dt;
-                vel *= Mathf.Exp(-0.55f * dt);
-                float maxSp = Mathf.Min(330f + rateBoost * 130f, 580f);
-                if (vel.magnitude > maxSp)
-                    vel = vel.normalized * maxSp;
-                floatVr[i] += sg.x * 14f * Mathf.Deg2Rad * dt;
-            }
-            else
-            {
-                float speed = vel.magnitude;
-                if (speed > 0.01f)
-                {
-                    float ns = speed + (floatTarget[i] - speed) *
-                        Mathf.Min(1f, dt * 0.8f);
-                    vel = vel / speed * ns;
-                }
+                float ns = speed + (floatTarget[i] - speed) *
+                    Mathf.Min(1f, dt * 0.8f);
+                vel = vel / speed * ns;
             }
             // 中央区柔和排斥 95
             if (zone.Contains(pos))
@@ -2391,50 +2425,140 @@ public partial class Main
     }
 
     // ------------------------------------------------------------ 下雪
-    // 首页背景下雪：90 片雪花缓降 + 左右摇摆，大小/速度/透明度
-    // 随机，落出底部从顶部重新落。只在首页更新，雪层在 UI 之下
-    // 不挡按钮与漂浮牌，raycastTarget 关不吃点击。
+    // 首页背景下雪（Hayden 方案）：90% 柔和圆点（128×128 透明
+    // PNG，中心纯白边缘渐透明）+ 10% 六角冰晶（透明 PNG，只在
+    // 近景层、稍大、下落较慢、随机旋转）。三层：远景小圆点慢
+    // 透明度约 30% / 中景中等圆点主雪层约 60% / 近景大圆点+
+    // 少量冰晶快约 80%。素材 Sprite (2D and UI)、关 MipMaps
+    // （见 .meta），Alpha Blend，raycastTarget 关不挡按钮。
+    // 全局阵风缓慢起伏，每片双频摆动 + 顶部淡入底部融化淡出。
     private class Snowflake
     {
         public Image Img;
         public Vector2 Pos;
+        public float Depth;      // 0 远 .. 1 近
         public float Speed;
+        public float Drift;
         public float SwayAmp;
         public float SwayFreq;
         public float Phase;
-        public float R;
+        public float Phase2;
+        public float Diam;
         public float Alpha;
+        public float Rot;
+        public float RotSpeed;
+        public Color Tint;
     }
 
     private readonly List<Snowflake> snowflakes =
         new List<Snowflake>();
+    private Sprite snowSoftSprite;
+    private Sprite snowCrystalSprite;
+    private float snowWindTime;
+
+    // 柔边雪点 / 六角雪晶贴图（程序生成，无外部素材）：
+    // 径向 smoothstep 衰减避免硬边圆点感；雪晶另加六条臂纹。
+    private Sprite MakeSnowSprite(bool crystal)
+    {
+        const int size = 96;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.wrapMode = TextureWrapMode.Clamp;
+        tex.filterMode = FilterMode.Bilinear;
+        var px = new Color[size * size];
+        float r = size / 2f;
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = (x - r + 0.5f) / r;
+            float dy = (y - r + 0.5f) / r;
+            float dn = Mathf.Sqrt(dx * dx + dy * dy);
+            float t = Mathf.Clamp01(1f - dn);
+            float a = Mathf.Pow(t, 1.35f) *
+                (0.75f + 0.25f * t);
+            if (crystal)
+            {
+                float ang = Mathf.Atan2(dy, dx);
+                float sector = Mathf.PI / 3f;
+                float frac = ang / sector -
+                    Mathf.Floor(ang / sector);
+                float angDist = Mathf.Min(frac, 1f - frac) * sector;
+                float armW = 0.24f * (1f - dn * 0.45f);
+                float arm = Mathf.Clamp01(1f - angDist / armW);
+                arm = arm * arm * Mathf.Pow(t, 0.65f) * 0.98f;
+                // 臂上两道分叉刻痕，让雪晶不只是六根直线
+                float notch = 0.75f + 0.25f *
+                    Mathf.Sin(dn * 22f);
+                a = Mathf.Max(a * 0.85f, arm * notch);
+                a = Mathf.Max(a,
+                    Mathf.Clamp01(1f - dn * 4f) * 0.9f);
+            }
+            px[y * size + x] = new Color(1f, 1f, 1f, a);
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 100f);
+    }
 
     private void BuildSnow()
     {
-        for (int i = 0; i < 90; i++)
+        if (snowSoftSprite == null)
+            snowSoftSprite = Resources.Load<Sprite>("snow_dot") ??
+                MakeSnowSprite(false);
+        if (snowCrystalSprite == null)
+            snowCrystalSprite =
+                Resources.Load<Sprite>("snow_crystal") ??
+                MakeSnowSprite(true);
+        // 先建远层后建近层，近层在雪层内靠上。
+        // 总数 300：圆点 270（90%）+ 冰晶 30（10%，只在近景）。
+        int[] counts = { 132, 104, 64 };
+        float[] layerAlpha = { 0.30f, 0.60f, 0.80f };
+        float[] diamLo = { 6f, 11f, 19f };
+        float[] diamHi = { 11f, 19f, 30f };
+        float[] speedLo = { 12f, 24f, 40f };
+        float[] speedHi = { 20f, 36f, 58f };
+        for (int layer = 0; layer < 3; layer++)
+        for (int i = 0; i < counts[layer]; i++)
         {
+            bool crystal = layer == 2 && i < 30;
+            float depth = layer / 2f;
             var go = new GameObject("Snowflake",
                 typeof(RectTransform), typeof(Image));
             go.transform.SetParent(extrasSnowLayer, false);
             var img = go.GetComponent<Image>();
-            img.sprite = circleSprite;
+            img.sprite = crystal
+                ? snowCrystalSprite : snowSoftSprite;
             img.raycastTarget = false;
             var f = new Snowflake
             {
                 Img = img,
-                Pos = new Vector2(ExtrasRand(0f, W),
-                    ExtrasRand(0f, H)),
-                Speed = ExtrasRand(22f, 58f),
-                SwayAmp = ExtrasRand(8f, 26f),
-                SwayFreq = ExtrasRand(0.5f, 1.4f),
+                Depth = depth,
+                Pos = new Vector2(ExtrasRand(-20f, W + 20f),
+                    ExtrasRand(-20f, H)),
+                // 冰晶下落较慢：近景速度打七折
+                Speed = ExtrasRand(speedLo[layer], speedHi[layer]) *
+                    (crystal ? 0.7f : 1f),
+                Drift = ExtrasRand(-4f, 4f) * (0.3f + depth),
+                SwayAmp = Mathf.Lerp(5f, 24f, depth),
+                SwayFreq = Mathf.Lerp(1.5f, 0.65f, depth) *
+                    ExtrasRand(0.75f, 1.3f),
                 Phase = ExtrasRand(0f, Mathf.PI * 2f),
-                R = ExtrasRand(1.2f, 3.6f),
+                Phase2 = ExtrasRand(0f, Mathf.PI * 2f),
+                // 冰晶尺寸稍大：26–38pt；圆点按层 6–30pt
+                Diam = crystal
+                    ? ExtrasRand(26f, 38f)
+                    : ExtrasRand(diamLo[layer], diamHi[layer]),
+                Alpha = layerAlpha[layer] *
+                    ExtrasRand(0.85f, 1f),
+                Rot = ExtrasRand(0f, 360f),
+                RotSpeed = crystal
+                    ? ExtrasRand(-24f, 24f) : 0f,
+                Tint = Color.white,
             };
-            f.Alpha = Mathf.Lerp(0.35f, 0.9f,
-                (f.R - 1.2f) / 2.4f);
             // 先定位上色再显示，避免默认居中白圆闪一帧
-            Place(go, f.Pos.x, f.Pos.y, f.R * 2f, f.R * 2f);
-            img.color = new Color(1f, 1f, 1f, f.Alpha);
+            Place(go, f.Pos.x, f.Pos.y, f.Diam, f.Diam);
+            img.color = new Color(f.Tint.r, f.Tint.g, f.Tint.b,
+                f.Alpha);
             snowflakes.Add(f);
         }
     }
@@ -2442,21 +2566,48 @@ public partial class Main
     private void UpdateSnow(float dt)
     {
         if (state != "home" || extrasSnowLayer == null) return;
+        snowWindTime += dt;
+        // 全局阵风：三段慢正弦叠加，约 -14..14 pt/s 缓慢起伏
+        float wind = (Mathf.Sin(snowWindTime * 0.13f) +
+            0.6f * Mathf.Sin(snowWindTime * 0.047f + 1.7f) +
+            0.35f * Mathf.Sin(snowWindTime * 0.31f + 0.6f)) *
+            7.2f;
         for (int i = 0; i < snowflakes.Count; i++)
         {
             var f = snowflakes[i];
             if (f.Img == null) continue;
-            f.Pos.y += f.Speed * dt;
-            if (f.Pos.y > H + 6f)
+            f.Phase += f.SwayFreq * dt;
+            float flutter = Mathf.Sin(f.Phase * 1.7f + f.Phase2);
+            f.Pos.y += f.Speed * (0.88f + 0.18f * flutter) * dt;
+            f.Pos.x += (f.Drift +
+                wind * (0.25f + 0.75f * f.Depth) +
+                Mathf.Cos(f.Phase) * f.SwayAmp *
+                f.SwayFreq * 0.55f) * dt;
+            if (f.Pos.x < -30f) f.Pos.x += W + 60f;
+            else if (f.Pos.x > W + 30f) f.Pos.x -= W + 60f;
+            if (f.Pos.y > H + 16f)
             {
-                f.Pos.y = -6f;
-                f.Pos.x = ExtrasRand(0f, W);
+                f.Pos.y = -16f - ExtrasRand(0f, 40f);
+                f.Pos.x = ExtrasRand(-20f, W + 20f);
+                f.Phase = ExtrasRand(0f, Mathf.PI * 2f);
             }
-            float drawX = f.Pos.x +
-                Mathf.Sin(Time.time * f.SwayFreq + f.Phase) *
-                f.SwayAmp;
-            Place(f.Img.gameObject, drawX, f.Pos.y,
-                f.R * 2f, f.R * 2f);
+            f.Rot += f.RotSpeed * dt;
+            // 近层翻转：宽度随摆动压扁/展开，像雪片翻面
+            float flip = f.Depth > 0.7f
+                ? 0.72f + 0.28f *
+                    Mathf.Sin(f.Phase * 0.9f + f.Phase2)
+                : 1f;
+            Place(f.Img.gameObject, f.Pos.x, f.Pos.y,
+                f.Diam * flip, f.Diam);
+            f.Img.rectTransform.localRotation =
+                Quaternion.Euler(0f, 0f, f.Rot);
+            // 透明度微闪 + 顶部淡入 + 底部融化淡出
+            float twinkle = 0.88f + 0.12f *
+                Mathf.Sin(f.Phase * 2.3f + f.Phase2);
+            float fade = Mathf.Clamp01((f.Pos.y + 18f) / 36f) *
+                Mathf.Clamp01((H + 10f - f.Pos.y) / 40f);
+            f.Img.color = new Color(f.Tint.r, f.Tint.g, f.Tint.b,
+                f.Alpha * twinkle * fade);
         }
     }
 
@@ -2493,9 +2644,9 @@ public partial class Main
         Vector2 dir = dirPt.magnitude > 0.01f
             ? dirPt.normalized : Vector2.up;
         Vector2 perp = new Vector2(-dir.y, dir.x);
-        // 牌中心到尾边沿拖动方向的距离（拖动放大 1.14）
+        // 牌中心到尾边沿拖动方向的距离（按住放大 1.16）
         float tail = (Mathf.Abs(dir.x) * cw / 2f +
-            Mathf.Abs(dir.y) * ch / 2f) * 1.14f;
+            Mathf.Abs(dir.y) * ch / 2f) * 1.16f;
         Vector2 tailPos = posPt - dir * (tail + 4f);
         for (int i = 0; i < n; i++)
         {

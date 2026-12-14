@@ -1,0 +1,84 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/qianboss1337/guan-dan/main/docs/screenshots/icon.png" width="128" alt="一起来掼蛋图标">
+</p>
+
+<h1 align="center">一起来掼蛋</h1>
+
+<p align="center">作者：qian<br>Author: qian</p>
+
+<p align="center">
+  <b>在 iPhone 上打掼蛋。</b>单机 AI 对局与同 WiFi 局域网联机，
+  两副牌、逢人配、炸弹、进贡还贡、升级打 A，规则完整，真随机洗牌不控牌。
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.0-blue?logo=github" alt="最新版本 V1.0">
+  <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%2038MB-brightgreen" alt="下载 IPA 38MB">
+  <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
+  <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
+  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-orange" alt="许可证 GPL-3.0">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone-purple" alt="平台 iPhone">
+</p>
+
+<p align="center">
+  <a href="#玩法"><b>玩法</b></a> ·
+  <a href="#特色">特色</a> ·
+  <a href="#更新日志">更新日志</a>
+</p>
+
+---
+
+## 玩法
+
+- **快速开始**：只打一副牌，打完立即结算，轻松短局。
+- **完整对局**：升级打 A，进贡、还贡、抗贡、接风全有，经典长局。
+- **局域网联机**：同 WiFi 建房，分享 IP:端口给朋友加入；空座可手动加 AI 补位，真人可点准备，座位满房主开局；掉线自动托管代打，重连回来继续打。联机固定完整对局。
+
+出牌逆时针，下家在右手边。每回合 15 秒倒计时，无牌可管会自动提示。
+
+## 特色
+
+- 🎨 **两套按钮风格**：国风金玉 / 现代电竞，设置里自由切换，局内、首页、弹窗全部跟随。
+- 🖼️ **3 套首页主题**：赌场牌桌 / 国风庭院 / 海边落日，每次冷启动随机一张，背景还有下雪特效。
+- 🌀 **陀螺仪漂浮牌**：首页 9 张漂浮牌可拖动，倾斜手机跟着飘，金色粒子在牌后拖尾。
+- 🃏 **8 套椭圆牌桌**：皇家深蓝、翡翠竹韵、朱砂祥云、紫夜星河、黑金曜石、青花瓷韵、丝绒酒红、深海听涛，设置里切换并记住。
+- 👥 **AI 头像随机**：男 4 女 4 共 8 个真人头像，每局随机抽取不重复，名字和语音跟性别匹配。
+- 🔊 **真人语音**：424 条人物语音播报牌型，炸弹报具体张数，还有唢呐锣鼓 BGM，静音开关下也能出声。
+- 📳 **原生轻触感震动**：按钮轻触、炸弹更强，设置里可关。
+- ⚡ **120 帧**：iPhone 高刷屏满帧运行，发牌动画流畅不掉帧。
+- 🔔 **新版本检测**：打开游戏自动检查，有新版弹窗提示，一键去下载；设置里也可手动检查。
+- 🧭 **启动往左转**：打开自动横屏，灵动岛在左，左右自由翻转；支持 iOS 游戏模式。
+- 🔋 状态栏显示真实时间、电量、网络状态和帧率。
+
+## 操作小贴士
+
+- 滑动选牌，点空白取消；短按组合整组选，长按约 0.4 秒选单张。
+- 「一键理」按牌型分组排好，列底有彩色标签；花色按钮一键选取该花色同花顺。
+- 「提示」不拆同花顺，先用散牌管牌。
+- 按住空白处全屏透明看牌，松开恢复。
+- 托管后 AI 代打，随时可恢复自己打。
+
+## 更新日志
+
+### V1.0
+- 🎉 一起来掼蛋 V1.0 首发
+
+## 说明
+
+- iOS 版为未签名 IPA（约 38 MB），需侧载安装；网页版与安卓版后续推出。
+- 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
+- 局域网联机一期为手动输入 IP:端口加入，自动发现房间后续加入。
+- 更新检测查 Unity 版自己的 `version-unity.json`，不做游戏内热更新。
+- 本仓库为私有仓库；局域网双机联机、陀螺仪手感等以真机实测为准。
+
+## 开发
+
+- 引擎：Unity 6.3 LTS（6000.3.30f1），uGUI 界面，Bundle ID `com.qianboss1337.yiqilaiguandan.unity`。
+- 结构：`Assets/Scripts/Main.cs` 首页、牌桌、设置、规则等主界面，`Main.Extras.cs` 启动动画、漂浮牌、陀螺仪、下雪、状态栏、更新检测，`Main.Input.cs` 滑动选牌，`Main.LanUi.cs` 联机界面，`Engine.cs` 规则，`Ai.cs` AI，`Lan.cs` 局域网联机，`Sound.cs` 声音、语音与震动。
+- iOS 原生插件在 `Assets/Plugins/iOS/`（音频会话、轻触感震动）；打包入口 `Assets/Editor/BuildiOS.cs`，Info.plist 后处理 `Assets/Editor/iOSPostProcess.cs`。
+- 仓库中二进制素材以 `.b64` 文本存放，打包时由 workflow 解码还原。
+- 打包：GitHub Actions 手动运行 `build-ios` workflow（macOS 运行器），用仓库 Secrets `UNITY_EMAIL` / `UNITY_PASSWORD` 在线激活 Unity Personal，导出 Xcode 工程后未签名打包为 `YiQiLaiGuanDan.ipa`。Secrets 只填在仓库设置里，不要写进代码。
+
+## 许可
+
+本仓库采用 [GPL-3.0](LICENSE) 许可。游戏内「开源许可」页（首页右上角）含 Unity Engine 与 Noto 字体（OFL 1.1）的许可声明。

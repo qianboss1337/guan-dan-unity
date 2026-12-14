@@ -1,0 +1,1761 @@
+// 「一起来掼蛋」局域网联机（Unity 版），逐项移植 Godot 版 lan.gd
+// （1047 行）。协议与正式版/Godot 版完全相同（TCP + 每行一个 JSON，
+// 端口 39127 起顺延 50 个），Unity 版可与正式版/Godot 版同房混打：
+//  · 房主权威、客人发意图、按收件人快照、5 秒心跳 20 秒判死、
+//    token 重连；一期手动输 IP:端口加入，自动发现不做。
+//  · 建房后 4 个空座（房主占 0 号座），不自动 AI 补位：每座旁手动
+//    「+ AI」添加/移除，座位满才能开始；真人可点准备（房主不强制
+//    全员准备）。联机固定完整对局（升级打 A），mode 恒 "full"。
+//  · 本类只管传输与房间状态，游戏逻辑通过 IGuandanNetGame 回调进
+//    主逻辑（对应 lan.gd 里 game._net_* 一组回调）。
+//  · 含联机自测：本机建房 + 3 个虚拟客户端回环打一局（RunSelfTest）。
+//
+// 用法（主逻辑集成时）：
+//   var lan = gameObject.AddComponent<GuandanLan>();
+//   lan.Setup(this); // this 实现 IGuandanNetGame
+//   lan.Nickname = "小明"; lan.CreateRoom(); lan.HostAddAi(1); ...
+//   lan.JoinManual("192.168.1.5:39127"); lan.ToggleReady();
+//   lan.GuestSendPlay(ids); lan.GuestSendPass(); lan.LeaveRoom();
+
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using UnityEngine;
+
+/// <summary>主逻辑需实现的联机回调（对应 lan.gd 的 game._net_*）。</summary>
+public interface IGuandanNetGame
+{
+    /// <summary>房主开局：names/avatars 为真人座位，aiNames/aiAvatars
+    /// 为房主手动添加的 AI 座位（键均为座位号）。</summary>
+    void NetHostStart(string mode, Dictionary<int, string> names,
+        Dictionary<int, string> avatars, bool selftest,
+        Dictionary<int, string> aiNames, Dictionary<int, string> aiAvatars);
+    /// <summary>客人出牌意图，返回错误文案（""=成功）。</summary>
+    string NetRemotePlay(int seat, List<int> cardIds);
+    /// <summary>客人不出意图，返回错误文案（""=成功）。</summary>
+    string NetRemotePass(int seat);
+    void NetSetTrustee(int seat, bool on);
+    void NetSeatDisconnected(int seat);
+    void NetSeatReconnected(int seat);
+    /// <summary>按收件人生成快照（只含该座位可见信息）。</summary>
+    Dictionary<string, object> NetMakeSnapshot(int seat, List<int> onlineSeats);
+    void NetApplySnapshot(Dictionary<string, object> snap);
+    /// <summary>客人侧房间结束回首页。</summary>
+    void NetRoomEnded(string text);
+    /// <summary>大厅状态变化，刷新 UI。</summary>
+    void NetLobbyChanged();
+    /// <summary>播报栏文案（断线重连/操作被拒提示写这里）。</summary>
+    string Broadcast { get; set; }
+    /// <summary>四家当前手牌张数（自测张数同步检查用）。</summary>
+    List<int> HandCounts { get; }
+    /// <summary>自测：房主托管 AI 代打。</summary>
+    void NetSelftestHostTrustee();
+    /// <summary>自测结束（通过与否看 GuandanLan.SelftestLines）。</summary>
+    void NetSelftestDone();
+    /// <summary>自测加速开关（动画/思考时间压缩）。</summary>
+    bool NetSelftestFast { get; set; }
+}
+
+/// <summary>大厅座位信息（主机坐标）。Kind: human/ai/empty。</summary>
+public class NetSeatInfo
+{
+    public int Seat;
+    public string Nickname = "";
+    public string Avatar = "";
+    public bool Human;
+    public bool Ready;
+    public bool Online;
+    public string Kind = "empty";
+
+    public Dictionary<string, object> ToDict()
+    {
+        return new Dictionary<string, object>
+        {
+            { "seat", Seat }, { "nickname", Nickname }, { "avatar", Avatar },
+            { "human", Human }, { "ready", Ready }, { "online", Online },
+            { "kind", Kind },
+        };
+    }
+
+    public static NetSeatInfo FromDict(Dictionary<string, object> d)
+    {
+        var info = new NetSeatInfo
+        {
+            Seat = GuandanJson.GetInt(d, "seat", -1),
+            Nickname = GuandanJson.GetString(d, "nickname", ""),
+            Avatar = GuandanJson.GetString(d, "avatar", ""),
+            Human = GuandanJson.GetBool(d, "human", false),
+            Ready = GuandanJson.GetBool(d, "ready", false),
+            Online = GuandanJson.GetBool(d, "online", false),
+        };
+        info.Kind = GuandanJson.GetString(d, "kind",
+            info.Human ? "human" : "ai");
+        return info;
+    }
+
+    public static NetSeatInfo Empty(int seat)
+    {
+        return new NetSeatInfo { Seat = seat, Kind = "empty" };
+    }
+}
+
+/// <summary>极简 JSON 编解码（Unity JsonUtility 不支持 Dictionary）。
+/// 解析结果：Dictionary&lt;string,object&gt; / List&lt;object&gt; /
+/// string / long（整数）/ double / bool / null。整数归一为 long，
+/// 避免座位/牌 id 对不上（同 lan.gd normalize）。Sound.cs 的
+/// VoiceData 解析也用本类。</summary>
+public static class GuandanJson
+{
+    public static object Parse(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        int pos = 0;
+        try
+        {
+            var v = ParseValue(text, ref pos);
+            SkipWs(text, ref pos);
+            return pos == text.Length ? v : null;
+        }
+        catch (Exception) { return null; }
+    }
+
+    static void SkipWs(string s, ref int pos)
+    {
+        while (pos < s.Length && (s[pos] == ' ' || s[pos] == '\t'
+               || s[pos] == '\n' || s[pos] == '\r')) pos++;
+    }
+
+    static object ParseValue(string s, ref int pos)
+    {
+        SkipWs(s, ref pos);
+        if (pos >= s.Length) throw new FormatException("eof");
+        char c = s[pos];
+        if (c == '{')
+        {
+            pos++;
+            var dict = new Dictionary<string, object>();
+            SkipWs(s, ref pos);
+            if (pos < s.Length && s[pos] == '}') { pos++; return dict; }
+            while (true)
+            {
+                SkipWs(s, ref pos);
+                string key = ParseString(s, ref pos);
+                SkipWs(s, ref pos);
+                if (pos >= s.Length || s[pos] != ':') throw new FormatException(":");
+                pos++;
+                dict[key] = ParseValue(s, ref pos);
+                SkipWs(s, ref pos);
+                if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                if (pos < s.Length && s[pos] == '}') { pos++; return dict; }
+                throw new FormatException("}");
+            }
+        }
+        if (c == '[')
+        {
+            pos++;
+            var list = new List<object>();
+            SkipWs(s, ref pos);
+            if (pos < s.Length && s[pos] == ']') { pos++; return list; }
+            while (true)
+            {
+                list.Add(ParseValue(s, ref pos));
+                SkipWs(s, ref pos);
+                if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                if (pos < s.Length && s[pos] == ']') { pos++; return list; }
+                throw new FormatException("]");
+            }
+        }
+        if (c == '"') return ParseString(s, ref pos);
+        if (c == 't') { Expect(s, ref pos, "true"); return true; }
+        if (c == 'f') { Expect(s, ref pos, "false"); return false; }
+        if (c == 'n') { Expect(s, ref pos, "null"); return null; }
+        return ParseNumber(s, ref pos);
+    }
+
+    static void Expect(string s, ref int pos, string lit)
+    {
+        if (pos + lit.Length > s.Length
+            || s.Substring(pos, lit.Length) != lit)
+            throw new FormatException(lit);
+        pos += lit.Length;
+    }
+
+    static string ParseString(string s, ref int pos)
+    {
+        if (pos >= s.Length || s[pos] != '"') throw new FormatException("quote");
+        pos++;
+        var sb = new StringBuilder();
+        while (pos < s.Length)
+        {
+            char c = s[pos++];
+            if (c == '"') return sb.ToString();
+            if (c == '\\')
+            {
+                if (pos >= s.Length) break;
+                char e = s[pos++];
+                switch (e)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (pos + 4 > s.Length) throw new FormatException("\\u");
+                        int code = Convert.ToInt32(s.Substring(pos, 4), 16);
+                        pos += 4;
+                        // 代理对
+                        if (code >= 0xD800 && code <= 0xDBFF
+                            && pos + 6 <= s.Length && s[pos] == '\\' && s[pos + 1] == 'u')
+                        {
+                            int low = Convert.ToInt32(s.Substring(pos + 2, 4), 16);
+                            if (low >= 0xDC00 && low <= 0xDFFF)
+                            {
+                                pos += 6;
+                                sb.Append((char)code);
+                                sb.Append((char)low);
+                                break;
+                            }
+                        }
+                        sb.Append((char)code);
+                        break;
+                    default: throw new FormatException("escape");
+                }
+            }
+            else sb.Append(c);
+        }
+        throw new FormatException("unterminated string");
+    }
+
+    static object ParseNumber(string s, ref int pos)
+    {
+        int start = pos;
+        while (pos < s.Length && "+-0123456789.eE".IndexOf(s[pos]) >= 0) pos++;
+        if (pos == start) throw new FormatException("number");
+        string num = s.Substring(start, pos - start);
+        double d = double.Parse(num, System.Globalization.CultureInfo.InvariantCulture);
+        // 整数值归一为 long（同 lan.gd normalize）
+        if (d == Math.Floor(d) && Math.Abs(d) < 9007199254740992.0)
+            return (long)d;
+        return d;
+    }
+
+    public static string Stringify(object v)
+    {
+        var sb = new StringBuilder();
+        WriteValue(sb, v);
+        return sb.ToString();
+    }
+
+    static void WriteValue(StringBuilder sb, object v)
+    {
+        if (v == null) { sb.Append("null"); return; }
+        if (v is bool) { sb.Append((bool)v ? "true" : "false"); return; }
+        if (v is string) { WriteString(sb, (string)v); return; }
+        if (v is Dictionary<string, object>)
+        {
+            sb.Append('{');
+            bool first = true;
+            foreach (var kv in (Dictionary<string, object>)v)
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                WriteString(sb, kv.Key);
+                sb.Append(':');
+                WriteValue(sb, kv.Value);
+            }
+            sb.Append('}');
+            return;
+        }
+        if (v is System.Collections.IEnumerable)
+        {
+            sb.Append('[');
+            bool first = true;
+            foreach (var item in (System.Collections.IEnumerable)v)
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                WriteValue(sb, item);
+            }
+            sb.Append(']');
+            return;
+        }
+        if (v is float || v is double)
+        {
+            double d = Convert.ToDouble(v);
+            if (d == Math.Floor(d) && Math.Abs(d) < 9007199254740992.0)
+                sb.Append(((long)d).ToString(
+                    System.Globalization.CultureInfo.InvariantCulture));
+            else
+                sb.Append(d.ToString("R",
+                    System.Globalization.CultureInfo.InvariantCulture));
+            return;
+        }
+        // int/long 等整数类型
+        sb.Append(Convert.ToInt64(v).ToString(
+            System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    static void WriteString(StringBuilder sb, string s)
+    {
+        sb.Append('"');
+        foreach (char c in s)
+        {
+            switch (c)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.Append("\\u" + ((int)c).ToString("x4"));
+                    else sb.Append(c);
+                    break;
+            }
+        }
+        sb.Append('"');
+    }
+
+    // 字典取值小工具（类型不符回退默认值）
+    public static string GetString(Dictionary<string, object> d, string key, string def)
+    {
+        object v;
+        return d != null && d.TryGetValue(key, out v) && v is string ? (string)v : def;
+    }
+
+    public static int GetInt(Dictionary<string, object> d, string key, int def)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return def;
+        try { return (int)Convert.ToInt64(v); } catch (Exception) { return def; }
+    }
+
+    public static bool GetBool(Dictionary<string, object> d, string key, bool def)
+    {
+        object v;
+        return d != null && d.TryGetValue(key, out v) && v is bool ? (bool)v : def;
+    }
+}
+
+public class GuandanLan : MonoBehaviour
+{
+    public const int BasePort = 39127;
+    public const float HeartbeatSec = 5.0f;
+    public const float DeadSec = 20.0f;
+    public const int MaxLineBytes = 1024 * 1024;
+    public const string Guidance =
+        "没有本地网络权限：请打开 设置 → 隐私与安全性 → 本地网络 → 打开「一起来掼蛋」，再回来重试。确认与朋友连同一 WiFi（访客网络/AP 隔离会导致连不上）。";
+
+    class Conn
+    {
+        public TcpClient Client;
+        public NetworkStream Stream;
+        public readonly List<byte> Buffer = new List<byte>();
+        public int Seat = -1;
+        public long LastSeenMs;
+        public bool Closed;
+        public bool JoinSent;
+        bool _connecting;
+        IAsyncResult _connectResult;
+        long _connectDeadlineMs;
+        // 连接超时：目标不可达时 BeginConnect 可能长时间不返回，
+        // 9 秒未连上判死，避免客人一直卡在 connecting。
+        public const int ConnectTimeoutMs = 9000;
+        // 发送超时：对端假死/网络拥塞时 Write 不无限阻塞主线程。
+        public const int SendTimeoutMs = 3000;
+
+        public Conn(TcpClient client)
+        {
+            Client = client;
+            Client.NoDelay = true;
+            LastSeenMs = NowMs();
+            ApplySendTimeout();
+            try { Stream = client.GetStream(); ApplySendTimeout(); }
+            catch (Exception) { _connecting = true; } // 异步连接未完成
+        }
+
+        // 异步连接专用：保存 BeginConnect 的结果，连接完成/失败/
+        // 超时都在 IsConnectedPeer 里收尾（EndConnect 只调一次）。
+        public Conn(TcpClient client, IAsyncResult connectResult)
+            : this(client)
+        {
+            _connectResult = connectResult;
+            _connecting = connectResult != null;
+            _connectDeadlineMs = NowMs() + ConnectTimeoutMs;
+            if (connectResult == null) Closed = true; // BeginConnect 已抛错
+        }
+
+        void ApplySendTimeout()
+        {
+            try { if (Client != null) Client.SendTimeout = SendTimeoutMs; }
+            catch (Exception) { }
+            try { if (Stream != null) Stream.WriteTimeout = SendTimeoutMs; }
+            catch (Exception) { }
+        }
+
+        public static long NowMs()
+        {
+            return (long)(Time.realtimeSinceStartup * 1000f);
+        }
+
+        public bool IsConnectedPeer()
+        {
+            if (Closed || Client == null) return false;
+            if (_connectResult != null)
+            {
+                if (!_connectResult.IsCompleted)
+                {
+                    if (NowMs() > _connectDeadlineMs) Close(); // 连接超时判死
+                    return false;
+                }
+                try { Client.EndConnect(_connectResult); }
+                catch (Exception)
+                {
+                    _connectResult = null;
+                    _connecting = false;
+                    Closed = true;
+                    return false;
+                }
+                _connectResult = null;
+                _connecting = false;
+                LastSeenMs = NowMs();
+            }
+            if (Stream == null)
+            {
+                try { Stream = Client.GetStream(); ApplySendTimeout(); }
+                catch (Exception) { return false; }
+                _connecting = false;
+            }
+            return Client.Connected;
+        }
+
+        public void SendMsg(Dictionary<string, object> msg)
+        {
+            if (Closed || Client == null) return;
+            if (!IsConnectedPeer()) return;
+            try
+            {
+                byte[] data = EncodeMsg(msg);
+                Stream.Write(data, 0, data.Length);
+            }
+            catch (Exception) { Closed = true; }
+        }
+
+        /// <summary>轮询收包，返回本帧收到的消息；连接断开置 Closed。</summary>
+        public List<Dictionary<string, object>> PollMsgs()
+        {
+            var outMsgs = new List<Dictionary<string, object>>();
+            if (Closed || Client == null) return outMsgs;
+            if (!IsConnectedPeer())
+            {
+                // 异步连接失败（Client.Connected 一直 false 且 socket 已关）
+                if (!_connecting) Closed = true;
+                else if (Client.Client != null
+                         && Client.Client.Poll(0, SelectMode.SelectError))
+                    Closed = true;
+                return outMsgs;
+            }
+            try
+            {
+                while (Stream.DataAvailable)
+                {
+                    var buf = new byte[65536];
+                    int n = Stream.Read(buf, 0, buf.Length);
+                    if (n <= 0) { Closed = true; break; }
+                    for (int i = 0; i < n; i++) Buffer.Add(buf[i]);
+                    LastSeenMs = NowMs();
+                }
+                // 对端正常关闭：可读但无数据
+                if (!Closed && Client.Client != null
+                    && Client.Client.Poll(0, SelectMode.SelectRead)
+                    && Client.Client.Available == 0)
+                    Closed = true;
+            }
+            catch (Exception) { Closed = true; }
+            if (Buffer.Count > MaxLineBytes) Buffer.Clear();
+            while (true)
+            {
+                int nl = Buffer.IndexOf((byte)'\n');
+                if (nl < 0) break;
+                var line = Buffer.GetRange(0, nl).ToArray();
+                Buffer.RemoveRange(0, nl + 1);
+                if (line.Length == 0) continue;
+                var msg = DecodeLine(line);
+                if (msg != null) outMsgs.Add(msg);
+            }
+            return outMsgs;
+        }
+
+        public void Close()
+        {
+            Closed = true;
+            try { if (Stream != null) Stream.Close(); } catch (Exception) { }
+            try { if (Client != null) Client.Close(); } catch (Exception) { }
+            Stream = null;
+            Client = null;
+        }
+    }
+
+    // ---------- 协议编解码（静态，供单测） ----------
+
+    public static byte[] EncodeMsg(Dictionary<string, object> msg)
+    {
+        return Encoding.UTF8.GetBytes(GuandanJson.Stringify(msg) + "\n");
+    }
+
+    public static Dictionary<string, object> DecodeLine(byte[] line)
+    {
+        string text = Encoding.UTF8.GetString(line).Trim();
+        if (text.Length == 0) return null;
+        return GuandanJson.Parse(text) as Dictionary<string, object>;
+    }
+
+    // 本机 IPv4 候选：优先枚举网卡（NetworkInterface，只取已启用
+    // 网卡的单播地址），Dns.GetHostAddresses 在移动端常返回蜂窝/
+    // 过期地址，只作枚举为空时的兜底。排序保留原规则：
+    // 192.168.* > 10.* > 172.16-31.* > 其它，同分保持枚举顺序。
+    public static List<string> LocalIpv4Candidates()
+    {
+        var scored = new List<KeyValuePair<int, string>>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    continue;
+                IPInterfaceProperties props;
+                try { props = ni.GetIPProperties(); }
+                catch (Exception) { continue; }
+                foreach (var unicast in props.UnicastAddresses)
+                    AddIpv4Candidate(scored, unicast.Address);
+            }
+        }
+        catch (Exception) { /* 枚举失败走下面兜底 */ }
+        if (scored.Count == 0)
+        {
+            try
+            {
+                foreach (var addr in Dns.GetHostAddresses(Dns.GetHostName()))
+                    AddIpv4Candidate(scored, addr);
+            }
+            catch (Exception) { /* 无网络时返回空，调用方显示占位 */ }
+        }
+        var order = new Dictionary<string, int>();
+        for (int i = 0; i < scored.Count; i++)
+            if (!order.ContainsKey(scored[i].Value))
+                order[scored[i].Value] = i;
+        scored.Sort((x, y) =>
+        {
+            int byScore = x.Key.CompareTo(y.Key);
+            return byScore != 0 ? byScore
+                : order[x.Value].CompareTo(order[y.Value]);
+        });
+        var res = new List<string>();
+        foreach (var item in scored)
+            if (!res.Contains(item.Value)) res.Add(item.Value);
+        return res;
+    }
+
+    static void AddIpv4Candidate(
+        List<KeyValuePair<int, string>> scored, IPAddress addr)
+    {
+        if (addr == null
+            || addr.AddressFamily != AddressFamily.InterNetwork) return;
+        string a = addr.ToString();
+        if (a.StartsWith("127.") || a.StartsWith("169.254.")
+            || a == "0.0.0.0") return;
+        var parts = a.Split('.');
+        if (parts.Length != 4) return;
+        int score = 3;
+        if (a.StartsWith("192.168.")) score = 0;
+        else if (a.StartsWith("10.")) score = 1;
+        else if (a.StartsWith("172."))
+        {
+            int second;
+            if (int.TryParse(parts[1], out second)
+                && second >= 16 && second <= 31) score = 2;
+        }
+        scored.Add(new KeyValuePair<int, string>(score, a));
+    }
+
+    // ---------- 房间状态 ----------
+
+    public IGuandanNetGame Game;
+    public string State = "idle"; // idle / hosting / connecting / guest
+    public string Nickname = "";
+    public string Mode = "full";  // 联机固定完整对局，无模式切换；协议照发此值兼容正式版
+    public int MySeat = -1;
+    public bool MyReady;
+    public bool InGame;
+    public string StatusText = "";
+    public string ErrorText = "";
+    public string HostAddress = "";
+    public List<string> HostCandidates = new List<string>();
+    public List<NetSeatInfo> Seats = new List<NetSeatInfo>(); // 主机坐标，恒 4 张
+    public bool SelftestRunning;
+    public List<string> SelftestLines = new List<string>();
+
+    string _token = "";
+    TcpListener _server;
+    int _port;
+    readonly Dictionary<int, Conn> _hostConns = new Dictionary<int, Conn>();
+    readonly List<Conn> _pending = new List<Conn>(); // 未 join 的 Conn
+    readonly Dictionary<int, string> _seatTokens = new Dictionary<int, string>();
+    readonly Dictionary<int, string> _seatNames = new Dictionary<int, string>();
+    readonly Dictionary<int, string> _seatAvatars = new Dictionary<int, string>();
+    readonly Dictionary<int, bool> _seatReady = new Dictionary<int, bool>();
+    readonly Dictionary<int, NetSeatInfo> _seatAi =
+        new Dictionary<int, NetSeatInfo>(); // 房主手动添加的 AI
+    Conn _guestConn;
+    string _guestHost = "";
+    int _guestPort;
+    int _reconnectTries;
+    long _reconnectAtMs;
+    long _heartbeatAtMs;
+    bool _selftestTempNick;
+    SelftestState _selftest;
+
+    public void Setup(IGuandanNetGame game)
+    {
+        Game = game;
+        LoadIdentity();
+        RefreshSeatsPreview();
+    }
+
+    public bool IsHost() { return State == "hosting"; }
+
+    void LoadIdentity()
+    {
+        Nickname = PlayerPrefs.GetString("lan_nickname", "");
+        if (Nickname == "自测房主")
+        {
+            Nickname = ""; // 旧版自测临时昵称误落盘，清理掉
+            SaveIdentity();
+        }
+        _token = PlayerPrefs.GetString("lan_token", "");
+        if (string.IsNullOrEmpty(_token))
+        {
+            _token = MakeUuid();
+            SaveIdentity();
+        }
+    }
+
+    void SaveIdentity()
+    {
+        PlayerPrefs.SetString("lan_nickname", Nickname);
+        PlayerPrefs.SetString("lan_token", _token);
+        PlayerPrefs.Save();
+    }
+
+    static string MakeUuid()
+    {
+        return Guid.NewGuid().ToString();
+    }
+
+    void RefreshSeatsPreview()
+    {
+        if (State != "idle") return;
+        Seats = new List<NetSeatInfo>();
+        for (int seat = 0; seat < 4; seat++)
+            // 未建房四座全空，不预填自己
+            Seats.Add(NetSeatInfo.Empty(seat));
+    }
+
+    void LobbyChanged()
+    {
+        if (Game != null) Game.NetLobbyChanged();
+    }
+
+    // ---------- 建房（房主） ----------
+
+    public bool CreateRoom()
+    {
+        if (State != "idle") return false;
+        Mode = "full"; // 联机固定完整对局
+        ErrorText = "";
+        string name = Nickname.Trim();
+        if (name.Length == 0)
+        {
+            ErrorText = "先填个昵称";
+            LobbyChanged();
+            return false;
+        }
+        Nickname = name;
+        SaveIdentity();
+        _server = null;
+        _port = 0;
+        for (int p = BasePort; p < BasePort + 50; p++)
+        {
+            try
+            {
+                var listener = new TcpListener(IPAddress.Any, p);
+                listener.Start();
+                _server = listener;
+                _port = p;
+                break;
+            }
+            catch (Exception) { /* 端口被占，顺延 */ }
+        }
+        if (_port == 0)
+        {
+            ErrorText = "建房失败。" + Guidance;
+            _server = null;
+            LobbyChanged();
+            return false;
+        }
+        State = "hosting";
+        MySeat = 0;
+        InGame = false;
+        _seatTokens.Clear(); _seatTokens[0] = _token;
+        _seatNames.Clear(); _seatNames[0] = name;
+        _seatAvatars.Clear(); _seatAvatars[0] = "AvatarSelf";
+        _seatReady.Clear(); _seatReady[0] = true;
+        _seatAi.Clear();
+        _hostConns.Clear();
+        _pending.Clear();
+        HostCandidates = new List<string>();
+        foreach (var ip in LocalIpv4Candidates())
+            HostCandidates.Add(ip + ":" + _port);
+        HostAddress = HostCandidates.Count > 0
+            ? HostCandidates[0] : "本机IP:" + _port;
+        StatusText = "房间已创建：还差 3 个座位，等朋友加入或点「添加 AI」";
+        _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
+        PublishLobby();
+        return true;
+    }
+
+    /// <summary>本地座位状态：human / ai / empty（客人侧以广播 Seats 为准）。</summary>
+    public string SeatKind(int seat)
+    {
+        if (IsHost())
+        {
+            if (_seatNames.ContainsKey(seat)) return "human";
+            if (_seatAi.ContainsKey(seat)) return "ai";
+            return "empty";
+        }
+        foreach (var info in Seats)
+            if (info.Seat == seat) return info.Kind;
+        return "empty";
+    }
+
+    public int OccupiedCount()
+    {
+        int n = 0;
+        for (int seat = 0; seat < 4; seat++)
+            if (SeatKind(seat) != "empty") n++;
+        return n;
+    }
+
+    public int EmptyCount() { return 4 - OccupiedCount(); }
+
+    public bool CanStart()
+    {
+        return IsHost() && !InGame && EmptyCount() == 0;
+    }
+
+    public bool HostAddAi(int seat)
+    {
+        if (!IsHost() || InGame || seat < 1 || seat > 3
+            || SeatKind(seat) != "empty") return false;
+        _seatAi[seat] = new NetSeatInfo
+        {
+            Seat = seat,
+            Nickname = PickAiName(seat),
+            Avatar = PickAiAvatar(seat),
+            Human = false, Ready = true, Online = true, Kind = "ai",
+        };
+        ErrorText = "";
+        PublishLobby();
+        return true;
+    }
+
+    public bool HostRemoveAi(int seat)
+    {
+        if (!IsHost() || InGame || !_seatAi.ContainsKey(seat)) return false;
+        _seatAi.Remove(seat);
+        ErrorText = "";
+        PublishLobby();
+        return true;
+    }
+
+    string PickAiName(int seat)
+    {
+        // 与 main 名字池同池（座位1/2男名、座位3女名），避开已用名
+        var pools = new Dictionary<int, string[]>
+        {
+            { 1, new[] { "大壮", "铁牛", "老根", "大山", "石头", "虎子", "刚子",
+                "大强", "雷子", "山哥", "老黑", "铁山", "洪亮", "大海" } },
+            { 2, new[] { "阿哲", "子轩", "明轩", "浩宇", "文博", "俊熙", "晨阳",
+                "嘉言", "书航", "润泽", "天宇", "子睿", "景明", "怀远" } },
+            { 3, new[] { "小花", "小雪", "朵朵", "小月", "晴晴", "小雨", "甜甜",
+                "小琳", "梦琪", "晓彤", "欣怡", "婉儿", "小桃", "灵儿" } },
+        };
+        var used = new List<string>();
+        foreach (var kv in _seatNames) used.Add(kv.Value);
+        foreach (var kv in _seatAi) used.Add(kv.Value.Nickname);
+        var choices = new List<string>();
+        foreach (var n in pools[seat]) if (!used.Contains(n)) choices.Add(n);
+        if (choices.Count == 0) choices.AddRange(pools[seat]);
+        return choices[UnityEngine.Random.Range(0, choices.Count)];
+    }
+
+    string PickAiAvatar(int seat)
+    {
+        string[] pool = (seat == 1 || seat == 2)
+            ? new[] { "AvatarMale1", "AvatarMale2", "AvatarMale3", "AvatarMale4" }
+            : new[] { "AvatarFemale1", "AvatarFemale2", "AvatarFemale3", "AvatarFemale4" };
+        var used = new List<string>();
+        foreach (var kv in _seatAvatars) used.Add(kv.Value);
+        foreach (var kv in _seatAi) used.Add(kv.Value.Avatar);
+        var choices = new List<string>();
+        foreach (var a in pool) if (!used.Contains(a)) choices.Add(a);
+        if (choices.Count == 0) choices.AddRange(pool);
+        return choices[UnityEngine.Random.Range(0, choices.Count)];
+    }
+
+    public bool HostStartGame(bool selftest = false)
+    {
+        if (!IsHost() || InGame || Game == null) return false;
+        if (EmptyCount() > 0)
+        {
+            ErrorText = "还差 " + EmptyCount()
+                + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
+            PublishLobby();
+            return false;
+        }
+        ErrorText = "";
+        InGame = true;
+        PublishLobby();
+        var names = new Dictionary<int, string>(_seatNames);
+        var avatars = new Dictionary<int, string>(_seatAvatars);
+        var aiNames = new Dictionary<int, string>();
+        var aiAvatars = new Dictionary<int, string>();
+        foreach (var kv in _seatAi)
+        {
+            aiNames[kv.Key] = kv.Value.Nickname;
+            aiAvatars[kv.Key] = kv.Value.Avatar;
+        }
+        Game.NetHostStart(Mode, names, avatars, selftest, aiNames, aiAvatars);
+        return true;
+    }
+
+    public void BroadcastSnapshot()
+    {
+        if (!IsHost() || !InGame || Game == null) return;
+        foreach (var seat in new List<int>(_hostConns.Keys))
+            SendSnapshotTo(seat);
+    }
+
+    void SendSnapshotTo(int seat)
+    {
+        Conn conn;
+        if (Game == null || !_hostConns.TryGetValue(seat, out conn)) return;
+        var snap = Game.NetMakeSnapshot(seat, OnlineSeats());
+        conn.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "snapshot" }, { "snapshot", snap },
+        });
+    }
+
+    List<int> OnlineSeats()
+    {
+        var outSeats = new List<int> { 0 };
+        for (int seat = 1; seat < 4; seat++)
+            if (_hostConns.ContainsKey(seat)) outSeats.Add(seat);
+        return outSeats;
+    }
+
+    public void EndRoomAsHost()
+    {
+        if (!IsHost()) return;
+        foreach (var kv in _hostConns)
+            kv.Value.SendMsg(new Dictionary<string, object>
+                { { "type", "hostClosed" } });
+        TeardownHost();
+    }
+
+    void TeardownHost()
+    {
+        if (_server != null)
+        {
+            try { _server.Stop(); } catch (Exception) { }
+            _server = null;
+        }
+        foreach (var kv in _hostConns) kv.Value.Close();
+        foreach (var c in _pending) c.Close();
+        _hostConns.Clear();
+        _pending.Clear();
+        _seatTokens.Clear();
+        _seatNames.Clear();
+        _seatAvatars.Clear();
+        _seatReady.Clear();
+        _seatAi.Clear();
+        State = "idle";
+        MySeat = -1;
+        InGame = false;
+        HostAddress = "";
+        HostCandidates = new List<string>();
+        RefreshSeatsPreview();
+        LobbyChanged();
+    }
+
+    void PublishLobby()
+    {
+        if (!IsHost()) return;
+        // 本地 Seats 恒 4 张卡（空座也显示）；广播只发已占座位，
+        // 空座位不发假玩家。AI 座位按正式版字段发（human=false），
+        // 另加 kind 供新版客人区分，正式版 Codable 忽略未知字段。
+        Seats = new List<NetSeatInfo>();
+        var wire = new List<object>();
+        for (int seat = 0; seat < 4; seat++)
+        {
+            NetSeatInfo info;
+            string name, avatar;
+            bool ready;
+            if (_seatNames.TryGetValue(seat, out name))
+            {
+                _seatAvatars.TryGetValue(seat, out avatar);
+                _seatReady.TryGetValue(seat, out ready);
+                info = new NetSeatInfo
+                {
+                    Seat = seat, Nickname = name, Avatar = avatar ?? "",
+                    Human = true, Ready = ready,
+                    Online = seat == 0 || _hostConns.ContainsKey(seat),
+                    Kind = "human",
+                };
+            }
+            else if (_seatAi.TryGetValue(seat, out info))
+            {
+                // 已是完整 NetSeatInfo
+            }
+            else
+            {
+                info = NetSeatInfo.Empty(seat);
+            }
+            Seats.Add(info);
+            if (info.Kind != "empty") wire.Add(info.ToDict());
+        }
+        if (!InGame)
+            StatusText = EmptyCount() == 0
+                ? "座位已满，房主可以开始游戏"
+                : "还差 " + EmptyCount()
+                  + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
+        var msg = new Dictionary<string, object>
+        {
+            { "type", "lobby" }, { "seats", wire },
+            { "mode", Mode }, { "started", InGame },
+        };
+        foreach (var kv in _hostConns) kv.Value.SendMsg(msg);
+        LobbyChanged();
+    }
+
+    void HostHandle(Conn c, Dictionary<string, object> msg)
+    {
+        switch (GuandanJson.GetString(msg, "type", ""))
+        {
+            case "join":
+                HostJoin(c, msg);
+                break;
+            case "ready":
+                if (c.Seat >= 0)
+                {
+                    _seatReady[c.Seat] = GuandanJson.GetBool(msg, "ready", false);
+                    PublishLobby();
+                }
+                break;
+            case "play":
+                if (c.Seat >= 0 && Game != null)
+                {
+                    string err = Game.NetRemotePlay(c.Seat,
+                        ToIntList(msg, "cardIds")) ?? "";
+                    if (err != "")
+                        c.SendMsg(new Dictionary<string, object>
+                            { { "type", "error" }, { "error", err } });
+                }
+                break;
+            case "pass":
+                if (c.Seat >= 0 && Game != null)
+                {
+                    string err = Game.NetRemotePass(c.Seat) ?? "";
+                    if (err != "")
+                        c.SendMsg(new Dictionary<string, object>
+                            { { "type", "error" }, { "error", err } });
+                }
+                break;
+            case "trustee":
+                if (c.Seat >= 0 && Game != null)
+                    Game.NetSetTrustee(c.Seat,
+                        GuandanJson.GetBool(msg, "on", false));
+                break;
+            case "leave":
+                HostConnClosed(c);
+                c.Close();
+                break;
+            case "ping":
+                c.SendMsg(new Dictionary<string, object> { { "type", "pong" } });
+                break;
+        }
+    }
+
+    static List<int> ToIntList(Dictionary<string, object> msg, string key)
+    {
+        var outList = new List<int>();
+        object v;
+        if (msg.TryGetValue(key, out v))
+        {
+            var list = v as List<object>;
+            if (list != null)
+                foreach (var item in list)
+                {
+                    try { outList.Add((int)Convert.ToInt64(item)); }
+                    catch (Exception) { }
+                }
+        }
+        return outList;
+    }
+
+    void HostJoin(Conn c, Dictionary<string, object> msg)
+    {
+        string name = GuandanJson.GetString(msg, "nickname", "玩家").Trim();
+        string token = GuandanJson.GetString(msg, "token", "");
+        if (string.IsNullOrEmpty(token)) token = MakeUuid();
+        // 重连：token 对上已分配座位则接回
+        foreach (var kv in new List<KeyValuePair<int, string>>(_seatTokens))
+        {
+            if (kv.Key != 0 && kv.Value == token)
+            {
+                int s = kv.Key;
+                Conn old;
+                if (_hostConns.TryGetValue(s, out old)) old.Close();
+                _hostConns[s] = c;
+                c.Seat = s;
+                _pending.Remove(c);
+                if (name.Length > 0) _seatNames[s] = name;
+                c.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "welcome" }, { "seat", s }, { "proto", 1 },
+                });
+                PublishLobby();
+                if (InGame && Game != null)
+                {
+                    Game.NetSeatReconnected(s);
+                    SendSnapshotTo(s);
+                }
+                return;
+            }
+        }
+        if (InGame)
+        {
+            c.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "error" }, { "error", "对局已开始，无法加入" },
+            });
+            c.Close();
+            return;
+        }
+        int seat = -1;
+        for (int s = 1; s < 4; s++)
+            if (SeatKind(s) == "empty") { seat = s; break; }
+        if (seat < 0)
+        {
+            c.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "error" },
+                { "error", "座位已满，请房主移除一个 AI 后再加入" },
+            });
+            c.Close();
+            return;
+        }
+        _seatTokens[seat] = token;
+        _seatNames[seat] = name.Length > 0 ? name : "玩家" + seat;
+        _seatAvatars[seat] = GuestAvatar(seat,
+            GuandanJson.GetString(msg, "avatar", ""));
+        _seatReady[seat] = false;
+        _hostConns[seat] = c;
+        c.Seat = seat;
+        _pending.Remove(c);
+        c.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "welcome" }, { "seat", seat }, { "proto", 1 },
+        });
+        PublishLobby();
+    }
+
+    static string GuestAvatar(int seat, string requested)
+    {
+        // 客人头像按座位性别池：1/2 男、3 女。客人可自报池内头像，
+        // 正式版客人不报，按座位固定分配（与语音性别对应）。
+        string[] pool = (seat == 1 || seat == 2)
+            ? new[] { "AvatarMale1", "AvatarMale2", "AvatarMale3", "AvatarMale4" }
+            : new[] { "AvatarFemale1", "AvatarFemale2", "AvatarFemale3", "AvatarFemale4" };
+        foreach (var a in pool) if (a == requested) return requested;
+        return seat != 2 ? pool[0] : pool[1];
+    }
+
+    void HostConnClosed(Conn c)
+    {
+        _pending.Remove(c);
+        Conn current;
+        if (c.Seat < 0 || !_hostConns.TryGetValue(c.Seat, out current)
+            || current != c) return;
+        int seat = c.Seat;
+        _hostConns.Remove(seat);
+        if (InGame)
+        {
+            if (Game != null) Game.NetSeatDisconnected(seat);
+        }
+        else
+        {
+            _seatTokens.Remove(seat);
+            _seatNames.Remove(seat);
+            _seatAvatars.Remove(seat);
+            _seatReady.Remove(seat);
+        }
+        PublishLobby();
+    }
+
+    // ---------- 加入房间（客人） ----------
+
+    public bool JoinManual(string text)
+    {
+        var parts = (text ?? "").Trim().Split(':');
+        int port;
+        if (parts.Length != 2 || !int.TryParse(parts[1].Trim(), out port))
+        {
+            ErrorText = "格式不对，填主机显示的 IP:端口，如 192.168.1.5:" + BasePort;
+            LobbyChanged();
+            return false;
+        }
+        return JoinHostPort(parts[0].Trim(), port);
+    }
+
+    public bool JoinHostPort(string host, int port)
+    {
+        string name = Nickname.Trim();
+        if (name.Length == 0)
+        {
+            ErrorText = "先填个昵称";
+            LobbyChanged();
+            return false;
+        }
+        if (string.IsNullOrEmpty(host) || port <= 0 || port > 65535)
+        {
+            ErrorText = "格式不对，填主机显示的 IP:端口，如 192.168.1.5:" + BasePort;
+            LobbyChanged();
+            return false;
+        }
+        Nickname = name;
+        SaveIdentity();
+        _guestHost = host;
+        _guestPort = port;
+        _reconnectTries = 0;
+        ConnectGuest();
+        return true;
+    }
+
+    void ConnectGuest()
+    {
+        ErrorText = "";
+        StatusText = "正在连接房间…";
+        if (_guestConn != null) _guestConn.Close();
+        var client = new TcpClient();
+        IAsyncResult connectResult = null;
+        try { connectResult = client.BeginConnect(_guestHost, _guestPort, null, null); }
+        catch (Exception) { /* Conn 标记 Closed，Update 里判连接失败 */ }
+        _guestConn = new Conn(client, connectResult);
+        State = MySeat < 0 ? "connecting" : "guest";
+        _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
+        LobbyChanged();
+    }
+
+    public void ToggleReady()
+    {
+        if (State != "guest" || _guestConn == null) return;
+        MyReady = !MyReady;
+        _guestConn.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "ready" }, { "ready", MyReady },
+        });
+    }
+
+    public void GuestSendPlay(List<int> cardIds)
+    {
+        if (_guestConn != null)
+        {
+            var ids = new List<object>();
+            if (cardIds != null) foreach (var id in cardIds) ids.Add(id);
+            _guestConn.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "play" }, { "cardIds", ids },
+            });
+        }
+    }
+
+    public void GuestSendPass()
+    {
+        if (_guestConn != null)
+            _guestConn.SendMsg(new Dictionary<string, object>
+                { { "type", "pass" } });
+    }
+
+    public void GuestSendTrustee(bool on)
+    {
+        if (_guestConn != null)
+            _guestConn.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "trustee" }, { "on", on },
+            });
+    }
+
+    public void LeaveRoom()
+    {
+        if (SelftestRunning) CancelSelftest();
+        if (IsHost())
+        {
+            EndRoomAsHost();
+            StatusText = "房间已解散";
+            LobbyChanged();
+        }
+        else if (State == "guest" || State == "connecting")
+        {
+            if (_guestConn != null)
+                _guestConn.SendMsg(new Dictionary<string, object>
+                    { { "type", "leave" } });
+            GuestRoomEnded("已离开房间");
+        }
+    }
+
+    void GuestHandle(Dictionary<string, object> msg)
+    {
+        switch (GuandanJson.GetString(msg, "type", ""))
+        {
+            case "welcome":
+                MySeat = GuandanJson.GetInt(msg, "seat", -1);
+                State = "guest";
+                _reconnectTries = 0;
+                StatusText = InGame ? "已重连回对局" : "已加入房间，点准备等房主开始";
+                LobbyChanged();
+                break;
+            case "lobby":
+            {
+                object seatsObj;
+                if (msg.TryGetValue("seats", out seatsObj))
+                    Seats = NormalizeWireSeats(seatsObj as List<object>);
+                if (msg.ContainsKey("mode"))
+                    Mode = GuandanJson.GetString(msg, "mode", Mode);
+                if (GuandanJson.GetBool(msg, "started", false) && !InGame)
+                    InGame = true;
+                foreach (var s in Seats)
+                    if (s.Seat == MySeat) MyReady = s.Ready;
+                LobbyChanged();
+                break;
+            }
+            case "snapshot":
+            {
+                object snapObj;
+                if (msg.TryGetValue("snapshot", out snapObj) && Game != null)
+                {
+                    if (!InGame) InGame = true;
+                    var snap = snapObj as Dictionary<string, object>;
+                    if (snap != null) Game.NetApplySnapshot(snap);
+                }
+                break;
+            }
+            case "error":
+                ErrorText = GuandanJson.GetString(msg, "error", "操作被拒绝");
+                if (Game != null) Game.Broadcast = ErrorText;
+                if (State == "connecting")
+                {
+                    StatusText = "";
+                    if (_guestConn != null)
+                    {
+                        _guestConn.Close();
+                        _guestConn = null;
+                    }
+                    State = "idle";
+                    MySeat = -1;
+                    RefreshSeatsPreview();
+                }
+                LobbyChanged();
+                break;
+            case "hostClosed":
+                GuestRoomEnded("房主已结束房间");
+                break;
+            case "ping":
+                if (_guestConn != null)
+                    _guestConn.SendMsg(new Dictionary<string, object>
+                        { { "type", "pong" } });
+                break;
+        }
+    }
+
+    static List<NetSeatInfo> NormalizeWireSeats(List<object> wire)
+    {
+        // 广播只含已占座位；客人侧补齐 4 张卡，缺席即空座位。
+        // 正式版房主 4 座全发（AI 补位 human=false），按 ai 识别。
+        var bySeat = new Dictionary<int, NetSeatInfo>();
+        if (wire != null)
+            foreach (var item in wire)
+            {
+                var d = item as Dictionary<string, object>;
+                if (d != null)
+                {
+                    var info = NetSeatInfo.FromDict(d);
+                    bySeat[info.Seat] = info;
+                }
+            }
+        var outSeats = new List<NetSeatInfo>();
+        for (int seat = 0; seat < 4; seat++)
+        {
+            NetSeatInfo info;
+            outSeats.Add(bySeat.TryGetValue(seat, out info)
+                ? info : NetSeatInfo.Empty(seat));
+        }
+        return outSeats;
+    }
+
+    void GuestDisconnected()
+    {
+        _guestConn = null;
+        if (InGame && State == "guest")
+        {
+            _reconnectTries++;
+            if (_reconnectTries <= 6)
+            {
+                if (Game != null)
+                    Game.Broadcast = "与主机断开，正在重连（第 "
+                        + _reconnectTries + " 次）…";
+                _reconnectAtMs = Conn.NowMs() + 2000;
+                return;
+            }
+            GuestRoomEnded("主机已断开，对局结束");
+        }
+        else if (State == "guest")
+        {
+            GuestRoomEnded("与房间断开连接");
+        }
+        else
+        {
+            State = "idle";
+            MySeat = -1;
+            StatusText = "";
+            if (string.IsNullOrEmpty(ErrorText))
+                ErrorText = "连接失败，确认同一 WiFi 且房主已建房";
+            RefreshSeatsPreview();
+            LobbyChanged();
+        }
+    }
+
+    void GuestRoomEnded(string text)
+    {
+        if (_guestConn != null)
+        {
+            _guestConn.Close();
+            _guestConn = null;
+        }
+        State = "idle";
+        MySeat = -1;
+        MyReady = false;
+        InGame = false;
+        StatusText = text;
+        RefreshSeatsPreview();
+        if (Game != null) Game.NetRoomEnded(text);
+        LobbyChanged();
+    }
+
+    // ---------- 轮询驱动 ----------
+
+    void Update()
+    {
+        long now = Conn.NowMs();
+        if (IsHost() && _server != null)
+        {
+            try
+            {
+                while (_server.Pending())
+                {
+                    var client = _server.AcceptTcpClient();
+                    if (client != null) _pending.Add(new Conn(client));
+                }
+            }
+            catch (Exception) { /* 监听异常本帧跳过 */ }
+            foreach (var conn in new List<Conn>(_pending))
+            {
+                foreach (var msg in conn.PollMsgs()) HostHandle(conn, msg);
+                if (conn.Closed) _pending.Remove(conn);
+                else if (now - conn.LastSeenMs > (long)(DeadSec * 1000))
+                {
+                    conn.Close();
+                    _pending.Remove(conn);
+                }
+            }
+            foreach (var seat in new List<int>(_hostConns.Keys))
+            {
+                Conn conn;
+                if (!_hostConns.TryGetValue(seat, out conn)) continue;
+                foreach (var msg in conn.PollMsgs()) HostHandle(conn, msg);
+                if (conn.Closed) HostConnClosed(conn);
+            }
+        }
+        if (_guestConn != null)
+        {
+            var conn = _guestConn;
+            if (!conn.JoinSent && conn.IsConnectedPeer())
+            {
+                conn.JoinSent = true;
+                conn.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "join" }, { "nickname", Nickname },
+                    { "token", _token }, { "proto", 1 },
+                    { "client", "unity" }, { "avatar", MyAvatarRequest() },
+                });
+            }
+            foreach (var msg in conn.PollMsgs()) GuestHandle(msg);
+            if (_guestConn == conn && conn.Closed) GuestDisconnected();
+        }
+        else if (_reconnectAtMs > 0 && now >= _reconnectAtMs)
+        {
+            _reconnectAtMs = 0;
+            if (State == "guest") ConnectGuest();
+        }
+        // 心跳：每 5 秒 ping，20 秒无消息判死
+        if (State != "idle" && now >= _heartbeatAtMs)
+        {
+            _heartbeatAtMs = now + (long)(HeartbeatSec * 1000);
+            if (IsHost())
+            {
+                foreach (var seat in new List<int>(_hostConns.Keys))
+                {
+                    Conn conn;
+                    if (!_hostConns.TryGetValue(seat, out conn)) continue;
+                    conn.SendMsg(new Dictionary<string, object>
+                        { { "type", "ping" } });
+                    if (now - conn.LastSeenMs > (long)(DeadSec * 1000))
+                    {
+                        conn.Close();
+                        HostConnClosed(conn);
+                    }
+                }
+            }
+            else if (State == "guest" && _guestConn != null)
+            {
+                _guestConn.SendMsg(new Dictionary<string, object>
+                    { { "type", "ping" } });
+                if (now - _guestConn.LastSeenMs > (long)(DeadSec * 1000))
+                {
+                    _guestConn.Close();
+                    GuestDisconnected();
+                }
+            }
+        }
+        if (SelftestRunning) SelftestPoll(now);
+    }
+
+    string MyAvatarRequest()
+    {
+        // 客人自报头像：座位未分配前按昵称哈希在男/女池各选一，
+        // 房主按实际座位性别池校验，不合池则用座位默认头像。
+        int h = Nickname.GetHashCode() & int.MaxValue; // 防 Math.Abs(int.MinValue) 溢出抛错
+        return h % 2 == 0
+            ? "AvatarMale" + (h % 4 + 1)
+            : "AvatarFemale" + (h % 4 + 1);
+    }
+
+    void OnDestroy()
+    {
+        // 场景销毁时关连接，避免端口占用
+        if (IsHost()) EndRoomAsHost();
+        if (_guestConn != null) { _guestConn.Close(); _guestConn = null; }
+        if (_selftest != null)
+            foreach (var vc in _selftest.Clients) vc.Conn.Close();
+    }
+
+    // ---------- 联机自测：3 虚拟客户端回环打一局 ----------
+
+    class SelftestClient
+    {
+        public Conn Conn;
+        public int Index;
+        public int Seat = -1;
+        public string ActedKey = "";
+        public long ActAt;
+        public Dictionary<string, object> Pending;
+    }
+
+    class SelftestState
+    {
+        public List<SelftestClient> Clients = new List<SelftestClient>();
+        public HashSet<int> Joined = new HashSet<int>();
+        public HashSet<int> HandsOk = new HashSet<int>();
+        public int Events;
+        public long LastSeq;
+        public HashSet<int> Settled = new HashSet<int>();
+        public bool SyncChecked;
+        public bool SyncOk;
+        public long Deadline;
+        public bool Started;
+    }
+
+    public void RunSelfTest()
+    {
+        if (SelftestRunning) return;
+        if (State != "idle")
+        {
+            ErrorText = "先离开当前房间再自测";
+            LobbyChanged();
+            return;
+        }
+        if (Nickname.Trim().Length == 0)
+        {
+            Nickname = "自测房主";
+            _selftestTempNick = true; // 自测临时昵称不落盘，结束恢复为空
+        }
+        SelftestRunning = true;
+        SelftestLines = new List<string>
+            { "开始自测：本机建房 + 3 个虚拟客户端回环加入…" };
+        Mode = "full";
+        if (!CreateRoom())
+        {
+            SelftestFinish(false, "建房失败");
+            return;
+        }
+        _selftest = new SelftestState
+        {
+            Deadline = Conn.NowMs() + 240000,
+        };
+        SelftestLog("✓ 本机建房成功，端口 " + _port);
+        for (int i = 1; i < 4; i++)
+        {
+            var client = new TcpClient();
+            IAsyncResult connectResult = null;
+            try { connectResult = client.BeginConnect("127.0.0.1", _port, null, null); }
+            catch (Exception) { }
+            _selftest.Clients.Add(new SelftestClient
+            {
+                Conn = new Conn(client, connectResult), Index = i,
+            });
+        }
+    }
+
+    void SelftestLog(string line)
+    {
+        SelftestLines.Add(line);
+        LobbyChanged();
+    }
+
+    void SelftestPoll(long now)
+    {
+        if (_selftest == null) return;
+        if (now > _selftest.Deadline)
+        {
+            SelftestLog("× 自测超时（240 秒未打完）");
+            SelftestFinish(false, "超时");
+            return;
+        }
+        foreach (var vc in _selftest.Clients)
+        {
+            var conn = vc.Conn;
+            if (!conn.JoinSent && conn.IsConnectedPeer())
+            {
+                conn.JoinSent = true;
+                conn.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "join" }, { "nickname", "自测" + vc.Index },
+                    { "token", MakeUuid() }, { "proto", 1 },
+                    { "client", "selftest" },
+                });
+            }
+            foreach (var msg in conn.PollMsgs()) SelftestHandle(vc, msg);
+            if (vc.Pending != null && now >= vc.ActAt)
+            {
+                conn.SendMsg(vc.Pending);
+                vc.Pending = null;
+            }
+        }
+    }
+
+    void SelftestHandle(SelftestClient vc, Dictionary<string, object> msg)
+    {
+        switch (GuandanJson.GetString(msg, "type", ""))
+        {
+            case "welcome":
+                vc.Seat = GuandanJson.GetInt(msg, "seat", -1);
+                _selftest.Joined.Add(vc.Seat);
+                vc.Conn.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "ready" }, { "ready", true },
+                });
+                if (_selftest.Joined.Count == 3 && !_selftest.Started)
+                {
+                    _selftest.Started = true;
+                    SelftestLog("✓ 3 个虚拟客户端加入成功（座位 "
+                        + string.Join(",", _selftest.Joined) + "）");
+                    SelftestLog("✓ 全员准备，房主开局（完整对局，房主托管 AI 代打）");
+                    HostStartGame(true);
+                    if (Game != null) Game.NetSelftestHostTrustee();
+                }
+                break;
+            case "snapshot":
+            {
+                object snapObj;
+                if (msg.TryGetValue("snapshot", out snapObj))
+                {
+                    var snap = snapObj as Dictionary<string, object>;
+                    if (snap != null) SelftestSnapshot(vc, snap);
+                }
+                break;
+            }
+            case "error":
+                SelftestLog("× 虚拟客户端被拒："
+                    + GuandanJson.GetString(msg, "error", ""));
+                break;
+            case "ping":
+                vc.Conn.SendMsg(new Dictionary<string, object>
+                    { { "type", "pong" } });
+                break;
+        }
+    }
+
+    void SelftestSnapshot(SelftestClient vc, Dictionary<string, object> snap)
+    {
+        int mySeat = vc.Seat;
+        string phase = GuandanJson.GetString(snap, "phase", "");
+        var handIds = ToIntList(snap, "handIds");
+        if ((phase == "dealing" || phase == "playing") && handIds.Count == 27
+            && !_selftest.HandsOk.Contains(mySeat))
+        {
+            _selftest.HandsOk.Add(mySeat);
+            if (_selftest.HandsOk.Count == 3)
+                SelftestLog("✓ 发牌同步：3 个客户端各收到自己 27 张手牌");
+        }
+        object evObj;
+        var ev = snap.TryGetValue("event", out evObj)
+            ? evObj as Dictionary<string, object> : null;
+        long evSeq = ev != null ? GuandanJson.GetInt(ev, "seq", 0) : 0;
+        if (ev != null && evSeq > _selftest.LastSeq)
+        {
+            _selftest.LastSeq = evSeq;
+            _selftest.Events++;
+            if (_selftest.Events == 1)
+                SelftestLog("✓ 出牌广播正常（首手事件已同步到客户端）");
+        }
+        if (!_selftest.SyncChecked && phase == "playing" && Game != null)
+        {
+            _selftest.SyncChecked = true;
+            var counts = ToIntList(snap, "counts");
+            var hostCounts = Game.HandCounts;
+            _selftest.SyncOk = hostCounts != null
+                && counts.Count == hostCounts.Count;
+            if (_selftest.SyncOk)
+                for (int i = 0; i < counts.Count; i++)
+                    if (counts[i] != hostCounts[i]) _selftest.SyncOk = false;
+            SelftestLog(_selftest.SyncOk
+                ? "✓ 张数同步：客户端快照与主机一致 [" + string.Join(",", counts) + "]"
+                : "× 张数同步不一致：快照 [" + string.Join(",", counts) + "]");
+        }
+        if (phase == "settlement")
+        {
+            _selftest.Settled.Add(mySeat);
+            if (_selftest.Settled.Count == 3)
+            {
+                SelftestLog("✓ 结算同步：3 个客户端都收到结算（共 "
+                    + _selftest.Events + " 手出牌/不出事件）");
+                bool ok = _selftest.HandsOk.Count == 3
+                    && _selftest.SyncOk && _selftest.Events > 10;
+                SelftestFinish(ok, ok ? "" : "部分检查未通过");
+            }
+            return;
+        }
+        if (phase != "playing"
+            || GuandanJson.GetInt(snap, "currentSeat", -1) != mySeat) return;
+        string key = evSeq + "-" + handIds.Count + "-" + mySeat + "-" + phase;
+        if (key == vc.ActedKey) return;
+        vc.ActedKey = key;
+        var deck = GuandanEngine.MakeDeck();
+        var byId = new Dictionary<int, Card>();
+        foreach (var c in deck) if (c.Id.HasValue) byId[c.Id.Value] = c;
+        var hand = new List<Card>();
+        foreach (var id in handIds)
+        {
+            Card c;
+            if (byId.TryGetValue(id, out c)) hand.Add(c);
+        }
+        int level = GuandanJson.GetInt(snap, "roundLevel", 2);
+        object prev = null;
+        int lastSeat = GuandanJson.GetInt(snap, "lastPlaySeat", -1);
+        var lastIds = ToIntList(snap, "lastPlayIds");
+        if (lastSeat >= 0 && lastSeat != mySeat && lastIds.Count > 0)
+        {
+            var lastCards = new List<Card>();
+            foreach (var id in lastIds)
+            {
+                Card c;
+                if (byId.TryGetValue(id, out c)) lastCards.Add(c);
+            }
+            var info = GuandanEngine.Classify(lastCards, level);
+            if (info.Valid) prev = info;
+        }
+        var counts2 = ToIntList(snap, "counts");
+        while (counts2.Count < 4) counts2.Add(27);
+        int partner = (mySeat + 2) % 4;
+        var decision = GuandanEngine.Decide(hand, prev, level, new AiContext
+        {
+            PartnerWinning = lastSeat == partner,
+            PartnerRemaining = counts2[partner],
+            OpponentMinRemaining = Math.Min(
+                counts2[(mySeat + 1) % 4], counts2[(mySeat + 3) % 4]),
+        });
+        if (decision.Cards.Count == 0)
+        {
+            vc.Pending = new Dictionary<string, object> { { "type", "pass" } };
+        }
+        else
+        {
+            var ids = new List<object>();
+            foreach (var c in decision.Cards) if (c.Id.HasValue) ids.Add(c.Id.Value);
+            vc.Pending = new Dictionary<string, object>
+            {
+                { "type", "play" }, { "cardIds", ids },
+            };
+        }
+        vc.ActAt = Conn.NowMs() + 30;
+    }
+
+    void CancelSelftest()
+    {
+        if (_selftest != null)
+            foreach (var vc in _selftest.Clients) vc.Conn.Close();
+        _selftest = null;
+        SelftestRunning = false;
+        if (_selftestTempNick)
+        {
+            _selftestTempNick = false;
+            Nickname = "";
+            SaveIdentity();
+        }
+        if (Game != null) Game.NetSelftestFast = false;
+    }
+
+    void SelftestFinish(bool ok, string reason)
+    {
+        if (!SelftestRunning) return;
+        SelftestLog(ok
+            ? "✅ 联机自测通过：连接/加入/发牌/出牌同步/结算全流程正常"
+            : "❌ 联机自测未通过：" + reason);
+        CancelSelftest();
+        Mode = "full";
+        if (IsHost()) EndRoomAsHost();
+        if (Game != null) Game.NetSelftestDone();
+        LobbyChanged();
+    }
+}

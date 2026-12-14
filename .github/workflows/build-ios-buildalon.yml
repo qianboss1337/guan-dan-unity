@@ -1,0 +1,36 @@
+name: build-ios-prototype-buildalon
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode binary assets
+        run: base64 -D -i Assets/Resources/TableBg.jpg.b64 -o Assets/Resources/TableBg.jpg
+      - uses: buildalon/unity-setup@v3
+        with:
+          build-targets: iOS
+      - uses: buildalon/activate-unity-license@v3
+        with:
+          license: 'personal'
+          username: ${{ secrets.UNITY_EMAIL }}
+          password: ${{ secrets.UNITY_PASSWORD }}
+      - uses: buildalon/unity-action@v4
+        name: Build iOS Xcode project
+        with:
+          build-target: iOS
+          log-name: iOS-Build
+          args: -quit -batchmode -nographics -executeMethod BuildiOS.Build
+      - name: Unsigned IPA
+        run: |
+          cd build/iOS
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath DerivedData build
+          APP=$(find DerivedData -name "*.app" -maxdepth 6 | head -1)
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qry YiQiLaiGuanDan-UnityPrototype.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YiQiLaiGuanDan-UnityPrototype-ipa
+          path: build/iOS/YiQiLaiGuanDan-UnityPrototype.ipa
+

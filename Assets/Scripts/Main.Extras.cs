@@ -214,7 +214,11 @@ public partial class Main
                 overlayLayer.GetSiblingIndex());
 
         if (SystemInfo.supportsGyroscope)
+        {
+            // 正式版 deviceMotion 采样 30Hz
+            Input.gyro.updateInterval = 1f / 30f;
             Input.gyro.enabled = true;
+        }
 
         updateSeenTag = PlayerPrefs.GetString("update_seen_tag", "");
         seenVersion = PlayerPrefs.GetString("seen_version", "");
@@ -307,7 +311,7 @@ public partial class Main
             }
         }
 
-        // 进首页重校陀螺仪正持基线（相对校准，防绝对重力把牌压向一侧）
+        // 进首页重采样陀螺仪（正式版 start/stop 重置 hasSample）
         if (extrasPrevState != "home" && state == "home")
             gyroHasSample = false;
         extrasPrevState = state;
@@ -2005,8 +2009,7 @@ public partial class Main
     private readonly List<float> floatLastDragTime = new List<float>();
     private readonly List<Vector2> floatLastSpawnPos = new List<Vector2>();
 
-    private Vector3 gyroSmooth;      // 屏幕坐标重力（g），低通滤波后
-    private Vector3 gyroBaseHome;    // 进首页正持基线
+    private Vector3 gyroSmooth;      // 设备坐标重力（g），低通滤波后
     private bool gyroHasSample;
     private float gyroTiltRate;      // 倾斜角速度 rad/s
 
@@ -2130,49 +2133,28 @@ public partial class Main
         }
     }
 
-    // 设备重力 → 屏幕坐标（x 右、y 下、z 出屏，单位 g）。
-    // LandscapeLeft = home 键在右（设备顶朝左）：屏右 = 设备 -y、
-    // 屏下 = 设备 -x；LandscapeRight 相反。Godot get_gravity 已按
-    // 界面调整、映射为 (d.y, d.x)，这里在 Unity 设备坐标上等价换算。
-    private static Vector3 DeviceToScreenGravity(Vector3 g)
+    // 界面岛侧判定：安全区岛侧内缩大。不能用 Input.deviceOrientation
+    // （物理姿态）：左右倾斜时它会在左右横屏/FaceUp 间跳变而界面
+    // 没翻，映射随之翻号，牌就不按倾斜方向飘。安全区跟随界面，
+    // 岛在左 = 设备顶朝左，岛在右 = 设备顶朝右。
+    private static bool IslandOnLeft()
     {
-        var orientation = Screen.orientation;
-        if (orientation == ScreenOrientation.AutoRotation)
-        {
-            switch (Input.deviceOrientation)
-            {
-                case DeviceOrientation.LandscapeLeft:
-                    orientation = ScreenOrientation.LandscapeLeft; break;
-                case DeviceOrientation.LandscapeRight:
-                    orientation = ScreenOrientation.LandscapeRight; break;
-                case DeviceOrientation.Portrait:
-                    orientation = ScreenOrientation.Portrait; break;
-                case DeviceOrientation.PortraitUpsideDown:
-                    orientation = ScreenOrientation.PortraitUpsideDown;
-                    break;
-                default:
-                    orientation = Screen.width > Screen.height
-                        ? ScreenOrientation.LandscapeLeft
-                        : ScreenOrientation.Portrait;
-                    break;
-            }
-        }
-        switch (orientation)
-        {
-            case ScreenOrientation.LandscapeLeft:
-                return new Vector3(-g.y, -g.x, g.z);
-            case ScreenOrientation.LandscapeRight:
-                return new Vector3(g.y, g.x, g.z);
-            case ScreenOrientation.PortraitUpsideDown:
-                return new Vector3(-g.x, g.y, g.z);
-            default: // Portrait
-                return new Vector3(g.x, -g.y, g.z);
-        }
+        float left = Screen.safeArea.x;
+        float right = Screen.width - Screen.safeArea.xMax;
+        if (Mathf.Abs(left - right) > 4f)
+            return left > right;
+        // 无岛设备安全区对称：退回界面方向（Unity LandscapeLeft
+        // 为逆时针横屏、设备顶朝左）
+        return Screen.orientation != ScreenOrientation.LandscapeRight;
     }
 
-    // 照 _screen_gravity：重力低通（正式版每采样 a=0.18@30Hz，
-    // 按 dt 折算）、减正持基线、死区 0.03、平放缩放；倾斜角速度
-    // 合成平滑 0.30、<0.02 归零。无传感器静默返回零。
+    // 照正式版 GravitySensor.mapToScreen：设备坐标重力先低通
+    // （每采样 a=0.18@30Hz，按 dt 折算），再按界面岛侧映射到
+    // 屏幕坐标（x 右、y 下），减固定正持基线 (0,1)、死区 0.03、
+    // 平放缩放。旧版在屏幕坐标平滑 + 捕获基线：捕获时稍倾斜就
+    // 恒偏一侧，翻面后基线符号反了偏差翻倍。
+    // 倾斜角速度合成平滑 0.30@30Hz（按 dt 折算，120 帧不衰减
+    // 过快）、<0.02 归零。无传感器静默返回零。
     private Vector2 ScreenGravityExtras(float dt)
     {
         Vector3 g;
@@ -2181,37 +2163,43 @@ public partial class Main
             g = Input.gyro.gravity;
         else
             g = Input.acceleration; // 无陀螺仪时加速度计兜底（含重力）
-        if (g.magnitude < 0.1f) // Godot 阈值 1.0 m/s² ≈ 0.1g
+        if (g.magnitude < 0.1f)
         {
             gyroTiltRate = 0f;
             return Vector2.zero;
         }
-        Vector3 gs = DeviceToScreenGravity(g);
         float a = 1f - Mathf.Pow(0.82f, dt * 30f);
         if (gyroHasSample)
-            gyroSmooth += (gs - gyroSmooth) * a;
+            gyroSmooth += (g - gyroSmooth) * a;
         else
         {
-            gyroSmooth = gs;
+            gyroSmooth = g;
             gyroHasSample = true;
-            gyroBaseHome = gs;
         }
-        Vector3 d = gyroSmooth - gyroBaseHome;
-        var t = new Vector2(d.x, d.y); // 已是 g 单位（Godot 除以 9.8）
+        float gz = Mathf.Abs(gyroSmooth.z);
+        if (gz > 0.85f)
+        {
+            gyroTiltRate = 0f;
+            return Vector2.zero; // 平放不滑（正式版）
+        }
+        // 设备坐标：x 向右、y 向上（竖屏参考系），gravity 指向地面。
+        // 岛左（顶朝左）：屏右 = 设备 -y、屏下 = 设备 -x；
+        // 岛右相反。与正式版 landscapeRight/Left 两式逐字对应。
+        float sx, sy;
+        if (IslandOnLeft()) { sx = -gyroSmooth.y; sy = -gyroSmooth.x; }
+        else { sx = gyroSmooth.y; sy = gyroSmooth.x; }
+        var t = new Vector2(sx, sy - 1f); // 减正持基线（正式版）
         if (Mathf.Abs(t.x) < 0.03f) t.x = 0f;
         if (Mathf.Abs(t.y) < 0.03f) t.y = 0f;
-        float gz = Mathf.Clamp01(Mathf.Abs(gyroSmooth.z));
-        if (gz > 0.85f)
-            t = Vector2.zero; // 平放不滑
-        else
-            t *= Mathf.Max(0f, 1f - gz);
+        t *= Mathf.Max(0f, 1f - gz); // 平放程度缩放（正式版）
         float rate = 0f;
         if (hasGyro)
         {
             Vector3 r = Input.gyro.rotationRate;
             rate = new Vector2(r.x, r.y).magnitude;
         }
-        gyroTiltRate += (rate - gyroTiltRate) * 0.30f;
+        float ra = 1f - Mathf.Pow(0.70f, dt * 30f);
+        gyroTiltRate += (rate - gyroTiltRate) * ra;
         if (gyroTiltRate < 0.02f) gyroTiltRate = 0f;
         return t;
     }

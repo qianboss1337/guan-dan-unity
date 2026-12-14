@@ -13,6 +13,14 @@ public partial class Main
     private int pressCardIdx = -1;
     private int pressGroupCol = -1;
     private bool pressGroupWasAll;
+    private bool pressNarrowing;
+    // 整组选中后逐张累积（点几张选几张）：记录正在收窄的
+    // 组合列及其已保留子集。列的牌 id 集合与当前选中子集都
+    // 与记录一致才算延续收窄；提示/空白清空/出牌等外部改动
+    // 会让子集对不上，自动失效，不会误入累积模式。
+    private int narrowCol = -1;
+    private readonly HashSet<int> narrowColIds = new HashSet<int>();
+    private readonly HashSet<int> narrowSelIds = new HashSet<int>();
     private readonly HashSet<int> pressGroupVisited = new HashSet<int>();
     private bool pressLongDone;
     private bool swipeMode;
@@ -51,6 +59,51 @@ public partial class Main
         if (i < 0 || i >= Hand.Count || !Hand[i].Id.HasValue) return;
         if (v) selectedIds.Add(Hand[i].Id.Value);
         else selectedIds.Remove(Hand[i].Id.Value);
+    }
+
+    private void ClearNarrow()
+    {
+        narrowCol = -1;
+        narrowColIds.Clear();
+        narrowSelIds.Clear();
+    }
+
+    // 按当前选中状态刷新收窄记录：子集为空或已选满整组时
+    // 退出收窄（下一次短按回到整组选中/只留一张的循环）。
+    private void RefreshNarrow(int col)
+    {
+        ClearNarrow();
+        if (col < 0 || col >= groupedGroups.Count) return;
+        var cards = groupedGroups[col].Cards;
+        if (cards.Count <= 1) return;
+        var sel = new HashSet<int>();
+        foreach (var c in cards)
+        {
+            if (!c.Id.HasValue) return;
+            if (selectedIds.Contains(c.Id.Value)) sel.Add(c.Id.Value);
+        }
+        if (sel.Count == 0 || sel.Count == cards.Count) return;
+        narrowCol = col;
+        foreach (var c in cards) narrowColIds.Add(c.Id.Value);
+        foreach (int id in sel) narrowSelIds.Add(id);
+    }
+
+    private bool IsNarrowingCol(int col)
+    {
+        if (col < 0 || col != narrowCol ||
+            col >= groupedGroups.Count || narrowSelIds.Count == 0)
+            return false;
+        var cards = groupedGroups[col].Cards;
+        if (cards.Count != narrowColIds.Count) return false;
+        foreach (var c in cards)
+        {
+            if (!c.Id.HasValue || !narrowColIds.Contains(c.Id.Value))
+                return false;
+            if (selectedIds.Contains(c.Id.Value) !=
+                narrowSelIds.Contains(c.Id.Value))
+                return false;
+        }
+        return true;
     }
 
     // 手牌矩形（与 RefreshHand 同公式），返回每张中心
@@ -108,12 +161,37 @@ public partial class Main
     {
         float cw, ch;
         var centers = HandCenters(out cw, out ch);
-        int best = -1;
+        if (grouped && groupedGroups.Count > 0)
+        {
+            // 理牌列绘制顺序：列从左到右、列内从上往下画，
+            // 底牌（row 最小）在最上层。命中取最上层那张：
+            // 列号最大者优先，列内 row 最小者优先。旧逻辑取
+            // 下标最大者，点底牌面会误选到上面叠着的牌，
+            // 整组选中后单点保留的就不是点中的那张。
+            int best = -1;
+            int idx = 0;
+            for (int col = 0; col < groupedGroups.Count; col++)
+            {
+                int colBest = -1;
+                for (int row = 0; row < groupedGroups[col].Cards.Count; row++)
+                {
+                    int i = idx + row;
+                    if (i < centers.Count && colBest < 0 &&
+                        Mathf.Abs(pos.x - centers[i].x) <= cw / 2f + 2f &&
+                        Mathf.Abs(pos.y - centers[i].y) <= ch / 2f + 2f)
+                        colBest = i; // 列内 row 最小（最上层）
+                }
+                if (colBest >= 0) best = colBest; // 列号大者在上层
+                idx += groupedGroups[col].Cards.Count;
+            }
+            return best;
+        }
+        int flatBest = -1;
         for (int i = 0; i < centers.Count; i++)
             if (Mathf.Abs(pos.x - centers[i].x) <= cw / 2f + 2f &&
                 Mathf.Abs(pos.y - centers[i].y) <= ch / 2f + 2f)
-                best = i; // 下标最大者（照 Godot）
-        return best;
+                flatBest = i; // 下标最大者（照 Godot）
+        return flatBest;
     }
 
     private int GroupColAt(Vector2 pos)
@@ -121,13 +199,28 @@ public partial class Main
         float cw, ch;
         var centers = HandCenters(out cw, out ch);
         int idx = 0;
+        int best = -1;
         for (int col = 0; col < groupedGroups.Count; col++)
         {
             if (idx < centers.Count)
             {
                 float left = centers[idx].x - cw / 2f;
-                if (pos.x >= left - 1f && pos.x <= left + cw + 1f) return col;
+                // 列重叠时右侧列画在上层，取列号最大者
+                if (pos.x >= left - 1f && pos.x <= left + cw + 1f) best = col;
             }
+            idx += groupedGroups[col].Cards.Count;
+        }
+        return best;
+    }
+
+    private int ColOfIndex(int handIdx)
+    {
+        int idx = 0;
+        for (int col = 0; col < groupedGroups.Count; col++)
+        {
+            if (handIdx >= idx &&
+                handIdx < idx + groupedGroups[col].Cards.Count)
+                return col;
             idx += groupedGroups[col].Cards.Count;
         }
         return -1;
@@ -232,6 +325,7 @@ public partial class Main
             time - pressTime >= 0.4f && pressCardIdx >= 0)
         {
             pressLongDone = true;
+            ClearNarrow(); // 长按选单张是独立模式，退出累积
             SetSel(pressCardIdx, !IsSel(pressCardIdx));
             hintStep = 0;
             SndClick();
@@ -266,6 +360,7 @@ public partial class Main
         if (lanSound != null) lanSound.StartBgm();
         pressPos = pos; pressTime = time;
         pressLongDone = false; pressGroupCol = -1; pressCardIdx = -1;
+        pressNarrowing = false;
         pressGroupVisited.Clear();
         pressKind = "blank";
         if (state != "table" || overlay != "" || phase == "dealing" ||
@@ -289,6 +384,7 @@ public partial class Main
             if (noBeat && IsMyTurn)
             {
                 selectedIds.Clear();
+                ClearNarrow();
                 pressKind = "";
                 PassMine();
                 return;
@@ -297,8 +393,10 @@ public partial class Main
             {
                 pressKind = "group";
                 pressCardIdx = idx;
-                pressGroupCol = GroupColAt(pos);
+                // 列号由点中的牌反推，保证与 pressCardIdx 同列
+                pressGroupCol = ColOfIndex(idx);
                 pressGroupWasAll = false;
+                pressNarrowing = IsNarrowingCol(pressGroupCol);
                 if (pressGroupCol >= 0)
                 {
                     int s = ColStart(pressGroupCol);
@@ -309,6 +407,7 @@ public partial class Main
             }
             else
             {
+                ClearNarrow();
                 pressKind = "hand";
                 swipeMode = !IsSel(idx);
                 SetSel(idx, swipeMode);
@@ -356,6 +455,7 @@ public partial class Main
                 }
                 if (changed)
                 {
+                    ClearNarrow(); // 滑动整列选/取消，退出累积
                     hintStep = 0;
                     SndClick(); SndHaptic();
                     RefreshHand(); RefreshAction();
@@ -373,13 +473,26 @@ public partial class Main
         {
             int s = ColStart(pressGroupCol);
             int n = groupedGroups[pressGroupCol].Cards.Count;
-            if (n > 1 && pressGroupWasAll)
+            bool inCol = pressCardIdx >= s && pressCardIdx < s + n;
+            if (n > 1 && pressNarrowing && inCol)
             {
+                // 整组选中后逐张累积：点哪张加哪张，已保留的
+                // 再点一次取消该张，其余保留不动。点满整组或
+                // 全部取消时 RefreshNarrow 自动退出累积模式。
+                SetSel(pressCardIdx, !IsSel(pressCardIdx));
+                RefreshNarrow(pressGroupCol);
+            }
+            else if (n > 1 && pressGroupWasAll && inCol)
+            {
+                // 整组已选中，单点一张只留那张，并进入累积
                 for (int i = 0; i < n; i++) SetSel(s + i, s + i == pressCardIdx);
+                RefreshNarrow(pressGroupCol);
             }
             else
             {
+                // 未整组选中（或单张列）：短按整组选/取消
                 for (int i = 0; i < n; i++) SetSel(s + i, !pressGroupWasAll);
+                ClearNarrow();
             }
             hintStep = 0;
             SndClick(); SndHaptic();
@@ -388,10 +501,12 @@ public partial class Main
         else if (pressKind == "blank" && held < 0.25f && dist < 10f &&
             state == "table" && overlay == "" && !trustee)
         {
-            if (noBeat && IsMyTurn) { selectedIds.Clear(); PassMine(); }
+            if (noBeat && IsMyTurn)
+            { selectedIds.Clear(); ClearNarrow(); PassMine(); }
             else if (selectedIds.Count > 0)
             {
                 selectedIds.Clear();
+                ClearNarrow();
                 hintStep = 0;
                 RefreshHand(); RefreshAction();
             }

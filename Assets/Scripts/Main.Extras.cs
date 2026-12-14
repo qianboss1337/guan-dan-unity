@@ -1,11 +1,17 @@
 // 「一起来掼蛋」Unity 版 Main 的扩展部分（partial）：
 //   1) 启动动画 2.3s 不可跳过（照 Godot main.gd _draw_launch / intro_t）
+//      + 首页入场静态层 alpha/下移 13pt 0.45s easeOutCubic
 //   2) 左上状态栏：时间 / WiFi / 真实电量+充电（照 _draw_status_bar，
-//      电量走 SystemInfo.batteryLevel / batteryStatus，不造假）
-//   3) 更新检测：version.json 三源依次尝试 + 递增间隔重试 + 两风格弹窗
+//      电量走 SystemInfo.batteryLevel / batteryStatus，不造假；
+//      层级在 overlay 之下，浮层/结算打开时被遮罩压暗不隐藏）
+//   3) 首页右上角「开源许可」「更新日志」风格按钮（照
+//      _draw_changelog_btn，挂 homeLayer 最上层、回首页重建后补挂）
+//      + 更新日志页（_draw_changelog）+ 开源许可页（_draw_licenses）
+//      + 版本公告弹窗（_draw_announce，seen_version 只弹一次）
+//   4) 更新检测：version.json 三源依次尝试 + 递增间隔重试 + 两风格弹窗
 //      + 设置页手动检查（照 main.gd 4985-5152；绝不用 api.github.com，
 //      未认证请求按出口 IP 限流，Hayden 实测会 rate limit 没弹窗）
-//   4) 首页漂浮牌物理 + 金色粒子拖尾 + 陀螺仪倾斜
+//   5) 首页漂浮牌物理 + 金色粒子拖尾 + 陀螺仪倾斜
 //      （照 _screen_gravity / _step_float_cards / _spawn_particles 参数）
 //
 // ---- 需要在 Main.cs 接的钩子（本文件不改 Main.cs 逻辑）----
@@ -39,8 +45,10 @@ public partial class Main
     private bool extrasInited;
     private Transform extrasStatusLayer;
     private Transform extrasParticleLayer;
+    private Transform extrasAnnounceLayer;
     private Transform extrasUpdateLayer;
     private Transform extrasLaunchLayer;
+    private Font extrasEmojiFont;
     private float extrasLastSafeM = -1f;
     private float extrasLastSafeH = -1f;
     private string extrasPrevState = "";
@@ -57,63 +65,121 @@ public partial class Main
         return Application.platform == RuntimePlatform.WebGLPlayer;
     }
 
-    // 文本宽度测量（pt）：用主字体字形 advance，测不到按字号估
-    private float MeasureTextExtras(string text, int size, bool bold)
-    {
-        if (string.IsNullOrEmpty(text) || font == null)
-            return 0f;
-        var style = bold ? FontStyle.Bold : FontStyle.Normal;
-        font.RequestCharactersInTexture(text, size, style);
-        float w = 0f;
-        foreach (char c in text)
-        {
-            CharacterInfo info;
-            if (font.GetCharacterInfo(c, out info, size, style))
-                w += info.advance;
-            else
-                w += c > 0x2E7F ? size : size * 0.55f;
-        }
-        return w;
-    }
-
-    // 两风格按钮（照 _game_btn_preview 配色：国风金玉主按钮朱红、
-    // 现代电竞主按钮蓝紫；Main.Btn 的 prominent 是金底，这里单独做）
+    // 两风格按钮直接走核心 Btn（照 Godot _game_btn_preview：圆角 10、
+    // 渐变芯、边内缩 2、国风内细金线+云纹角 / 电竞斜切霓虹，
+    // 无白高光带）；primary=朱红/蓝紫主按钮
     private Button ExtrasBtn(Transform parent, string label, float cx,
-        float cy, float w, float h, bool primary, int fontSize,
+        float cy, float w, float h, bool primary, float fontSize,
         Action onClick)
     {
-        bool esport = btnStyle == "esport";
-        if (esport && primary)
-            Panel(parent, cx, cy, w + 8f, h + 8f,
-                new Color(0.72f, 0.30f, 1.0f, 0.26f));
-        var go = new GameObject("ExtrasBtn", typeof(RectTransform),
-            typeof(Image), typeof(Button));
-        go.transform.SetParent(parent, false);
-        Place(go, cx, cy, w, h);
-        var border = go.GetComponent<Image>();
-        border.sprite = roundedSprite;
-        border.type = Image.Type.Sliced;
-        border.color = esport
-            ? (primary ? new Color(0.72f, 0.30f, 1.0f) : Neon)
-            : Gold;
-        Color core = esport
-            ? (primary ? new Color(0.45f, 0.16f, 0.85f) : EsportCore)
-            : (primary ? new Color(0.80f, 0.18f, 0.10f) : Jade);
-        PanelIn(go.transform, 0, 0, w - 3f, h - 3f, core);
-        // 顶部高光带，近似 Godot 渐变芯的上亮下深
-        PanelIn(go.transform, 0, -h * 0.28f, w - 10f, h * 0.36f,
-            new Color(1f, 1f, 1f, 0.10f));
-        Color fg = esport
-            ? (primary ? Color.white : new Color(0.75f, 0.95f, 1.0f))
-            : (primary ? new Color(1.0f, 0.93f, 0.78f)
-                       : new Color(0.98f, 0.88f, 0.62f));
-        LabelIn(go.transform, label, fontSize, fg, 0, 0, w - 8f, h - 4f,
-            TextAnchor.MiddleCenter, true);
-        var btn = go.GetComponent<Button>();
-        btn.targetGraphic = border;
+        return Btn(parent, label, cx, cy, w, h, primary, fontSize,
+            onClick);
+    }
+
+    // 表情单独用 emoji.ttf 绘制（照 Godot emoji_font 放大到 21），
+    // 缺字体时退回金菱形，不出豆腐块
+    private Text EmojiLabel(Transform parent, string emoji, float cx,
+        float cy, float size)
+    {
+        if (extrasEmojiFont == null)
+            extrasEmojiFont = Resources.Load<Font>("emoji");
+        if (extrasEmojiFont == null)
+            return Label(parent, "◆", 11, GoldLight, cx, cy, 24, 18);
+        var t = Label(parent, emoji, size, Color.white, cx, cy,
+            size * 1.5f, size * 1.3f);
+        t.font = extrasEmojiFont;
+        return t;
+    }
+
+    // 照 Godot _shadow：3 层扩散阴影，dy 为最外层下移
+    private void ExtrasShadow(Transform parent, float cx, float cy,
+        float w, float h, float radius, float dy, float alpha)
+    {
+        for (int i = 0; i < 3; i++)
+            Panel(parent, cx, cy + dy * (0.4f + i * 0.3f),
+                w + i * 6f, h + i * 6f,
+                new Color(0f, 0f, 0f, alpha * (0.35f - i * 0.1f)),
+                true, false, radius + i * 3f);
+    }
+
+    // 圆角框的四边细线（内框用，cornerInset 让出圆角弧段）
+    private void FrameLines(Transform parent, float cx, float cy,
+        float w, float h, Color color, float thickness,
+        float cornerInset)
+    {
+        float lw = Mathf.Max(0f, w - cornerInset * 2f);
+        float lh = Mathf.Max(0f, h - cornerInset * 2f);
+        Panel(parent, cx, cy - h / 2f + thickness / 2f, lw, thickness,
+            color, false);
+        Panel(parent, cx, cy + h / 2f - thickness / 2f, lw, thickness,
+            color, false);
+        Panel(parent, cx - w / 2f + thickness / 2f, cy, thickness, lh,
+            color, false);
+        Panel(parent, cx + w / 2f - thickness / 2f, cy, thickness, lh,
+            color, false);
+    }
+
+    // 深蓝金边面板（照 Godot 日志/公告面板：深蓝渐变 + 金边 +
+    // 内框细线），borderW 为金边宽，innerFrame=内缩 6 的金 0.45 框
+    private void NavyGoldPanel(Transform parent, float cx, float cy,
+        float w, float h, float radius, float borderW, bool innerFrame)
+    {
+        Panel(parent, cx, cy, w, h, Gold, true, false, radius);
+        GradPanel(parent, cx, cy, w - borderW * 2f, h - borderW * 2f,
+            NavyLight, NavyDeep, Mathf.Max(0f, radius - borderW));
+        if (innerFrame)
+            FrameLines(parent, cx, cy, w - 12f, h - 12f,
+                WithA(Gold, 0.45f), 1f, radius - 6f);
+    }
+
+    private void CornerDiamonds(Transform parent, float px, float py,
+        float pw, float ph)
+    {
+        foreach (var c in new[]
+        {
+            new Vector2(px + 14f, py + 14f),
+            new Vector2(px + pw - 14f, py + 14f),
+            new Vector2(px + 14f, py + ph - 14f),
+            new Vector2(px + pw - 14f, py + ph - 14f),
+        })
+            Label(parent, "◆", 13, GoldLight, c.x, c.y, 22, 20);
+    }
+
+    // 面板标题头（照 Godot _panel_header：饰线 + ◆ + 24 标题 + ◆）
+    private void PanelHeaderExtras(Transform parent, float px,
+        float py, float pw, string title)
+    {
+        float hy = py + 31f;
+        float tw = MeasureText(title, 24f);
+        float cx = px + pw / 2f;
+        float segL = cx - tw / 2f - 34f - (px + 28f);
+        float segR = px + pw - 28f - (cx + tw / 2f + 34f);
+        if (segL > 20f)
+            Ornament(parent, px + 28f + segL / 2f, hy, segL, true);
+        if (segR > 20f)
+            Ornament(parent, cx + tw / 2f + 34f + segR / 2f, hy,
+                segR, false);
+        Label(parent, "◆", 10, Gold, cx - tw / 2f - 18f, hy, 18, 16);
+        Label(parent, title, 24, GoldLight, cx, hy, tw + 40f, 34);
+        Label(parent, "◆", 10, Gold, cx + tw / 2f + 18f, hy, 18, 16);
+    }
+
+    // 全屏遮罩按钮（点面板外关闭浮层用；面板区被滚动视口挡住）
+    private void DimButton(Transform parent, Color color, Action onClick)
+    {
+        var dim = Panel(parent, W / 2f, H / 2f, W, H, color, false,
+            true);
+        dim.raycastTarget = true;
+        var btn = dim.gameObject.AddComponent<Button>();
+        btn.targetGraphic = dim;
         btn.transition = Selectable.Transition.None;
         if (onClick != null) btn.onClick.AddListener(() => onClick());
-        return btn;
+    }
+
+    private static float EaseOutCubic(float v)
+    {
+        float t = Mathf.Clamp01(v);
+        return 1f - Mathf.Pow(1f - t, 3f);
     }
 
     // ------------------------------------------------------------ 初始化
@@ -128,16 +194,23 @@ public partial class Main
         if (extrasInited || canvasRoot == null) return;
         extrasInited = true;
 
-        // 层序（同 Canvas 下后建者在上）：状态栏 < 粒子 < 更新弹窗 < 启动动画
+        // 层序：状态栏移到 overlay 之下（浮层/结算打开时被遮罩
+        // 压暗、不隐藏，照 Godot dyn 层在 overlay 层之下）；
+        // 粒子 < 版本公告 < 更新弹窗 < 启动动画在最上
         extrasStatusLayer = MakeLayer(canvasRoot, "ExtrasStatus");
         extrasParticleLayer = MakeLayer(canvasRoot, "ExtrasParticles");
+        extrasAnnounceLayer = MakeLayer(canvasRoot, "ExtrasAnnounce");
         extrasUpdateLayer = MakeLayer(canvasRoot, "ExtrasUpdate");
         extrasLaunchLayer = MakeLayer(canvasRoot, "ExtrasLaunch");
+        if (overlayLayer != null)
+            extrasStatusLayer.SetSiblingIndex(
+                overlayLayer.GetSiblingIndex());
 
         if (SystemInfo.supportsGyroscope)
             Input.gyro.enabled = true;
 
         updateSeenTag = PlayerPrefs.GetString("update_seen_tag", "");
+        seenVersion = PlayerPrefs.GetString("seen_version", "");
         extrasWasFocused = Application.isFocused;
         extrasPrevState = state;
         extrasLastSafeM = safeM;
@@ -146,7 +219,8 @@ public partial class Main
         BuildStatusBar();
         RefreshStatusBar();
 
-        // 首页先藏在启动动画后，播完 0.45s 淡入（Godot home_enter_t）
+        // 首页先藏在启动动画后，播完静态层 0.45s 淡入上浮
+        // （Godot home_enter_t：alpha + 下移 13pt easeOutCubic）
         if (homeLayer != null)
         {
             homeCanvasGroup = homeLayer.GetComponent<CanvasGroup>();
@@ -154,7 +228,10 @@ public partial class Main
                 homeCanvasGroup = homeLayer.gameObject
                     .AddComponent<CanvasGroup>();
             homeCanvasGroup.alpha = 0f;
+            homeLayer.GetComponent<RectTransform>().anchoredPosition =
+                new Vector2(0f, -13f);
         }
+        EnsureHomeTopButtons();
         BuildLaunch();
         UpdateLaunchVisual();
     }
@@ -188,6 +265,7 @@ public partial class Main
                 homeEnterT = 0f;
                 Clear(extrasLaunchLayer);
                 extrasLaunchLayer.gameObject.SetActive(false);
+                extrasStatusLayer.gameObject.SetActive(true);
             }
             else
             {
@@ -199,15 +277,26 @@ public partial class Main
         if (homeEnterT < 1f)
         {
             homeEnterT = Mathf.Min(1f, homeEnterT + dt / 0.45f);
+            float e = EaseOutCubic(homeEnterT);
             if (homeCanvasGroup != null)
-            {
-                float e = 1f - Mathf.Pow(1f - homeEnterT, 3f);
                 homeCanvasGroup.alpha = e;
-            }
+            if (homeLayer != null)
+                homeLayer.GetComponent<RectTransform>()
+                    .anchoredPosition =
+                    new Vector2(0f, -(1f - e) * 13f);
         }
-        else if (homeCanvasGroup != null && homeCanvasGroup.alpha < 1f)
+        else
         {
-            homeCanvasGroup.alpha = 1f;
+            if (homeCanvasGroup != null &&
+                homeCanvasGroup.alpha < 1f)
+                homeCanvasGroup.alpha = 1f;
+            if (homeLayer != null)
+            {
+                var homeRt = homeLayer.GetComponent<RectTransform>();
+                if (!Mathf.Approximately(
+                        homeRt.anchoredPosition.y, 0f))
+                    homeRt.anchoredPosition = Vector2.zero;
+            }
         }
 
         // 进首页重校陀螺仪正持基线（相对校准，防绝对重力把牌压向一侧）
@@ -215,16 +304,24 @@ public partial class Main
             gyroHasSample = false;
         extrasPrevState = state;
 
-        // 状态栏：2 秒轮询一次（Godot status_poll_t），设置浮层打开时
-        // 被遮罩盖住的观感靠直接隐藏实现（本层在 overlay 之上）
+        // 首页右上角按钮：BuildHome 重建后补挂、保持 homeLayer
+        // 最上层（浮层打开时在 overlay 之下被压暗）
+        EnsureHomeTopButtons();
+        // 更新日志/开源许可浮层（重建补挂 + 开关动画）
+        UpdateExtrasPage(dt);
+        // 版本公告（seen_version 只弹一次）
+        UpdateAnnounce(dt);
+
+        // 状态栏：2 秒轮询一次（Godot status_poll_t）；层级在
+        // overlay 之下，浮层/结算打开时被遮罩压暗，不隐藏
         statusPollT -= dt;
         if (statusPollT <= 0f)
         {
             statusPollT = 2f;
             RefreshStatusBar();
         }
-        extrasStatusLayer.gameObject.SetActive(
-            overlay == "" && phase != "settlement");
+        if (!extrasStatusLayer.gameObject.activeSelf)
+            extrasStatusLayer.gameObject.SetActive(true);
         if (fpsText != null && fpsText.gameObject.activeSelf != setFps)
             RefreshStatusBar();
 
@@ -299,12 +396,13 @@ public partial class Main
 
         float fanY = SafeH * 0.37f;
         float ch = cw * 1.42f;
+        // 标题单字重不加粗（Label 已无加粗），阴影下移 3
         launchTitleShadow = Label(extrasLaunchLayer, "一起来掼蛋", 52,
             new Color(0f, 0f, 0f, 0f), W / 2f, fanY + ch * 0.5f + 61f,
-            460, 64, TextAnchor.MiddleCenter, true);
+            460, 64);
         launchTitle = Label(extrasLaunchLayer, "一起来掼蛋", 52,
             WithA(GoldLight, 0f), W / 2f, fanY + ch * 0.5f + 58f,
-            460, 64, TextAnchor.MiddleCenter, true);
+            460, 64);
         launchSub = Label(extrasLaunchLayer, "◆ 两副牌 · 逢人配 · 升级打 A ◆",
             14, WithA(Cream, 0f), W / 2f, fanY + ch * 0.5f + 98f, 460, 20);
         launchVersion = Label(extrasLaunchLayer, AppVersion, 13,
@@ -344,9 +442,11 @@ public partial class Main
         }
     }
     // ------------------------------------------------------------ 状态栏
-    // 照 _draw_status_bar：左上胶囊（黑 0.45 金边 0.35，内边距横 10 竖 4，
-    // 位置 safe_m+12 / top 6，高 24），时间 13 粗 + WiFi 图标/文字 +
-    // 电量百分比/电池图标 24×12，间距 7；帧率胶囊排在它右侧。
+    // 照 _draw_status_bar：左上胶囊（黑 0.45 金边 0.35 圆角 12，
+    // 内边距横 10 竖 4，位置 safe_m+12 / top 6，高 24），
+    // 时间 13 不加粗 + WiFi 图标/文字 11.5 + 电量百分比 11.5/
+    // 电池图标 24×12（圆角 3.5 透明底奶油描边、填充圆角 2、
+    // 闪电 5×9），间距 7；帧率胶囊排在它右侧。
     // 网页版不显示电量段（胶囊宽度自适应），与 Godot 一致。
     private float statusPollT;
     private Image statusCapsuleBorder;
@@ -365,17 +465,38 @@ public partial class Main
     private Sprite wifiSprite;
     private Sprite boltSprite;
 
-    private Image StatusImage(Sprite sprite)
+    private Image StatusImage(float radius)
+    {
+        var go = new GameObject("StatusImg", typeof(RectTransform),
+            typeof(Image));
+        go.transform.SetParent(extrasStatusLayer, false);
+        var img = go.GetComponent<Image>();
+        img.sprite = RoundedSprite(radius);
+        img.type = Image.Type.Sliced;
+        img.raycastTarget = false;
+        return img;
+    }
+
+    private Image StatusSpriteImage(Sprite sprite)
     {
         var go = new GameObject("StatusImg", typeof(RectTransform),
             typeof(Image));
         go.transform.SetParent(extrasStatusLayer, false);
         var img = go.GetComponent<Image>();
         img.sprite = sprite;
-        img.type = sprite == roundedSprite ? Image.Type.Sliced
-                                           : Image.Type.Simple;
+        img.type = Image.Type.Simple;
         img.raycastTarget = false;
         return img;
+    }
+
+    // 状态栏文字重排：Label 是 2 倍字号 + 0.5 缩放，Place 后
+    // sizeDelta 须乘 2 才是目标视觉尺寸
+    private static void PlaceStatusText(Text t, float cx, float cy,
+        float w, float h)
+    {
+        Place(t.gameObject, cx, cy, w, h);
+        t.GetComponent<RectTransform>().sizeDelta =
+            new Vector2(w * 2f, h * 2f);
     }
 
     private void BuildStatusBar()
@@ -383,28 +504,28 @@ public partial class Main
         Clear(extrasStatusLayer);
         wifiSprite = MakeWifiSprite();
         boltSprite = MakeBoltSprite();
-        statusCapsuleBorder = StatusImage(roundedSprite);
-        statusCapsuleCore = StatusImage(roundedSprite);
+        statusCapsuleBorder = StatusImage(12f);
+        statusCapsuleCore = StatusImage(12f);
         statusTimeText = Label(extrasStatusLayer, "", 13, Cream, 0, 0,
-            60, 20, TextAnchor.MiddleCenter, true);
-        statusWifiIcon = StatusImage(wifiSprite);
-        statusWifiSlash = StatusImage(null);
-        statusNetText = Label(extrasStatusLayer, "", 12, Cream, 0, 0,
-            60, 18);
-        statusBattText = Label(extrasStatusLayer, "", 12, Cream, 0, 0,
-            50, 18);
-        statusBattBorder = StatusImage(roundedSprite);
-        statusBattCore = StatusImage(roundedSprite);
-        statusBattFill = StatusImage(roundedSprite);
-        statusBattCap = StatusImage(roundedSprite);
-        statusBattBolt = StatusImage(boltSprite);
-        statusFpsPill = StatusImage(roundedSprite);
+            60, 20);
+        statusWifiIcon = StatusSpriteImage(wifiSprite);
+        statusWifiSlash = StatusSpriteImage(null);
+        statusNetText = Label(extrasStatusLayer, "", 11.5f, Cream,
+            0, 0, 60, 18);
+        statusBattText = Label(extrasStatusLayer, "", 11.5f, Cream,
+            0, 0, 50, 18);
+        statusBattBorder = StatusImage(3.5f);
+        statusBattCore = StatusImage(2.5f);
+        statusBattFill = StatusImage(2f);
+        statusBattCap = StatusImage(1f);
+        statusBattBolt = StatusSpriteImage(boltSprite);
+        statusFpsPill = StatusImage(11f);
         // FPS 文字原本在 toastLayer 左上角会与胶囊重叠，挪进状态栏层，
         // 由 RefreshStatusBar 排到胶囊右侧（Main.Update 只改它的 text）
         if (fpsText != null)
         {
             fpsText.transform.SetParent(extrasStatusLayer, false);
-            fpsText.fontSize = 12;
+            fpsText.fontSize = 24; // Label 0.5 缩放，视觉 12
             fpsText.color = GoldLight;
             fpsText.alignment = TextAnchor.MiddleCenter;
         }
@@ -429,10 +550,10 @@ public partial class Main
         string battTxt = battPercent >= 0 ? battPercent + "%" : "";
         var cream = WithA(Cream, 0.95f);
 
-        float timeW = MeasureTextExtras(timeTxt, 13, true);
-        float netW = MeasureTextExtras(netTxt, 12, false);
+        float timeW = MeasureText(timeTxt, 13f);
+        float netW = MeasureText(netTxt, 11.5f);
         float battW = battTxt == "" ? 0f
-            : MeasureTextExtras(battTxt, 12, false);
+            : MeasureText(battTxt, 11.5f);
         float w = 20f + timeW + 7f + 13f + 3f + netW;
         if (showBatt)
             w += 7f + (battTxt == "" ? 0f : battW + 3f) + 24f + 1f + 2f;
@@ -447,7 +568,8 @@ public partial class Main
         float x = rx + 10f;
         statusTimeText.text = timeTxt;
         statusTimeText.color = cream;
-        Place(statusTimeText.gameObject, x + timeW / 2f, cy, timeW + 4f, 20f);
+        PlaceStatusText(statusTimeText, x + timeW / 2f, cy,
+            timeW + 4f, 20f);
         x += timeW + 7f;
 
         Place(statusWifiIcon.gameObject, x + 6.5f, cy, 13f, 13f);
@@ -462,7 +584,8 @@ public partial class Main
 
         statusNetText.text = netTxt;
         statusNetText.color = cream;
-        Place(statusNetText.gameObject, x + netW / 2f, cy, netW + 4f, 18f);
+        PlaceStatusText(statusNetText, x + netW / 2f, cy,
+            netW + 4f, 18f);
         x += netW;
 
         bool battVisible = showBatt;
@@ -479,7 +602,7 @@ public partial class Main
             {
                 statusBattText.text = battTxt;
                 statusBattText.color = cream;
-                Place(statusBattText.gameObject, x + battW / 2f, cy,
+                PlaceStatusText(statusBattText, x + battW / 2f, cy,
                     battW + 4f, 18f);
                 x += battW + 3f;
             }
@@ -488,8 +611,9 @@ public partial class Main
             // 正极小凸起 2×5
             Place(statusBattBorder.gameObject, x + 12f, cy, 24f, 12f);
             statusBattBorder.color = WithA(Cream, 0.8f);
+            // 透明底：芯全透明，只露奶油描边（照 Godot 空心外框）
             Place(statusBattCore.gameObject, x + 12f, cy, 22f, 10f);
-            statusBattCore.color = new Color(0f, 0f, 0f, 0.45f);
+            statusBattCore.color = new Color(0f, 0f, 0f, 0f);
             if (battPercent > 0)
             {
                 float fillW = 20f * battPercent / 100f;
@@ -499,7 +623,8 @@ public partial class Main
                 statusBattFill.color = low
                     ? Color.red : new Color(0.35f, 0.85f, 0.45f);
             }
-            Place(statusBattBolt.gameObject, x + 12f, cy, 7f, 9f);
+            // 闪电多边形占纹理 5/10 宽、9/10 高，贴 10×10 得 5×9
+            Place(statusBattBolt.gameObject, x + 12f, cy, 10f, 10f);
             statusBattBolt.color = Color.white;
             Place(statusBattCap.gameObject, x + 26f, cy, 2f, 5f);
             statusBattCap.color = WithA(Cream, 0.8f);
@@ -514,11 +639,12 @@ public partial class Main
         {
             string ft = string.IsNullOrEmpty(fpsText.text)
                 ? "60 FPS" : fpsText.text;
-            float fw = MeasureTextExtras(ft, 12, false) + 16f;
+            float fw = MeasureText(ft, 12f) + 16f;
             float fx = rx + w + 8f;
             Place(statusFpsPill.gameObject, fx + fw / 2f, 6f + 11f, fw, 22f);
             statusFpsPill.color = new Color(0f, 0f, 0f, 0.45f);
-            Place(fpsText.gameObject, fx + fw / 2f, 6f + 11f, fw, 20f);
+            PlaceStatusText(fpsText, fx + fw / 2f, 6f + 11f, fw,
+                20f);
         }
     }
 
@@ -712,8 +838,9 @@ public partial class Main
         }
         // 有新版待提示：等回到首页且无浮层再弹（手动检查在设置页
         // 查到新版时，关掉设置后弹出，与 Godot 一致）
-        if (updatePending && !updateShow && overlay == "" &&
-            state == "home" && Screen.width > Screen.height)
+        if (updatePending && !updateShow && !announceShow &&
+            overlay == "" && state == "home" &&
+            Screen.width > Screen.height)
         {
             updatePending = false;
             updateShow = true;
@@ -907,21 +1034,23 @@ public partial class Main
         }
     }
 
-    // 设置页检查更新行（高 52，照 Godot 设置页该行布局）；网页版不显示
-    // 返回行高，调用方据此下移后续内容
+    // 设置页检查更新行（高 52，照 Godot 设置页该行：玻璃行圆角 26、
+    // 左侧图标圈 + 标题 16/副标题 11、右侧风格按钮 118×34）；
+    // 网页版不显示。返回行高，调用方据此下移后续内容
     public float BuildUpdateSettingsRow(Transform parent, float cx,
         float cy, float w)
     {
         if (IsWebExtras()) return 0f;
-        Panel(parent, cx, cy, w, 52f, new Color(1f, 1f, 1f, 0.06f));
+        GlassRow(parent, cx, cy, w, 52f);
         float left = cx - w / 2f;
-        Label(parent, "检查更新", 16, Cream, left + 56f + 70f, cy - 9f,
-            240, 20, TextAnchor.MiddleLeft);
-        Label(parent, UpdateSettingsSubtitle(), 11, WithA(Cream, 0.6f),
-            left + 56f + 110f, cy + 12f, 340, 16, TextAnchor.MiddleLeft);
+        SettingsIcon(parent, left + 30f, cy, "restart");
+        LabelLeft(parent, "检查更新", 16, Cream, left + 56f, cy - 7f);
+        LabelLeft(parent, UpdateSettingsSubtitle(), 11,
+            WithA(Cream, 0.6f), left + 56f, cy + 12f);
         ExtrasBtn(parent, UpdateSettingsButtonText(),
             cx + w / 2f - 14f - 59f, cy, 118f, 34f,
-            updateStatus == "newer", 14, CheckUpdateManual);
+            updateStatus == "newer", 14,
+            () => { ClickHaptic(); CheckUpdateManual(); });
         return 52f;
     }
 
@@ -949,14 +1078,14 @@ public partial class Main
         return sb.ToString();
     }
 
-    private List<string> WrapTextExtras(string txt, int size, float maxW)
+    private List<string> WrapTextExtras(string txt, float size,
+        float maxW)
     {
         var lines = new List<string>();
         string cur = "";
         foreach (char c in txt)
         {
-            if (cur != "" &&
-                MeasureTextExtras(cur + c, size, false) > maxW)
+            if (cur != "" && MeasureText(cur + c, size) > maxW)
             {
                 lines.Add(cur);
                 cur = c.ToString();
@@ -978,9 +1107,9 @@ public partial class Main
                c * Mathf.Pow(t - 1f, 2f);
     }
 
-    // 新版本弹窗（照 _draw_update_prompt）：遮罩 + 信息面板跟随按钮
-    // 风格（国风金玉=玉绿金边 / 现代电竞=深色霓虹青边），
-    // easeOutBack 缩放 0.82→1 + 淡入，0.45s
+    // 新版本弹窗（照 _draw_update_prompt 5100-5155）：遮罩 0.62 +
+    // info 面板圆角 14 跟随按钮风格，标题 25、副标题 13.5、
+    // 条目 15.5 行距 27，easeOutBack 缩放 0.82→1 + 淡入 0.45s
     private void BuildUpdatePrompt()
     {
         Clear(extrasUpdateLayer);
@@ -1003,35 +1132,15 @@ public partial class Main
         float pcy = SafeH / 2f;
         bool esport = btnStyle == "esport";
 
-        Panel(root, pcx, pcy + 12f, pw, ph, new Color(0f, 0f, 0f, 0.65f));
-        if (esport)
-        {
-            Panel(root, pcx, pcy, pw + 7f, ph + 7f, WithA(Neon, 0.22f));
-            Panel(root, pcx, pcy, pw, ph, Neon);
-            Panel(root, pcx, pcy, pw - 3.6f, ph - 3.6f,
-                WithA(EsportCore, 0.97f));
-            // 右下斜切 accent 短线近似
-            var accent = Panel(root, pcx + pw / 2f - 12f,
-                pcy + ph / 2f - 6f, 22f, 2.2f, Neon, false);
-            accent.transform.localRotation = Quaternion.Euler(0f, 0f, 32f);
-        }
-        else
-        {
-            Panel(root, pcx, pcy, pw, ph, Gold);
-            Panel(root, pcx, pcy, pw - 4f, ph - 4f,
-                new Color(0.04f, 0.29f, 0.22f, 0.97f));
-            Panel(root, pcx, pcy, pw - 10f, ph - 10f,
-                new Color(0.98f, 0.82f, 0.45f, 0.18f));
-            Panel(root, pcx, pcy, pw - 12f, ph - 12f,
-                new Color(0.03f, 0.24f, 0.18f, 0.97f));
-        }
+        ExtrasShadow(root, pcx, pcy, pw, ph, 26f, 12f, 0.65f);
+        InfoPanelAt(root, pcx, pcy, pw, ph);
 
         Color titleC = esport ? new Color(0.55f, 0.95f, 1.0f) : GoldLight;
         Color bodyC = esport ? new Color(0.88f, 0.97f, 1.0f) : Cream;
-        Label(root, "发现新版本 " + updateTag, 25, titleC, pcx, py + 46f,
-            pw - 40f, 34, TextAnchor.MiddleCenter, true);
-        Label(root, "当前版本 " + AppVersion, 14, WithA(bodyC, 0.8f),
-            pcx, py + 74f, pw - 40f, 20);
+        Label(root, "发现新版本 " + updateTag, 25, titleC, pcx,
+            py + 46f, pw - 40f, 34);
+        Label(root, "当前版本 " + AppVersion, 13.5f,
+            WithA(bodyC, 0.8f), pcx, py + 74f, pw - 40f, 20);
 
         float ny = py + 108f;
         int shown = 0;
@@ -1043,7 +1152,8 @@ public partial class Main
             line = StripEmoji(line.Trim()).Trim();
             if (line == "" || shown >= 4) continue;
             bool first = true;
-            foreach (string ln in WrapTextExtras(line, 16, pw - 130f))
+            foreach (string ln in WrapTextExtras(line, 15.5f,
+                         pw - 130f))
             {
                 if (shown >= 4) break;
                 if (first)
@@ -1051,9 +1161,7 @@ public partial class Main
                     Label(root, "◆", 10, titleC, px + 62f, ny, 20, 18);
                     first = false;
                 }
-                float lw = MeasureTextExtras(ln, 16, false);
-                Label(root, ln, 16, bodyC, px + 78f + lw / 2f, ny,
-                    lw + 4f, 22, TextAnchor.MiddleLeft);
+                LabelLeft(root, ln, 15.5f, bodyC, px + 78f, ny);
                 ny += 27f;
                 shown++;
             }
@@ -1065,6 +1173,7 @@ public partial class Main
         ExtrasBtn(root, "稍后", pcx - bw / 2f - 14f, by, bw, bh,
             false, 17, () =>
             {
+                ClickHaptic();
                 updateSeenTag = updateTag;
                 SaveUpdateSeen();
                 CloseUpdatePrompt();
@@ -1072,6 +1181,7 @@ public partial class Main
         ExtrasBtn(root, "去下载", pcx + bw / 2f + 14f, by, bw, bh,
             true, 17, () =>
             {
+                ClickHaptic();
                 updateSeenTag = updateTag;
                 SaveUpdateSeen();
                 string url = updateUrl != "" ? updateUrl
@@ -1090,6 +1200,810 @@ public partial class Main
         updatePromptRoot.transform.localScale = new Vector3(sc, sc, 1f);
         if (updatePromptGroup != null)
             updatePromptGroup.alpha = Mathf.Clamp01(updateT * 1.8f);
+    }
+
+    // ------------------------------------------------------------ 首页右上角
+    // 照 Godot _draw_changelog_btn（3632-3649）：开源许可（左）+
+    // 更新日志（右），高 33、y=6、右距 safeM+14、间距 10，
+    // 宽 = 16*2+16+6+实测文字宽（约 110），doc 图标 14 + 文字 14，
+    // 风格跟随设置按钮风格。挂 homeLayer 最上层（漂浮牌之上、
+    // overlay 之下），BuildHome 重建后由 UpdateExtras 轮询补挂。
+    private GameObject homeTopRoot;
+    private string homeTopSig = "";
+
+    private void EnsureHomeTopButtons()
+    {
+        if (homeLayer == null || state != "home") return;
+        string sig = btnStyle + "|" +
+            Mathf.RoundToInt(safeM * 2f);
+        if (homeTopRoot != null && homeTopSig == sig &&
+            homeTopRoot.transform.parent == homeLayer)
+        {
+            // 拖动的漂浮牌会 SetAsLastSibling，按钮保持最上层
+            if (homeTopRoot.transform.GetSiblingIndex() !=
+                homeLayer.childCount - 1)
+                homeTopRoot.transform.SetAsLastSibling();
+            return;
+        }
+        if (homeTopRoot != null)
+        {
+            homeTopRoot.SetActive(false);
+            Destroy(homeTopRoot);
+            homeTopRoot = null;
+        }
+        homeTopSig = sig;
+        homeTopRoot = new GameObject("HomeTopBtns",
+            typeof(RectTransform));
+        homeTopRoot.transform.SetParent(homeLayer, false);
+        Full(homeTopRoot);
+        var root = homeTopRoot.transform;
+        float logW = 54f + MeasureText("更新日志", 14f);
+        float licW = 54f + MeasureText("开源许可", 14f);
+        float logCx = W - safeM - 14f - logW / 2f;
+        float licCx = logCx - logW / 2f - 10f - licW / 2f;
+        float cy = 6f + 33f / 2f;
+        MakeHomeTopBtn(root, "开源许可", licCx, cy, licW,
+            () => OpenExtrasPage("licenses"));
+        MakeHomeTopBtn(root, "更新日志", logCx, cy, logW,
+            () => OpenExtrasPage("changelog"));
+        homeTopRoot.transform.SetAsLastSibling();
+    }
+
+    private void MakeHomeTopBtn(Transform root, string label, float cx,
+        float cy, float w, Action open)
+    {
+        var btn = Btn(root, "", cx, cy, w, 33f, false, 14f, () =>
+        {
+            if (overlay != "" || !launchDone || announceShow ||
+                updateShow)
+                return;
+            ClickHaptic();
+            open();
+        });
+        Color fg = StyleFg();
+        IconIn(btn.transform, "doc", -w / 2f + 24f, 0f, 14f, fg);
+        float tw = MeasureText(label, 14f);
+        LabelIn(btn.transform, label, 14f, fg,
+            -w / 2f + 38f + tw / 2f, 0f, tw + 4f, 20f,
+            TextAnchor.MiddleLeft);
+    }
+
+    // ------------------------------------------------------------ 日志/许可浮层
+    // 照 Godot _draw_overlay：底遮罩黑 0.45 + 页遮罩（日志 0.62 /
+    // 许可 0.55），开 0.30s easeOutCubic 缩放 0.92→1、关照
+    // _close_overlay 公式；点面板外关闭。页面建在 overlayLayer，
+    // Main.BuildOverlay 不认识这两页，尺寸变化重建后由
+    // UpdateExtrasPage 轮询补挂（滚动位置保留）。
+    private GameObject extrasPageRoot;
+    private CanvasGroup extrasPageGroup;
+    private string extrasPageKind = "";
+    private float extrasOverlayT;
+    private bool extrasOverlayClosing;
+    private float changelogScroll;
+    private float licensesScroll;
+    private RectTransform extrasPageContentRt;
+
+    private void OpenExtrasPage(string kind)
+    {
+        overlay = kind;
+        extrasOverlayT = 0f;
+        extrasOverlayClosing = false;
+        if (kind == "changelog") changelogScroll = 0f;
+        else licensesScroll = 0f;
+        BuildExtrasPage();
+    }
+
+    private void BuildExtrasPage()
+    {
+        if (overlay == "changelog") BuildChangelogPage();
+        else if (overlay == "licenses") BuildLicensesPage();
+    }
+
+    private void CloseExtrasPage()
+    {
+        if (extrasPageRoot == null)
+        {
+            overlay = "";
+            extrasPageKind = "";
+            Clear(overlayLayer);
+            return;
+        }
+        if (extrasOverlayClosing) return;
+        extrasOverlayClosing = true;
+        extrasOverlayT = Mathf.Min(extrasOverlayT, 0.22f);
+    }
+
+    private Transform BeginExtrasPage(string kind, float dimAlpha)
+    {
+        Clear(overlayLayer);
+        DimButton(overlayLayer, new Color(0f, 0f, 0f, 0.45f),
+            CloseExtrasPage);
+        extrasPageRoot = new GameObject("ExtrasPage",
+            typeof(RectTransform), typeof(CanvasGroup));
+        extrasPageRoot.transform.SetParent(overlayLayer, false);
+        Full(extrasPageRoot);
+        extrasPageGroup = extrasPageRoot.GetComponent<CanvasGroup>();
+        extrasPageKind = kind;
+        var root = extrasPageRoot.transform;
+        DimButton(root, new Color(0f, 0f, 0f, dimAlpha),
+            CloseExtrasPage);
+        ApplyExtrasPageAnim();
+        return root;
+    }
+
+    private void ApplyExtrasPageAnim()
+    {
+        if (extrasPageRoot == null) return;
+        float e = EaseOutCubic(extrasOverlayT);
+        float sc = extrasOverlayClosing
+            ? Mathf.Lerp(0.96f, 1f, e)
+            : Mathf.Lerp(0.92f, 1f, e);
+        extrasPageRoot.transform.localScale =
+            new Vector3(sc, sc, 1f);
+        if (extrasPageGroup != null)
+            extrasPageGroup.alpha =
+                Mathf.Clamp01(extrasOverlayT * 1.6f);
+    }
+
+    private void UpdateExtrasPage(float dt)
+    {
+        if (overlay != "changelog" && overlay != "licenses")
+        {
+            if (extrasPageRoot == null)
+            {
+                extrasPageKind = "";
+                extrasPageContentRt = null;
+            }
+            return;
+        }
+        if (extrasPageRoot == null || extrasPageKind != overlay)
+            BuildExtrasPage();
+        if (extrasPageContentRt != null)
+        {
+            float y = extrasPageContentRt.anchoredPosition.y;
+            if (overlay == "changelog") changelogScroll = y;
+            else licensesScroll = y;
+        }
+        if (extrasOverlayClosing)
+        {
+            extrasOverlayT -= dt / 0.22f;
+            if (extrasOverlayT <= 0f)
+            {
+                overlay = "";
+                extrasPageKind = "";
+                extrasPageRoot = null;
+                extrasPageGroup = null;
+                extrasPageContentRt = null;
+                extrasOverlayClosing = false;
+                Clear(overlayLayer);
+                return;
+            }
+        }
+        else
+        {
+            extrasOverlayT =
+                Mathf.Min(1f, extrasOverlayT + dt / 0.30f);
+        }
+        ApplyExtrasPageAnim();
+    }
+
+    // 滚动区：视口铺满面板内侧（面板内任意处可拖，照 Godot
+    // press_kind=scroll），上下靠遮罩带裁切；内容高按 Godot
+    // content_h 补视口差，保证最大滚动量一致。无惯性（Godot 1:1 跟手）
+    private class ExtrasScrollCtx
+    {
+        public Transform Content;
+        public float ViewX;
+        public float ViewTop;
+        public float ViewW;
+        public float ContentH;
+    }
+
+    private ExtrasScrollCtx MakeExtrasScroll(Transform root, float px,
+        float py, float pw, float ph, float viewTop, float viewBot,
+        float contentH, float savedScroll)
+    {
+        float viewH = ph - 6f;
+        float totalH = contentH + (viewH - (viewBot - viewTop));
+        var viewGo = new GameObject("ExtrasScrollView",
+            typeof(RectTransform), typeof(Image), typeof(Mask),
+            typeof(ScrollRect));
+        viewGo.transform.SetParent(root, false);
+        Place(viewGo, px + pw / 2f, py + ph / 2f, pw - 6f, viewH);
+        var viewImg = viewGo.GetComponent<Image>();
+        viewImg.color = Color.white;
+        viewImg.raycastTarget = true;
+        viewGo.GetComponent<Mask>().showMaskGraphic = false;
+
+        var contentGo = new GameObject("Content",
+            typeof(RectTransform));
+        contentGo.transform.SetParent(viewGo.transform, false);
+        var contentRt = contentGo.GetComponent<RectTransform>();
+        contentRt.anchorMin = new Vector2(0f, 1f);
+        contentRt.anchorMax = new Vector2(1f, 1f);
+        contentRt.pivot = new Vector2(0.5f, 1f);
+        contentRt.sizeDelta = new Vector2(0f, totalH);
+        contentRt.anchoredPosition = new Vector2(0f,
+            Mathf.Clamp(savedScroll, 0f,
+                Mathf.Max(0f, totalH - viewH)));
+        extrasPageContentRt = contentRt;
+
+        var scroll = viewGo.GetComponent<ScrollRect>();
+        scroll.content = contentRt;
+        scroll.viewport = viewGo.GetComponent<RectTransform>();
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.inertia = false;
+        scroll.scrollSensitivity = 46f;
+
+        return new ExtrasScrollCtx
+        {
+            Content = contentGo.transform,
+            ViewX = px + 3f,
+            ViewTop = py + 3f,
+            ViewW = pw - 6f,
+            ContentH = totalH,
+        };
+    }
+
+    private static float ContentDx(ExtrasScrollCtx ctx, float cx)
+    {
+        return cx - (ctx.ViewX + ctx.ViewW / 2f);
+    }
+
+    private static float ContentDy(ExtrasScrollCtx ctx, float cy)
+    {
+        return (cy - ctx.ViewTop) - ctx.ContentH / 2f;
+    }
+
+    private Text ContentLabel(ExtrasScrollCtx ctx, string text,
+        float size, Color color, float cx, float cy, float w, float h,
+        TextAnchor align = TextAnchor.MiddleCenter)
+    {
+        return LabelIn(ctx.Content, text, size, color,
+            ContentDx(ctx, cx), ContentDy(ctx, cy), w, h, align);
+    }
+
+    private Text ContentLabelLeft(ExtrasScrollCtx ctx, string text,
+        float size, Color color, float leftX, float cy)
+    {
+        float w = MeasureText(text, size) + 6f;
+        return ContentLabel(ctx, text, size, color,
+            leftX + w / 2f, cy, w, size * 1.45f,
+            TextAnchor.MiddleLeft);
+    }
+
+    private Image ContentPanel(ExtrasScrollCtx ctx, float cx, float cy,
+        float w, float h, Color color, bool rounded = true,
+        float radius = 14f)
+    {
+        return PanelIn(ctx.Content, ContentDx(ctx, cx),
+            ContentDy(ctx, cy), w, h, color, rounded, radius);
+    }
+
+    private Image ContentGradPanel(ExtrasScrollCtx ctx, float cx,
+        float cy, float w, float h, Color top, Color bottom,
+        float radius)
+    {
+        return GradPanelIn(ctx.Content, ContentDx(ctx, cx),
+            ContentDy(ctx, cy), w, h, top, bottom, radius);
+    }
+
+    private void ContentCircle(ExtrasScrollCtx ctx, float cx, float cy,
+        float diameter, Color color)
+    {
+        var img = ContentPanel(ctx, cx, cy, diameter, diameter, color,
+            true, diameter / 2f);
+        img.sprite = circleSprite;
+    }
+
+    private void ContentIcon(ExtrasScrollCtx ctx, string kind, float cx,
+        float cy, float size, Color color)
+    {
+        IconIn(ctx.Content, kind, ContentDx(ctx, cx),
+            ContentDy(ctx, cy), size, color);
+    }
+
+    private void ContentEmoji(ExtrasScrollCtx ctx, string emoji,
+        float cx, float cy, float size)
+    {
+        if (extrasEmojiFont == null)
+            extrasEmojiFont = Resources.Load<Font>("emoji");
+        if (extrasEmojiFont == null)
+        {
+            ContentLabel(ctx, "◆", 11, GoldLight, cx, cy, 24, 18);
+            return;
+        }
+        var t = ContentLabel(ctx, emoji, size, Color.white, cx, cy,
+            size * 1.5f, size * 1.3f);
+        t.font = extrasEmojiFont;
+    }
+
+    // 英文按词换行（照 Godot _wrap_words），无空格长串逐字
+    private List<string> WrapWordsExtras(string txt, float size,
+        float maxW)
+    {
+        var lines = new List<string>();
+        string cur = "";
+        foreach (string word in txt.Split(
+                     new[] { ' ' },
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trial = cur == "" ? word : cur + " " + word;
+            if (MeasureText(trial, size) <= maxW || cur == "")
+                cur = trial;
+            else
+            {
+                lines.Add(cur);
+                cur = word;
+            }
+        }
+        if (cur != "") lines.Add(cur);
+        var outLines = new List<string>();
+        foreach (string ln in lines)
+        {
+            if (MeasureText(ln, size) <= maxW)
+                outLines.Add(ln);
+            else
+                outLines.AddRange(WrapTextExtras(ln, size, maxW));
+        }
+        return outLines;
+    }
+
+    // ------------------------------------------------------------ 更新日志页
+    // 照 Godot _changelog_sections / _draw_changelog（5804-5919）：
+    // 面板 min(680,wp-56) × min(458,SafeH-32)（SafeH 419 时 680×387），
+    // 深蓝渐变圆角 26、金边 2.4、内框四角 ◆，大小王小牌 42 倾斜，
+    // 标题 26/副标题 13.5，版本金胶囊 14 + 条目 16 行高 34 滚动，
+    // 关闭 NavyBtn 宽 116+实测(18)
+    private class ChangelogSection
+    {
+        public string Version;
+        public bool Current;
+        public string[][] Items;
+    }
+
+    private static readonly ChangelogSection[] ChangelogSections =
+    {
+        new ChangelogSection
+        {
+            Version = "V1.1.4", Current = true,
+            Items = new[] { new[] { "🧭", "彻底修复屏幕双翻" } },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.1.3", Current = false,
+            Items = new[]
+            {
+                new[] { "🧭", "修复APP启动方向" },
+                new[] { "🌀",
+                    "首页添加陀螺仪，漂浮牌可根据手机倾斜移动（漂浮牌可按住拖动）" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.1.2", Current = false,
+            Items = new[] { new[] { "🖼️", "加入了3套首页主题" } },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.1.1", Current = false,
+            Items = new[]
+            {
+                new[] { "🎨", "加入了2套局内按钮风格" },
+                new[] { "🛠️", "本次更新修复了一些已知bug" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.1", Current = false,
+            Items = new[]
+            {
+                new[] { "📶", "局域网联机上线，同 WiFi 建房与好友同桌" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.0", Current = false,
+            Items = new[] { new[] { "🎉", "一起来掼蛋 V1.0 首发" } },
+        },
+    };
+
+    private void BuildChangelogPage()
+    {
+        var root = BeginExtrasPage("changelog", 0.62f);
+        float pw = Mathf.Min(680f, W - 56f);
+        float ph = Mathf.Min(458f, SafeH - 32f);
+        float px = (W - pw) / 2f;
+        float py = (SafeH - ph) / 2f;
+        float pcx = W / 2f;
+        NavyGoldPanel(root, pcx, SafeH / 2f, pw, ph, 26f, 2.4f, true);
+
+        float hy = py + 48f;
+        float viewTop = hy + 40f;
+        float viewBot = py + ph - 72f;
+        float contentH = 12f;
+        foreach (var sec in ChangelogSections)
+            contentH += 50f + sec.Items.Length * 34f;
+        var ctx = MakeExtrasScroll(root, px, py, pw, ph, viewTop,
+            viewBot, contentH, changelogScroll);
+
+        float secY = viewTop + 12f;
+        foreach (var sec in ChangelogSections)
+        {
+            float capW = MeasureText(sec.Version, 14f) + 24f;
+            float capCx = px + 30f + capW / 2f;
+            ContentPanel(ctx, capCx, secY, capW, 22f, GoldLight,
+                true, 11f);
+            ContentGradPanel(ctx, capCx, secY, capW - 2f, 20f,
+                GoldLight, Gold, 10f);
+            ContentLabel(ctx, sec.Version, 14f,
+                new Color(0.35f, 0.20f, 0f), capCx, secY,
+                capW, 20f);
+            float curX = px + 30f + capW + 8f;
+            if (sec.Current)
+            {
+                ContentLabelLeft(ctx, "当前版本", 12f, GoldLight,
+                    curX, secY);
+                curX += MeasureText("当前版本", 12f) + 8f;
+            }
+            float lineEnd = px + pw - 30f;
+            if (lineEnd > curX)
+                ContentPanel(ctx, (curX + lineEnd) / 2f, secY,
+                    lineEnd - curX, 1.2f, WithA(Gold, 0.55f), false);
+            float itemY = secY + 38f;
+            foreach (var item in sec.Items)
+            {
+                ContentEmoji(ctx, item[0], px + 40.5f, itemY, 21f);
+                ContentLabelLeft(ctx, item[1], 16f, Cream,
+                    px + 57f, itemY);
+                itemY += 34f;
+            }
+            secY = itemY + 12f;
+        }
+
+        // 上下遮罩裁切滚动内容（渐变与面板底一致）
+        float topBandH = viewTop - py - 3f;
+        GradPanel(root, pcx, py + 3f + topBandH / 2f, pw - 6f,
+            topBandH, NavyLight,
+            Color.Lerp(NavyLight, NavyDeep, 0.35f), 23f);
+        float botBandH = py + ph - 3f - viewBot;
+        GradPanel(root, pcx, viewBot + botBandH / 2f, pw - 6f,
+            botBandH, Color.Lerp(NavyLight, NavyDeep, 0.82f),
+            NavyDeep, 23f);
+        FrameLines(root, pcx, SafeH / 2f, pw - 12f, ph - 12f,
+            WithA(Gold, 0.45f), 1f, 20f);
+        CornerDiamonds(root, px, py, pw, ph);
+
+        foreach (int side in new[] { -1, 1 })
+        {
+            var card = CardView(root,
+                new Card(side > 0 ? "大王" : "小王", ""),
+                pcx + side * (pw / 2f - 51f), hy, 42f, true, false);
+            card.transform.localRotation =
+                Quaternion.Euler(0f, 0f, -11f * side);
+        }
+        Label(root, "更新日志", 26, GoldLight, pcx, hy - 12f,
+            pw - 160f, 34);
+        Label(root, "一起来掼蛋 · " + AppVersion, 13.5f,
+            WithA(Cream, 0.85f), pcx, hy + 14f, pw - 160f, 20);
+
+        float btnW = 116f + MeasureText("关闭", 18f);
+        NavyBtn(root, "关闭", pcx, py + ph - 41f, btnW, 46f, true,
+            18f, () => { ClickHaptic(); CloseExtrasPage(); });
+    }
+
+    // ------------------------------------------------------------ 开源许可页
+    // 照 Godot _licenses_sections / _draw_licenses（5693-5801）：
+    // 面板 min(720,wp-48) × SafeH-36（SafeH 419 时 720×383）圆角 22
+    // 金边 1.8，标题 24 两侧饰线 ◆，正文 13.5 行高 19，
+    // 节标题 18 + doc 图标圈，滚动，返回 NavyBtn
+    private class LicenseSection
+    {
+        public string Title;
+        public string Sub;
+        public string[] Paras;
+    }
+
+    private static readonly LicenseSection[] LicenseSections =
+    {
+        new LicenseSection
+        {
+            Title = "Godot Engine", Sub = "MIT License",
+            Paras = new[]
+            {
+                "This game uses Godot Engine, available under the following license:",
+                "Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.",
+                "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:",
+                "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.",
+                "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+                "Godot Engine 内含第三方组件，相关声明见 godotengine.org/license。",
+            },
+        },
+        new LicenseSection
+        {
+            Title = "Noto Sans CJK SC",
+            Sub = "SIL Open Font License 1.1",
+            Paras = new[]
+            {
+                "Copyright (c) 2014-2021 Adobe (http://www.adobe.com/).",
+                "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+                "可免费使用、研究、复制、合并、嵌入、修改、再分发及销售字体软件的修改或未修改副本；字体软件及其组成部分不得单独出售，随软件再分发或销售时，每份副本须包含版权声明与本许可。",
+                "修改版不得在未经版权持有人书面许可时使用保留字体名称（如有），也不得使用作者或版权持有人名称推广修改版。字体软件按原样提供，不附带任何明示或默示担保。",
+                "游戏内为字体子集版本，仍遵循上述许可。完整文本：http://scripts.sil.org/OFL",
+            },
+        },
+        new LicenseSection
+        {
+            Title = "Noto Color Emoji",
+            Sub = "SIL Open Font License 1.1",
+            Paras = new[]
+            {
+                "Copyright 2022 Google Inc.",
+                "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+                "可免费使用、研究、复制、合并、嵌入、修改、再分发及销售字体软件的修改或未修改副本；字体软件及其组成部分不得单独出售，随软件再分发或销售时，每份副本须包含版权声明与本许可。",
+                "修改版不得在未经版权持有人书面许可时使用保留字体名称（如有），也不得使用作者或版权持有人名称推广修改版。字体软件按原样提供，不附带任何明示或默示担保。",
+                "游戏内为字体子集版本，仍遵循上述许可。完整文本：http://scripts.sil.org/OFL",
+            },
+        },
+    };
+
+    private void BuildLicensesPage()
+    {
+        var root = BeginExtrasPage("licenses", 0.55f);
+        float pw = Mathf.Min(720f, W - 48f);
+        float ph = SafeH - 36f;
+        float px = (W - pw) / 2f;
+        float py = (SafeH - ph) / 2f;
+        float pcx = W / 2f;
+        NavyGoldPanel(root, pcx, SafeH / 2f, pw, ph, 22f, 1.8f,
+            false);
+
+        float viewTop = py + 54f;
+        float viewBot = py + ph - 72f;
+        float contentH = 28f;
+        foreach (var sec in LicenseSections)
+        {
+            contentH += 26f;
+            foreach (string para in sec.Paras)
+                contentH += WrapWordsExtras(para, 13.5f, pw - 64f)
+                    .Count * 19f + 8f;
+            contentH += 14f;
+        }
+        var ctx = MakeExtrasScroll(root, px, py, pw, ph, viewTop,
+            viewBot, contentH + 8f, licensesScroll);
+
+        float y = viewTop + 8f;
+        ContentLabelLeft(ctx, "本游戏使用以下开源软件与字体，感谢开源社区。",
+            13.5f, WithA(Cream, 0.75f), px + 32f, y);
+        y += 28f;
+        foreach (var sec in LicenseSections)
+        {
+            ContentCircle(ctx, px + 37f, y, 30f, WithA(Gold, 0.5f));
+            ContentCircle(ctx, px + 37f, y, 28f,
+                new Color(0.18f, 0.20f, 0.26f));
+            ContentIcon(ctx, "doc", px + 37f, y, 15f, GoldLight);
+            ContentLabelLeft(ctx, sec.Title, 18f, GoldLight,
+                px + 61f, y);
+            ContentLabelLeft(ctx, sec.Sub, 12f,
+                WithA(Cream, 0.65f),
+                px + 61f + MeasureText(sec.Title, 18f) + 12f, y);
+            y += 26f;
+            foreach (string para in sec.Paras)
+            {
+                foreach (string ln in WrapWordsExtras(para, 13.5f,
+                             pw - 64f))
+                {
+                    ContentLabelLeft(ctx, ln, 13.5f,
+                        WithA(Cream, 0.92f), px + 32f, y);
+                    y += 19f;
+                }
+                y += 8f;
+            }
+            y += 14f;
+        }
+
+        // 上下遮罩裁切滚动内容，再画标题/返回按钮
+        float topBandH = viewTop - py - 3f;
+        Panel(root, pcx, py + 3f + topBandH / 2f, pw - 6f, topBandH,
+            NavyDeep, true, false, 19f);
+        float botBandH = py + ph - 3f - viewBot;
+        Panel(root, pcx, viewBot + botBandH / 2f, pw - 6f, botBandH,
+            NavyDeep, true, false, 19f);
+        PanelHeaderExtras(root, px, py, pw, "开源许可");
+
+        float btnW = 108f + MeasureText("返回首页", 17f);
+        NavyBtn(root, "返回首页", pcx, py + ph - 39f, btnW, 46f,
+            true, 17f, () => { ClickHaptic(); CloseExtrasPage(); });
+    }
+
+    // ------------------------------------------------------------ 版本公告
+    // 照 Godot _maybe_announce / _draw_announce（1082-1088、
+    // 5157-5233）：启动完+横屏+首页+无浮层+未看过本版本，延迟
+    // 0.45s 复核后弹，seen_version（PlayerPrefs）只弹一次；
+    // 面板 min(660,wp-56) × min(344,SafeH-32)，大小王、金粒子、
+    // 顶部光晕与按钮呼吸，遮罩不可点关
+    private string seenVersion = "";
+    private bool announceShow;
+    private float announceT;
+    private float announceWait = -1f;
+    private GameObject announceRoot;
+    private CanvasGroup announceGroup;
+    private RectTransform announceBtnRt;
+    private Image announceGlow;
+    private readonly List<Image> announceParticles =
+        new List<Image>();
+
+    private bool AnnounceConditions()
+    {
+        return launchDone && Screen.width > Screen.height &&
+               state == "home" && overlay == "" && !updateShow &&
+               seenVersion != AppVersion;
+    }
+
+    private void UpdateAnnounce(float dt)
+    {
+        if (announceShow)
+        {
+            announceT = Mathf.Min(1f, announceT + dt / 0.45f);
+            ApplyAnnounceAnim();
+            return;
+        }
+        if (announceWait >= 0f)
+        {
+            announceWait -= dt;
+            if (announceWait < 0f)
+            {
+                if (AnnounceConditions()) BuildAnnounce();
+                else announceWait = -1f;
+            }
+            return;
+        }
+        if (AnnounceConditions()) announceWait = 0.45f;
+    }
+
+    private void BuildAnnounce()
+    {
+        announceShow = true;
+        announceT = 0f;
+        Clear(extrasAnnounceLayer);
+        announceParticles.Clear();
+        var dim = Panel(extrasAnnounceLayer, W / 2f, H / 2f, W, H,
+            new Color(0f, 0f, 0f, 0.62f), false, true);
+        dim.raycastTarget = true;
+
+        announceRoot = new GameObject("Announce",
+            typeof(RectTransform), typeof(CanvasGroup));
+        announceRoot.transform.SetParent(extrasAnnounceLayer, false);
+        Full(announceRoot);
+        announceGroup = announceRoot.GetComponent<CanvasGroup>();
+        var root = announceRoot.transform;
+
+        float pw = Mathf.Min(660f, W - 56f);
+        float ph = Mathf.Min(344f, SafeH - 32f);
+        float px = (W - pw) / 2f;
+        float py = (SafeH - ph) / 2f;
+        float pcx = W / 2f;
+        ExtrasShadow(root, pcx, SafeH / 2f, pw, ph, 26f, 12f, 0.65f);
+        NavyGoldPanel(root, pcx, SafeH / 2f, pw, ph, 26f, 2.4f, true);
+
+        // 顶部金色光晕（呼吸，ApplyAnnounceAnim 里调 alpha）
+        announceGlow = Panel(root, pcx, py + 10f, 300f, 300f,
+            WithA(Gold, 0.04f), true, false, 150f);
+        announceGlow.sprite = circleSprite;
+        // 30 颗确定性金粒子（闪烁在 ApplyAnnounceAnim）
+        for (int i = 0; i < 30; i++)
+        {
+            float gx = px + 24f + (i * 173.31f) % (pw - 48f);
+            float gy = py + 20f + (i * 97.77f) % (ph - 40f);
+            float r = 1.4f + (i * 0.9f) % 1.8f;
+            var p = Panel(root, gx, gy, r * 2f, r * 2f,
+                WithA(GoldLight, 0.3f), true, false, r);
+            p.sprite = circleSprite;
+            announceParticles.Add(p);
+        }
+        CornerDiamonds(root, px, py, pw, ph);
+
+        float hy = py + 52f;
+        foreach (int side in new[] { -1, 1 })
+        {
+            var card = CardView(root,
+                new Card(side > 0 ? "大王" : "小王", ""),
+                pcx + side * (pw / 2f - 58f), hy + 4f, 46f, true,
+                false);
+            card.transform.localRotation =
+                Quaternion.Euler(0f, 0f, -11f * side);
+        }
+        Label(root, "一起来掼蛋 " + AppVersion + " 更新公告", 25,
+            GoldLight, pcx, hy - 8f, pw - 180f, 34);
+        float capW = MeasureText(AppVersion, 13f) + 24f;
+        float capCx = pcx - 8f - capW / 2f;
+        GradPanel(root, capCx, hy + 25f, capW, 22f, GoldLight, Gold,
+            11f);
+        Label(root, AppVersion, 13, new Color(0.35f, 0.20f, 0f),
+            capCx, hy + 25f, capW, 20);
+        LabelLeft(root, "新版本来啦", 13.5f, Cream, pcx, hy + 25f);
+
+        string[][] items =
+        {
+            new[] { "🧭", "修复APP启动方向" },
+            new[]
+            {
+                "🌀",
+                "首页添加陀螺仪，漂浮牌可根据手机倾斜移动（漂浮牌可按住拖动）",
+            },
+        };
+        for (int idx = 0; idx < items.Length; idx++)
+        {
+            float iy = py + 140f + idx * 44f;
+            var ring = Panel(root, px + 51f, iy, 42f, 42f,
+                WithA(Gold, 0.65f), true, false, 21f);
+            ring.sprite = circleSprite;
+            var disc = Panel(root, px + 51f, iy, 39.6f, 39.6f,
+                new Color(0.25f, 0.25f, 0.26f), true, false, 19.8f);
+            disc.sprite = circleSprite;
+            EmojiLabel(root, items[idx][0], px + 51f, iy, 21f);
+            LabelLeft(root, items[idx][1], 15.5f, Cream,
+                px + 86f, iy);
+            Label(root, "◆", 8, Gold, px + pw - 40f, iy, 16, 14);
+        }
+        Label(root, "祝打牌愉快，头游常伴！", 15, GoldLight, pcx,
+            py + ph - 92f, pw - 80f, 22);
+        Label(root, "◆  ◆  ◆", 12, Cream, pcx, py + ph - 72f,
+            160, 18);
+
+        float btnW = 128f + MeasureText("知道了", 19f);
+        var btn = NavyBtn(root, "知道了", pcx, py + ph - 35f, btnW,
+            46f, true, 19f, () =>
+            {
+                ClickHaptic();
+                seenVersion = AppVersion;
+                PlayerPrefs.SetString("seen_version", seenVersion);
+                PlayerPrefs.Save();
+                announceShow = false;
+                announceRoot = null;
+                announceGroup = null;
+                announceBtnRt = null;
+                announceGlow = null;
+                announceParticles.Clear();
+                Clear(extrasAnnounceLayer);
+            });
+        announceBtnRt = btn.GetComponent<RectTransform>();
+        ApplyAnnounceAnim();
+    }
+
+    private void ApplyAnnounceAnim()
+    {
+        if (announceRoot == null) return;
+        float e = EaseOutBack(announceT);
+        float sc = Mathf.Lerp(0.82f, 1f, e);
+        announceRoot.transform.localScale = new Vector3(sc, sc, 1f);
+        announceRoot.GetComponent<RectTransform>().anchoredPosition =
+            new Vector2(0f, -(1f - e) * 28f);
+        if (announceGroup != null)
+            announceGroup.alpha = Mathf.Clamp01(announceT * 1.8f);
+        float breathePhase =
+            0.5f + 0.5f * Mathf.Sin(time * Mathf.PI * 2f / 3.2f);
+        if (announceGlow != null)
+        {
+            float glowA = 0.22f + 0.12f * breathePhase;
+            announceGlow.color = WithA(Gold, glowA * 0.16f);
+        }
+        for (int i = 0; i < announceParticles.Count; i++)
+        {
+            var p = announceParticles[i];
+            if (p == null) continue;
+            float tw = 0.35f + 0.65f *
+                (0.5f + 0.5f * Mathf.Sin(time * 2.2f + i * 1.7f));
+            p.color = WithA(GoldLight, 0.55f * tw);
+        }
+        if (announceBtnRt != null)
+        {
+            float breathe = 1f + 0.03f * breathePhase;
+            announceBtnRt.localScale =
+                new Vector3(breathe, 1f, 1f);
+        }
     }
 
     // ------------------------------------------------------------ 漂浮牌
@@ -1227,7 +2141,7 @@ public partial class Main
                 floatTarget[i] = ExtrasRand(30f, 52f);
                 rt.localScale = Vector3.one;
                 var border = rt.GetComponent<Image>();
-                if (border != null) border.color = WithA(GoldDark, 0.55f);
+                if (border != null) border.color = WithA(GoldDark, 0.38f);
             }
             floatWasDragging[i] = dragging;
         }

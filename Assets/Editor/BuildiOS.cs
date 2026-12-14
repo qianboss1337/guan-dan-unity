@@ -7,6 +7,7 @@ public static class BuildiOS
 {
     public static void Build()
     {
+        PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 Godot sRGB 直出一致，防 Linear 提亮发灰
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "YiQiLaiGuanDan";
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.qianboss1337.yiqilaiguandan.unity");

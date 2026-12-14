@@ -140,28 +140,47 @@ public partial class Main
         return s;
     }
 
+    // 按住空白透明（照 Godot peek）：只手牌 alpha 0.4（_draw_hand
+    // alpha := 0.4 if peek），隐藏操作组与倒计时（_draw_action_cluster
+    // /_draw_clock 均 not peek 才画）；徽章/底栏/出牌区在
+    // tableStaticLayer、气泡在 bubbleLayer，照 Godot 保持不透明。
     private void SetPeek(bool on)
     {
         if (peek == on) return;
         peek = on;
-        foreach (var layer in new[] { handLayer, tableStaticLayer, bubbleLayer })
+        if (handLayer != null)
+        {
+            var cg = handLayer.GetComponent<CanvasGroup>();
+            if (cg == null) cg = handLayer.gameObject.AddComponent<CanvasGroup>();
+            cg.alpha = on ? 0.4f : 1f;
+        }
+        // 徽章/底栏/出牌区/气泡不透明（清掉可能残留的 alpha）
+        foreach (var layer in new[] { tableStaticLayer, bubbleLayer })
         {
             if (layer == null) continue;
             var cg = layer.GetComponent<CanvasGroup>();
-            if (cg == null) cg = layer.gameObject.AddComponent<CanvasGroup>();
-            cg.alpha = on ? 0.4f : 1f;
+            if (cg != null) cg.alpha = 1f;
         }
         if (actionLayer != null) actionLayer.gameObject.SetActive(!on);
         if (clockLayer != null) clockLayer.gameObject.SetActive(!on);
     }
 
+    // 屏幕坐标 -> pt 坐标（原点左上、y 向下）：按画布实际尺寸
+    // canvasRt.rect 归一化换算到 W×H pt 空间，不假设画布宽就是
+    // 956（CanvasScaler 实际 rect 随屏幕宽高比变化）。
     private Vector2 ScreenToPt(Vector2 screen)
     {
         if (canvasRt == null) return Vector2.zero;
         Vector2 local;
         RectTransformUtility.ScreenPointToLocalPointInRectangle(
             canvasRt, screen, null, out local);
-        return new Vector2(local.x + W / 2f, H / 2f - local.y);
+        float cw = canvasRt.rect.width;
+        float ch = canvasRt.rect.height;
+        if (cw <= 0f || ch <= 0f)
+            return new Vector2(local.x + W / 2f, H / 2f - local.y);
+        return new Vector2(
+            (local.x + cw / 2f) / cw * W,
+            (ch / 2f - local.y) / ch * H);
     }
 
     private bool HitButton(Vector2 screen)

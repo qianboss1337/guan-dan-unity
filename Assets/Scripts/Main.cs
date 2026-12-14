@@ -65,8 +65,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Font font;
     private readonly Dictionary<string, Texture2D> texCache =
         new Dictionary<string, Texture2D>();
-    private Sprite roundedSprite; // 64×64 圆角白图，9-slice 拉伸
+    private Sprite roundedSprite;
     private Sprite circleSprite;
+    private readonly Dictionary<int, Sprite> roundedCache = new Dictionary<int, Sprite>();
+    private Sprite gradSprite; // 竖直渐变白图（上白下灰），tint 后得渐变芯/边
+    private Sprite cutSprite; // 电竞斜切角白图（左上/右下切角）
     private AudioSource bgmSource;
     private readonly System.Random rng = new System.Random();
 
@@ -103,9 +106,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private int setBg;             // 牌桌背景 0–7（TableBgOval1-8）
     private string btnStyle = "guofeng"; // guofeng / esport
 
-    // 首页漂浮牌
+    // 首页漂浮牌（只初始化一次：回首页/重建保留位置角度，不重新洗牌）
     private readonly List<RectTransform> floatCards = new List<RectTransform>();
     private readonly List<Vector2> floatVel = new List<Vector2>();
+    private bool floatInit;
+    private readonly List<Vector2> floatSavedPos = new List<Vector2>();
+    private readonly List<float> floatSavedRot = new List<float>();
 
     // Toast / FPS
     private GameObject toastRoot;
@@ -170,11 +176,24 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private GameObject clockRoot;
     private Image clockFill;
     private Text clockText;
-    private Text thinkingText;
+    private Image clockGlow;
+    private readonly List<Image> clockAlarmParts = new List<Image>();
+    private readonly List<Image> thinkingDots = new List<Image>();
+    private readonly List<Image> lowHalos = new List<Image>();
     private Text fxLabel;
     private float fxT = -1f;
     private readonly List<RectTransform> dealBacks = new List<RectTransform>();
     private GameObject firstMarkRoot;
+    private GameObject firstMarkObj;
+    private RectTransform firstMarkInner;
+    private CanvasGroup firstMarkGroup;
+    private Image firstMarkGlow;
+    private Color firstMarkAccent = Gold;
+    private readonly List<Text> firstMarkStars = new List<Text>();
+    private CanvasGroup tributeGroup;
+    private Sprite diamondSprite;
+    private RectTransform settingsContentRt;
+    private float settingsScrollY;
 
     private float SafeW { get { return W - safeM * 2f; } }
     private float SafeH { get { return H - safeB; } }
@@ -201,8 +220,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         font = Resources.Load<Font>("font");
         if (font == null)
             font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        roundedSprite = MakeRoundedSprite();
+        roundedSprite = RoundedSprite(10f);
         circleSprite = MakeCircleSprite();
+        gradSprite = MakeGradientSprite();
+        cutSprite = MakeCutSprite();
         LoadSettings();
         ComputeSafe();
 
@@ -238,12 +259,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             TextAnchor.MiddleLeft);
         fpsText.gameObject.SetActive(setFps);
 
-        // Toast（首页提示，如局域网未上线）
-        toastRoot = Panel(toastLayer, W / 2f, 34, 420, 40,
-            new Color(0.02f, 0.08f, 0.16f, 0.92f)).gameObject;
-        toastText = Label(toastRoot.transform, "", 15, GoldLight, 0, 0, 400, 36);
-        // toastRoot 本身已 Place 过，子文字改成居中全填
-        Full(toastText.gameObject);
+        // Toast（快速局提示样式：位置/宽高在 ShowToast 按实测字宽定）
+        toastRoot = new GameObject("Toast", typeof(RectTransform));
+        toastRoot.transform.SetParent(toastLayer, false);
+        Place(toastRoot, W * 0.735f, 32f, 200f, 36f);
         toastRoot.SetActive(false);
 
         string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
@@ -293,8 +312,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float py = H / Screen.height;
         float left = Screen.safeArea.x * px;
         float right = (Screen.width - Screen.safeArea.xMax) * px;
-        safeM = Mathf.Clamp(Mathf.Max(left, right), 0f, 80f); // 左右对称（岛侧为准）
-        safeB = Mathf.Clamp(Screen.safeArea.y * py, 0f, 40f);
+        safeM = Mathf.Clamp(Mathf.Max(left, right), 0f, 59f); // 左右对称（岛侧为准）
+        safeB = Mathf.Clamp(Screen.safeArea.y * py, 0f, 34f);
     }
 
     // ------------------------------------------------------------ UI 基础件
@@ -383,26 +402,300 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return t;
     }
 
-    private Sprite MakeRoundedSprite()
+    // 按半径分档的圆角 9-slice（Godot 各处半径不同：按钮10/信息框14/
+    // 面板22-30/牌面~7，不能统一16）
+    private Sprite RoundedSprite(float radius)
     {
-        const int size = 64;
-        const float radius = 16f;
+        int key = Mathf.RoundToInt(radius * 2f);
+        Sprite sp;
+        if (roundedCache.TryGetValue(key, out sp)) return sp;
+        const int size = 128;
+        float r = Mathf.Clamp(radius, 0.5f, 60f);
         var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
         var px = new Color[size * size];
         for (int y = 0; y < size; y++)
         for (int x = 0; x < size; x++)
         {
-            float dx = Mathf.Max(Mathf.Abs(x - size / 2f + 0.5f) - (size / 2f - radius), 0f);
-            float dy = Mathf.Max(Mathf.Abs(y - size / 2f + 0.5f) - (size / 2f - radius), 0f);
+            float dx = Mathf.Max(Mathf.Abs(x - size / 2f + 0.5f) - (size / 2f - r * 2f), 0f);
+            float dy = Mathf.Max(Mathf.Abs(y - size / 2f + 0.5f) - (size / 2f - r * 2f), 0f);
             float d = Mathf.Sqrt(dx * dx + dy * dy);
-            float a = Mathf.Clamp01(radius - d + 0.5f);
+            float a = Mathf.Clamp01(r * 2f - d + 0.5f);
+            px[y * size + x] = new Color(1f, 1f, 1f, a);
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        int border = Mathf.RoundToInt(r * 2f);
+        sp = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 200f, 0, SpriteMeshType.FullRect,
+            new Vector4(border, border, border, border));
+        roundedCache[key] = sp;
+        return sp;
+    }
+
+    private Sprite MakeGradientSprite()
+    {
+        const int size = 128;
+        var tex = new Texture2D(4, size, TextureFormat.RGBA32, false);
+        var px = new Color[4 * size];
+        for (int y = 0; y < size; y++)
+        {
+            float v = 0.52f + 0.48f * (y / (float)(size - 1)); // 底暗顶亮
+            for (int x = 0; x < 4; x++) px[y * 4 + x] = new Color(v, v, v, 1f);
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, 4, size),
+            new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    // 电竞斜切角（左上/右下切14，9-slice 边框14）
+    private Sprite MakeCutSprite()
+    {
+        const int size = 128;
+        const float cut = 28f; // 2x 超采样
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float a = 1f;
+            float tl = (cut - x) + (cut - (size - 1 - y)); // 左上三角
+            if (x < cut && size - 1 - y < cut) a = Mathf.Clamp01((x + (size - 1 - y) - cut) / 1.414f + 0.5f);
+            if (size - 1 - x < cut && y < cut) a = Mathf.Clamp01(((size - 1 - x) + y - cut) / 1.414f + 0.5f);
             px[y * size + x] = new Color(1f, 1f, 1f, a);
         }
         tex.SetPixels(px);
         tex.Apply();
         return Sprite.Create(tex, new Rect(0, 0, size, size),
-            new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect,
-            new Vector4(radius, radius, radius, radius));
+            new Vector2(0.5f, 0.5f), 200f, 0, SpriteMeshType.FullRect,
+            new Vector4(cut, cut, cut, cut));
+    }
+
+    // 实测字宽（照 Godot _text_w），不再按字数估算
+    private float MeasureText(string text, float size)
+    {
+        if (string.IsNullOrEmpty(text) || font == null) return 0f;
+        int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
+        font.RequestCharactersInTexture(text, fs, FontStyle.Normal);
+        float w = 0f;
+        foreach (char ch in text)
+        {
+            CharacterInfo ci;
+            if (font.GetCharacterInfo(ch, out ci, fs, FontStyle.Normal))
+                w += ci.advance;
+            else
+                w += fs * 0.5f;
+        }
+        return w / 2f;
+    }
+
+    private float WrapHeight(string text, float size, float maxW, float lineH)
+    {
+        if (string.IsNullOrEmpty(text)) return lineH;
+        int lines = 1;
+        float cur = 0f;
+        foreach (char ch in text)
+        {
+            float cw = MeasureText(ch.ToString(), size);
+            if (cur + cw > maxW && cur > 0f) { lines++; cur = cw; }
+            else cur += cw;
+        }
+        return lines * lineH;
+    }
+
+    // 逐字折行（照 Godot _wrap：cur+ch 实测超宽才断行）
+    private List<string> WrapLines(string text, float size, float maxW)
+    {
+        var lines = new List<string>();
+        if (string.IsNullOrEmpty(text)) return lines;
+        string cur = "";
+        foreach (char ch in text)
+        {
+            if (cur != "" && MeasureText(cur + ch, size) > maxW)
+            {
+                lines.Add(cur);
+                cur = ch.ToString();
+            }
+            else cur += ch;
+        }
+        if (cur != "") lines.Add(cur);
+        return lines;
+    }
+
+    // 左对齐文字：leftX 为文字左边缘（照 Godot _text_left）
+    private Text LabelLeft(Transform parent, string text, float size,
+        Color color, float leftX, float cy)
+    {
+        float w = MeasureText(text, size);
+        return Label(parent, text, size, color, leftX + w / 2f, cy,
+            w + 4f, size * 1.5f, TextAnchor.MiddleLeft);
+    }
+
+    private Text LabelInLeft(Transform parent, string text, float size,
+        Color color, float leftDx, float dy)
+    {
+        float w = MeasureText(text, size);
+        return LabelIn(parent, text, size, color, leftDx + w / 2f, dy,
+            w + 4f, size * 1.5f, TextAnchor.MiddleLeft);
+    }
+
+    // 金饰线（照 Godot _ornament：8 段渐变，flipped=左透右金）
+    private void Ornament(Transform parent, float cx, float cy, float w,
+        bool flipped)
+    {
+        const int bands = 8;
+        for (int i = 0; i < bands; i++)
+        {
+            float t = i / (float)bands;
+            float a = (flipped ? t : 1f - t) * 0.85f;
+            Panel(parent, cx - w / 2f + w * t + w / bands / 2f, cy,
+                w / bands + 0.5f, 1.5f, WithA(Gold, a), false);
+        }
+    }
+
+    // 菱形图（牌背中央菱形/箭头，|x|+|y|<=1）
+    private Sprite DiamondSprite()
+    {
+        if (diamondSprite != null) return diamondSprite;
+        const int size = 96;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = Mathf.Abs(x - size / 2f + 0.5f) / (size / 2f);
+            float dy = Mathf.Abs(y - size / 2f + 0.5f) / (size / 2f);
+            px[y * size + x] = new Color(1f, 1f, 1f,
+                Mathf.Clamp01((1f - dx - dy) * size / 2f + 0.5f));
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        diamondSprite = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 100f);
+        return diamondSprite;
+    }
+
+    // 信息框（照 Godot _info_panel 双风格）：级牌框/播报/首出/Toast 共用
+    private void InfoPanelIn(Transform parent, float dx, float dy,
+        float w, float h)
+    {
+        if (btnStyle == "esport")
+        {
+            var glow = PanelIn(parent, dx, dy, w + 7f, h + 7f,
+                WithA(Neon, 0.22f), true, 14f);
+            glow.sprite = cutSprite;
+            glow.type = Image.Type.Sliced;
+            var sh = PanelIn(parent, dx, dy + 3f, w, h,
+                new Color(0f, 0f, 0f, 0.5f), true, 14f);
+            sh.sprite = cutSprite;
+            sh.type = Image.Type.Sliced;
+            var edge = PanelIn(parent, dx, dy, w, h, Neon, true, 14f);
+            edge.sprite = cutSprite;
+            edge.type = Image.Type.Sliced;
+            var core = PanelIn(parent, dx, dy, w - 3.6f, h - 3.6f,
+                new Color(0.05f, 0.07f, 0.16f, 0.97f), true, 12f);
+            core.sprite = cutSprite;
+            core.type = Image.Type.Sliced;
+            var acc = PanelIn(parent, dx + w / 2f - 8f, dy + h / 2f - 6f,
+                14f, 2.2f, Neon, false);
+            acc.transform.localRotation = Quaternion.Euler(0, 0, 45f);
+        }
+        else
+        {
+            PanelIn(parent, dx, dy + 3f, w, h,
+                new Color(0f, 0f, 0f, 0.45f), true, 14f);
+            GradPanelIn(parent, dx, dy, w, h, GoldLight, GoldDark, 14f);
+            GradPanelIn(parent, dx, dy, w - 4f, h - 4f,
+                new Color(0.07f, 0.38f, 0.28f, 0.96f),
+                new Color(0.02f, 0.20f, 0.15f, 0.97f), 12f);
+            var lineCol = new Color(0.98f, 0.82f, 0.45f, 0.55f);
+            float lw = w - 10f, lh = h - 10f;
+            PanelIn(parent, dx, dy - lh / 2f, lw, 1f, lineCol, false);
+            PanelIn(parent, dx, dy + lh / 2f, lw, 1f, lineCol, false);
+            PanelIn(parent, dx - lw / 2f, dy, 1f, lh, lineCol, false);
+            PanelIn(parent, dx + lw / 2f, dy, 1f, lh, lineCol, false);
+            var cc = new Color(0.98f, 0.82f, 0.45f, 0.9f);
+            foreach (var cpos in new[] {
+                new Vector2(dx - w / 2f + 9f, dy - h / 2f + 9f),
+                new Vector2(dx + w / 2f - 9f, dy - h / 2f + 9f),
+                new Vector2(dx - w / 2f + 9f, dy + h / 2f - 9f),
+                new Vector2(dx + w / 2f - 9f, dy + h / 2f - 9f) })
+            {
+                var ring = PanelIn(parent, cpos.x, cpos.y, 9f, 9f, cc,
+                    true, 4.5f);
+                ring.sprite = circleSprite;
+                var hole = PanelIn(parent, cpos.x, cpos.y, 5.8f, 5.8f,
+                    new Color(0.05f, 0.30f, 0.22f), true, 2.9f);
+                hole.sprite = circleSprite;
+            }
+        }
+    }
+
+    private void InfoPanelAt(Transform parent, float cx, float cy,
+        float w, float h)
+    {
+        var go = new GameObject("InfoPanel", typeof(RectTransform));
+        go.transform.SetParent(parent, false);
+        Place(go, cx, cy, w, h);
+        InfoPanelIn(go.transform, 0, 0, w, h);
+    }
+
+    // 设置行玻璃底（照 Godot _glass_row：白0.07 + 金边0.35，半径26）
+    private void GlassRow(Transform parent, float cx, float cy, float w,
+        float h)
+    {
+        Panel(parent, cx, cy, w, h, new Color(0.95f, 0.75f, 0.35f, 0.35f),
+            true, false, 26f);
+        Panel(parent, cx, cy, w - 2f, h - 2f,
+            new Color(1f, 1f, 1f, 0.07f), true, false, 25f);
+    }
+
+    // 设置行金圈图标（照 Godot _settings_icon：r16 金圈 + 15 图标）
+    private void SettingsIcon(Transform parent, float cx, float cy,
+        string kind)
+    {
+        var ring = Panel(parent, cx, cy, 32f, 32f, WithA(Gold, 0.45f),
+            true, false, 16f);
+        ring.sprite = circleSprite;
+        var fill = Panel(parent, cx, cy, 30f, 30f, WithA(Gold, 0.16f),
+            true, false, 15f);
+        fill.sprite = circleSprite;
+        var holder = new GameObject("IconHolder", typeof(RectTransform));
+        holder.transform.SetParent(parent, false);
+        Place(holder, cx, cy, 15f, 15f);
+        IconIn(holder.transform, kind, 0, 0, 15f, GoldLight);
+    }
+
+    // 滚动视图：内容宽 W 居中，子件仍可用 Place 绝对坐标
+    // （内容顶边对应虚拟 y = H/2-contentH/2，调用方据此排版）
+    private Transform MakeScrollView(Transform parent, float cx, float cy,
+        float w, float h, float contentH)
+    {
+        var viewGo = new GameObject("ScrollView", typeof(RectTransform),
+            typeof(Image), typeof(Mask), typeof(ScrollRect));
+        viewGo.transform.SetParent(parent, false);
+        Place(viewGo, cx, cy, w, h);
+        var viewImg = viewGo.GetComponent<Image>();
+        viewImg.color = Color.white;
+        viewImg.raycastTarget = true;
+        viewGo.GetComponent<Mask>().showMaskGraphic = false;
+        var contentGo = new GameObject("Content", typeof(RectTransform));
+        contentGo.transform.SetParent(viewGo.transform, false);
+        var contentRt = contentGo.GetComponent<RectTransform>();
+        contentRt.anchorMin = new Vector2(0.5f, 1f);
+        contentRt.anchorMax = new Vector2(0.5f, 1f);
+        contentRt.pivot = new Vector2(0.5f, 1f);
+        contentRt.sizeDelta = new Vector2(W, contentH);
+        contentRt.anchoredPosition = Vector2.zero;
+        var scroll = viewGo.GetComponent<ScrollRect>();
+        scroll.content = contentRt;
+        scroll.viewport = viewGo.GetComponent<RectTransform>();
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.inertia = false;
+        scroll.scrollSensitivity = 24f;
+        return contentGo.transform;
     }
 
     private Sprite MakeCircleSprite()
@@ -426,13 +719,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     private Image Panel(Transform parent, float cx, float cy, float w, float h,
-        Color color, bool rounded = true, bool raycast = false)
+        Color color, bool rounded = true, bool raycast = false, float radius = 14f)
     {
         var go = new GameObject("Panel", typeof(RectTransform), typeof(Image));
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, w, h);
         var img = go.GetComponent<Image>();
-        img.sprite = rounded ? roundedSprite : null;
+        img.sprite = rounded ? RoundedSprite(Mathf.Min(radius, h / 2f)) : null;
         img.type = rounded ? Image.Type.Sliced : Image.Type.Simple;
         img.color = color;
         img.raycastTarget = raycast;
@@ -440,20 +733,57 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     private Image PanelIn(Transform parent, float dx, float dy, float w, float h,
-        Color color, bool rounded = true)
+        Color color, bool rounded = true, float radius = 14f)
     {
         var go = new GameObject("Panel", typeof(RectTransform), typeof(Image));
         go.transform.SetParent(parent, false);
         PlaceIn(go, dx, dy, w, h);
         var img = go.GetComponent<Image>();
-        img.sprite = rounded ? roundedSprite : null;
+        img.sprite = rounded ? RoundedSprite(Mathf.Min(radius, h / 2f)) : null;
         img.type = rounded ? Image.Type.Sliced : Image.Type.Simple;
         img.color = color;
         img.raycastTarget = false;
         return img;
     }
 
-    private Text Label(Transform parent, string text, int size, Color color,
+    // 渐变面板：外框渐变色 top，芯色 bottom 近似（tint 渐变图）
+    private Image GradPanel(Transform parent, float cx, float cy, float w, float h,
+        Color top, Color bottom, float radius = 14f)
+    {
+        var go = new GameObject("GradPanel", typeof(RectTransform), typeof(Image));
+        go.transform.SetParent(parent, false);
+        Place(go, cx, cy, w, h);
+        var img = go.GetComponent<Image>();
+        img.sprite = RoundedSprite(Mathf.Min(radius, h / 2f));
+        img.type = Image.Type.Sliced;
+        img.color = top;
+        img.raycastTarget = false;
+        var inner = PanelIn(go.transform, 0, h * 0.18f, w - 2f, h * 0.62f,
+            WithA(bottom, Mathf.Max(0.55f, bottom.a * 0.72f)), true, radius);
+        inner.sprite = gradSprite;
+        inner.type = Image.Type.Simple;
+        return img;
+    }
+
+    private Image GradPanelIn(Transform parent, float dx, float dy, float w, float h,
+        Color top, Color bottom, float radius = 10f)
+    {
+        var go = new GameObject("GradPanel", typeof(RectTransform), typeof(Image));
+        go.transform.SetParent(parent, false);
+        PlaceIn(go, dx, dy, w, h);
+        var img = go.GetComponent<Image>();
+        img.sprite = RoundedSprite(Mathf.Min(radius, h / 2f));
+        img.type = Image.Type.Sliced;
+        img.color = top;
+        img.raycastTarget = false;
+        var shade = PanelIn(go.transform, 0, h * 0.20f, w - 2f, h * 0.58f,
+            WithA(bottom, Mathf.Max(0.60f, bottom.a * 0.75f)), true, radius);
+        shade.sprite = gradSprite;
+        shade.type = Image.Type.Simple;
+        return img;
+    }
+
+    private Text Label(Transform parent, string text, float size, Color color,
         float cx, float cy, float w, float h,
         TextAnchor align = TextAnchor.MiddleCenter, bool bold = false)
     {
@@ -463,7 +793,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return StyleText(go.GetComponent<Text>(), text, size, color, align, bold);
     }
 
-    private Text LabelIn(Transform parent, string text, int size, Color color,
+    private Text LabelIn(Transform parent, string text, float size, Color color,
         float dx, float dy, float w, float h,
         TextAnchor align = TextAnchor.MiddleCenter, bool bold = false)
     {
@@ -473,52 +803,276 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return StyleText(go.GetComponent<Text>(), text, size, color, align, bold);
     }
 
-    private Text StyleText(Text t, string text, int size, Color color,
+    private Text StyleText(Text t, string text, float size, Color color,
         TextAnchor align, bool bold)
     {
+        // Godot 单字重无加粗、小数号：2x 字号 + 0.5 缩放实现小数号
         t.font = font;
         t.text = text;
-        t.fontSize = size;
+        t.fontSize = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
         t.color = color;
         t.alignment = align;
-        t.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+        t.fontStyle = FontStyle.Normal;
+        var rt = t.GetComponent<RectTransform>();
+        rt.sizeDelta = new Vector2(rt.sizeDelta.x * 2f, rt.sizeDelta.y * 2f);
+        t.transform.localScale = new Vector3(0.5f, 0.5f, 1f);
         t.horizontalOverflow = HorizontalWrapMode.Wrap;
         t.verticalOverflow = VerticalWrapMode.Overflow;
         t.raycastTarget = false;
         return t;
     }
 
-    // 通用按钮：金边 + 风格芯（prominent=金底深字），文字可多行
+    // 游戏按钮（照 Godot _game_btn_preview 双风格）：
+    // 国风=金渐变边内缩2+玉绿/朱红渐变芯+内细金线+云纹角+阴影，圆角10
+    // 电竞=斜切角+霓虹/紫边+深色/蓝紫芯+accent线+发光
+    // prominent=主按钮（朱红/蓝紫），dim=禁用灰绿/灰蓝
     private Button Btn(Transform parent, string label, float cx, float cy,
-        float w, float h, bool prominent, int fontSize, Action onClick,
-        bool enabled = true)
+        float w, float h, bool prominent, float fontSize, Action onClick,
+        bool enabled = true, string icon = null, bool dim = false)
     {
+        bool esport = btnStyle == "esport";
         var go = new GameObject("Btn", typeof(RectTransform), typeof(Image),
             typeof(Button));
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, w, h);
         var border = go.GetComponent<Image>();
-        border.sprite = roundedSprite;
+        border.sprite = esport ? cutSprite : RoundedSprite(Mathf.Min(10f, h / 2f));
         border.type = Image.Type.Sliced;
-        border.color = enabled ? StyleRing() : new Color(0.35f, 0.38f, 0.43f);
-        var inner = PanelIn(go.transform, 0, 0, w - 3f, h - 3f,
-            prominent ? Gold : StyleCore());
-        if (!enabled) inner.color = WithA(inner.color, 0.55f);
-        var fg = prominent ? new Color(0.25f, 0.15f, 0f) : StyleFg();
-        if (!enabled) fg = WithA(fg, 0.55f);
-        LabelIn(go.transform, label, fontSize, fg, 0, 0, w - 8f, h - 4f,
-            TextAnchor.MiddleCenter, true);
+        Color edge = dim ? new Color(0.35f, 0.38f, 0.43f)
+            : esport ? (prominent ? new Color(0.72f, 0.30f, 1.0f) : Neon)
+            : Gold;
+        border.color = edge;
+        // 阴影/发光（垫在按钮下，偏移 y+3 向下）
+        var sh = PanelIn(go.transform, 0, 3f, w, h,
+            esport && prominent ? new Color(0.72f, 0.30f, 1.0f, 0.26f)
+                : new Color(0f, 0f, 0f, 0.45f), true, 10f);
+        if (esport) { sh.sprite = cutSprite; sh.type = Image.Type.Sliced; }
+        sh.transform.SetAsFirstSibling();
+        // 芯
+        float inset = esport ? 1.8f : 2f;
+        Color coreTop, coreBot;
+        if (dim)
+        {
+            coreTop = esport ? new Color(0.10f, 0.11f, 0.16f) : new Color(0.20f, 0.26f, 0.23f);
+            coreBot = esport ? coreTop : new Color(0.11f, 0.15f, 0.13f);
+        }
+        else if (prominent)
+        {
+            coreTop = esport ? new Color(0.05f, 0.45f, 0.95f) : new Color(0.80f, 0.18f, 0.10f);
+            coreBot = esport ? new Color(0.45f, 0.16f, 0.85f) : new Color(0.52f, 0.07f, 0.05f);
+        }
+        else
+        {
+            coreTop = esport ? EsportCore : new Color(0.07f, 0.38f, 0.28f);
+            coreBot = esport ? EsportCore : new Color(0.02f, 0.20f, 0.15f);
+        }
+        var inner = GradPanelIn(go.transform, 0, 0, w - inset * 2f, h - inset * 2f,
+            coreTop, coreBot, 8f);
+        if (esport) { inner.sprite = cutSprite; inner.type = Image.Type.Sliced; }
+        if (!esport)
+        {
+            // 内细金线 + 云纹角（四角小弧用小圆环近似）
+            var lineCol = new Color(0.98f, 0.82f, 0.45f, dim ? 0.35f : 0.65f);
+            float lw = w - 10f, lh = h - 10f;
+            PanelIn(go.transform, 0, -lh / 2f, lw, 1f, lineCol, false);
+            PanelIn(go.transform, 0, lh / 2f, lw, 1f, lineCol, false);
+            PanelIn(go.transform, -lw / 2f, 0, 1f, lh, lineCol, false);
+            PanelIn(go.transform, lw / 2f, 0, 1f, lh, lineCol, false);
+            var cc = new Color(0.98f, 0.82f, 0.45f, dim ? 0.4f : 0.9f);
+            foreach (var cpos in new[] {
+                new Vector2(-w / 2f + 9f, -h / 2f + 9f),
+                new Vector2(w / 2f - 9f, -h / 2f + 9f),
+                new Vector2(-w / 2f + 9f, h / 2f - 9f),
+                new Vector2(w / 2f - 9f, h / 2f - 9f) })
+            {
+                var ring = PanelIn(go.transform, cpos.x, cpos.y, 9f, 9f, cc, true, 4.5f);
+                ring.sprite = circleSprite;
+                var hole = PanelIn(go.transform, cpos.x, cpos.y, 5.8f, 5.8f, coreTop, true, 2.9f);
+                hole.sprite = circleSprite;
+            }
+        }
+        else
+        {
+            // 右下 accent 短线
+            var acc = PanelIn(go.transform, w / 2f - 8f, h / 2f - 6f, 14f, 2.2f,
+                edge, false);
+            acc.transform.localRotation = Quaternion.Euler(0, 0, 45f);
+        }
+        Color fg = prominent
+            ? (esport ? Color.white : new Color(1.0f, 0.93f, 0.78f))
+            : StyleFg();
+        if (dim || !enabled) fg = WithA(fg, 0.45f);
+        float textDx = 0f;
+        if (!string.IsNullOrEmpty(icon))
+        {
+            IconIn(go.transform, icon, -w / 2f + 32f, 0f,
+                Mathf.Min(27f, h * 0.5f), fg);
+            textDx = 16f;
+        }
+        if (!string.IsNullOrEmpty(label))
+            LabelIn(go.transform, label, fontSize, fg, textDx, 0,
+                w - 8f - (icon != null ? 32f : 0f), h - 4f);
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = border;
+        btn.transition = Selectable.Transition.None;
+        btn.interactable = enabled && !dim;
+        if (onClick != null) btn.onClick.AddListener(() => onClick());
+        go.AddComponent<PressScale>().Scale = 0.96f;
+        return btn;
+    }
+
+    // NavyGold 按钮（照 Godot _navy_gold_btn，固定深蓝/金不跟随风格）：
+    // 规则/联机/结算/公告用。prominent=金渐变深字，普通=深蓝渐变金亮字
+    private Button NavyBtn(Transform parent, string label, float cx, float cy,
+        float w, float h, bool prominent, float fontSize, Action onClick,
+        bool enabled = true, string icon = null)
+    {
+        var go = new GameObject("NavyBtn", typeof(RectTransform), typeof(Image),
+            typeof(Button));
+        go.transform.SetParent(parent, false);
+        Place(go, cx, cy, w, h);
+        var border = go.GetComponent<Image>();
+        border.sprite = RoundedSprite(Mathf.Min(10f, h / 2f));
+        border.type = Image.Type.Sliced;
+        border.color = enabled ? Gold : new Color(0.35f, 0.38f, 0.43f, 0.7f);
+        var sh = PanelIn(go.transform, 0, 2f, w, h,
+            new Color(0f, 0f, 0f, 0.45f), true, 10f);
+        sh.transform.SetAsFirstSibling();
+        Color top = !enabled ? new Color(0.13f, 0.15f, 0.19f)
+            : prominent ? GoldLight : NavyLight;
+        Color bot = !enabled ? new Color(0.08f, 0.09f, 0.12f)
+            : prominent ? GoldDark : Navy;
+        GradPanelIn(go.transform, 0, 0, w - 2.4f, h - 2.4f, top, bot, 9f);
+        Color fg = prominent ? new Color(0.25f, 0.15f, 0f) : GoldLight;
+        if (!enabled) fg = WithA(Cream, 0.45f);
+        float textDx = 0f;
+        if (!string.IsNullOrEmpty(icon))
+        {
+            IconIn(go.transform, icon, -w / 2f + 28f, 0f,
+                Mathf.Min(22f, h * 0.48f), fg);
+            textDx = 14f;
+        }
+        if (!string.IsNullOrEmpty(label))
+            LabelIn(go.transform, label, fontSize, fg, textDx, 0,
+                w - 8f - (icon != null ? 28f : 0f), h - 4f);
         var btn = go.GetComponent<Button>();
         btn.targetGraphic = border;
         btn.transition = Selectable.Transition.None;
         btn.interactable = enabled;
         if (onClick != null) btn.onClick.AddListener(() => onClick());
+        go.AddComponent<PressScale>().Scale = 0.94f;
         return btn;
     }
 
+    // 图标（形状拼绘，照 Godot _btn_icon/_draw_icon 的种类）
+    private void IconIn(Transform parent, string kind, float dx, float dy,
+        float size, Color color)
+    {
+        var root = new GameObject("Icon", typeof(RectTransform));
+        root.transform.SetParent(parent, false);
+        PlaceIn(root, dx, dy, size, size);
+        var t = root.transform;
+        float u = size / 24f;
+        switch (kind)
+        {
+            case "cross":
+                foreach (float rot in new[] { 45f, -45f })
+                {
+                    var bar = PanelIn(t, 0, 0, size * 0.72f, 2.6f * u, color, true, 1.3f * u);
+                    bar.transform.localRotation = Quaternion.Euler(0, 0, rot);
+                }
+                break;
+            case "bulb":
+                var bulb = PanelIn(t, 0, -size * 0.10f, size * 0.62f, size * 0.62f, color, true, size * 0.31f);
+                bulb.sprite = circleSprite;
+                PanelIn(t, 0, size * 0.30f, size * 0.34f, 2.4f * u, color, false);
+                PanelIn(t, 0, size * 0.42f, size * 0.26f, 2.4f * u, color, false);
+                break;
+            case "card":
+                PanelIn(t, -size * 0.10f, 0, size * 0.52f, size * 0.74f, color, true, 3f * u);
+                var arrow = PanelIn(t, size * 0.22f, size * 0.18f, size * 0.42f, 2.6f * u, color, true, 1.3f * u);
+                arrow.transform.localRotation = Quaternion.Euler(0, 0, -35f);
+                break;
+            case "wifi":
+                for (int i = 0; i < 3; i++)
+                {
+                    float r = size * (0.30f + i * 0.24f);
+                    var arc = PanelIn(t, 0, size * 0.28f, r * 2f, r * 2f, color, true, r);
+                    arc.sprite = circleSprite;
+                    var hole = PanelIn(t, 0, size * 0.28f, r * 2f - 3.4f * u, r * 2f - 3.4f * u,
+                        new Color(0, 0, 0, 0), true, r);
+                    hole.sprite = circleSprite;
+                    // 用背景色遮下半（近似弧线）
+                    PanelIn(t, 0, size * 0.28f + r * 0.55f, r * 2f + 2f, r * 1.1f,
+                        new Color(0, 0, 0, 0), false);
+                }
+                var dot = PanelIn(t, 0, size * 0.30f, 3.6f * u, 3.6f * u, color, true, 1.8f * u);
+                dot.sprite = circleSprite;
+                break;
+            case "book":
+                PanelIn(t, -size * 0.20f, 0, size * 0.38f, size * 0.72f, color, true, 2f * u);
+                PanelIn(t, size * 0.20f, 0, size * 0.38f, size * 0.72f, WithA(color, 0.75f), true, 2f * u);
+                break;
+            case "gear":
+                var gear = PanelIn(t, 0, 0, size * 0.78f, size * 0.78f, color, true, size * 0.39f);
+                gear.sprite = circleSprite;
+                for (int i = 0; i < 6; i++)
+                {
+                    var tooth = PanelIn(t, 0, 0, size * 0.98f, 3.4f * u, color, false);
+                    tooth.transform.localRotation = Quaternion.Euler(0, 0, i * 30f);
+                }
+                var hub = PanelIn(t, 0, 0, size * 0.34f, size * 0.34f,
+                    new Color(0.04f, 0.10f, 0.22f), true, size * 0.17f);
+                hub.sprite = circleSprite;
+                break;
+            case "home":
+                var roofL = PanelIn(t, -size * 0.22f, -size * 0.20f, size * 0.58f, 3f * u, color, true, 1.5f * u);
+                roofL.transform.localRotation = Quaternion.Euler(0, 0, -38f);
+                var roofR = PanelIn(t, size * 0.22f, -size * 0.20f, size * 0.58f, 3f * u, color, true, 1.5f * u);
+                roofR.transform.localRotation = Quaternion.Euler(0, 0, 38f);
+                PanelIn(t, 0, size * 0.16f, size * 0.58f, size * 0.52f, color, false);
+                break;
+            case "restart":
+                var ring = PanelIn(t, 0, 0, size * 0.80f, size * 0.80f, color, true, size * 0.40f);
+                ring.sprite = circleSprite;
+                var ringHole = PanelIn(t, 0, 0, size * 0.58f, size * 0.58f,
+                    new Color(0.04f, 0.10f, 0.22f), true, size * 0.29f);
+                ringHole.sprite = circleSprite;
+                PanelIn(t, size * 0.30f, -size * 0.34f, size * 0.30f, size * 0.30f,
+                    new Color(0.04f, 0.10f, 0.22f), false);
+                var head = PanelIn(t, size * 0.34f, -size * 0.30f, size * 0.34f, 3f * u, color, true, 1.5f * u);
+                head.transform.localRotation = Quaternion.Euler(0, 0, 55f);
+                break;
+            case "doc":
+                PanelIn(t, 0, 0, size * 0.62f, size * 0.80f, color, true, 2f * u);
+                PanelIn(t, 0, -size * 0.14f, size * 0.40f, 2.2f * u,
+                    new Color(0.04f, 0.10f, 0.22f), false);
+                PanelIn(t, 0, size * 0.04f, size * 0.40f, 2.2f * u,
+                    new Color(0.04f, 0.10f, 0.22f), false);
+                PanelIn(t, 0, size * 0.22f, size * 0.28f, 2.2f * u,
+                    new Color(0.04f, 0.10f, 0.22f), false);
+                break;
+            case "speaker":
+                PanelIn(t, -size * 0.26f, 0, size * 0.30f, size * 0.40f, color, false);
+                var cone = PanelIn(t, -size * 0.02f, 0, size * 0.42f, size * 0.72f, color, true, 3f * u);
+                cone.transform.localRotation = Quaternion.Euler(0, 0, 0f);
+                LabelIn(t, ")))", size * 0.55f, color, size * 0.30f, 0, size * 0.5f, size);
+                break;
+            case "check":
+                var c1 = PanelIn(t, -size * 0.16f, size * 0.10f, size * 0.42f, 3f * u, color, true, 1.5f * u);
+                c1.transform.localRotation = Quaternion.Euler(0, 0, -45f);
+                var c2 = PanelIn(t, size * 0.14f, -size * 0.06f, size * 0.68f, 3f * u, color, true, 1.5f * u);
+                c2.transform.localRotation = Quaternion.Euler(0, 0, 45f);
+                break;
+            default:
+                LabelIn(t, kind, size * 0.8f, color, 0, 0, size, size);
+                break;
+        }
+    }
+
     private Button CircleBtn(Transform parent, string label, float cx, float cy,
-        float diameter, Color ring, Color core, Color fg, int fontSize,
-        Action onClick)
+        float diameter, Color ring, Color core, Color fg, float fontSize,
+        Action onClick, string icon = null)
     {
         var go = new GameObject("CircleBtn", typeof(RectTransform),
             typeof(Image), typeof(Button));
@@ -527,19 +1081,27 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var img = go.GetComponent<Image>();
         img.sprite = circleSprite;
         img.color = ring;
+        // 阴影
+        var sh = PanelIn(go.transform, 0, 2f, diameter, diameter,
+            new Color(0f, 0f, 0f, 0.40f), true, diameter / 2f);
+        sh.sprite = circleSprite;
+        sh.transform.SetAsFirstSibling();
         var innerGo = new GameObject("Core", typeof(RectTransform), typeof(Image));
         innerGo.transform.SetParent(go.transform, false);
-        PlaceIn(innerGo, 0, 0, diameter - 5f, diameter - 5f);
+        PlaceIn(innerGo, 0, 0, diameter - 6f, diameter - 6f);
         var inner = innerGo.GetComponent<Image>();
         inner.sprite = circleSprite;
         inner.color = core;
         inner.raycastTarget = false;
-        LabelIn(go.transform, label, fontSize, fg, 0, 0, diameter, diameter,
-            TextAnchor.MiddleCenter, true);
+        if (!string.IsNullOrEmpty(icon))
+            IconIn(go.transform, icon, 0, 0, diameter * 0.44f, fg);
+        else if (!string.IsNullOrEmpty(label))
+            LabelIn(go.transform, label, fontSize, fg, 0, 0, diameter, diameter);
         var btn = go.GetComponent<Button>();
         btn.targetGraphic = img;
         btn.transition = Selectable.Transition.None;
         if (onClick != null) btn.onClick.AddListener(() => onClick());
+        go.AddComponent<PressScale>().Scale = 0.94f;
         return btn;
     }
 
@@ -575,10 +1137,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void Avatar(Transform parent, string key, float cx, float cy,
         float diameter, bool highlight)
     {
+        float ringThick = highlight ? 3f : 1.4f;
         var ringGo = new GameObject("AvatarRing", typeof(RectTransform),
             typeof(Image));
         ringGo.transform.SetParent(parent, false);
-        Place(ringGo, cx, cy, diameter + 4f, diameter + 4f);
+        Place(ringGo, cx, cy, diameter + ringThick * 2f,
+            diameter + ringThick * 2f);
         var ring = ringGo.GetComponent<Image>();
         ring.sprite = circleSprite;
         ring.color = highlight ? GoldLight : WithA(Gold, 0.6f);
@@ -611,25 +1175,35 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void ShowToast(string text)
     {
-        toastText.text = text;
+        float w = MeasureText(text, 15f) + 36f;
+        Place(toastRoot, W * 0.735f, 14f + 18f, w, 36f);
+        Clear(toastRoot.transform);
+        InfoPanelIn(toastRoot.transform, 0, 0, w, 36f);
+        toastText = LabelIn(toastRoot.transform, text, 15f, GoldLight,
+            0, 0, w - 8f, 32f);
         toastRoot.SetActive(true);
-        toastUntil = time + 2.4f;
+        toastUntil = time + 4f;
     }
 
     // ------------------------------------------------------------ 牌面
     // 照 main.gd _draw_card：白面金边、左上角点数+花色、中央大花色、
     // 级牌/逢人配角标；大小王整图 + 左上角标注胶囊。
     private GameObject CardView(Transform parent, Card card, float cx, float cy,
-        float cw, bool selected, bool dimmed, Action onClick = null)
+        float cw, bool selected, bool dimmed, Action onClick = null,
+        bool showBadge = true)
     {
         float ch = cw * 1.42f;
+        float radius = Mathf.Max(4f, cw * 0.12f);
         var go = new GameObject("Card", typeof(RectTransform), typeof(Image));
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, cw, ch);
         var border = go.GetComponent<Image>();
-        border.sprite = roundedSprite;
+        border.sprite = RoundedSprite(radius);
         border.type = Image.Type.Sliced;
-        border.color = selected ? Gold : WithA(GoldDark, 0.55f);
+        // 描边：选中 2.4 金 / 普通 0.8 金褐 alpha0.38（根图露边即描边）
+        float inset = selected ? 2.4f : 0.8f;
+        border.color = selected ? Gold
+            : new Color(GoldDark.r, GoldDark.g, GoldDark.b, 0.38f);
         border.raycastTarget = onClick != null;
         if (onClick != null)
         {
@@ -638,9 +1212,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             btn.transition = Selectable.Transition.None;
             btn.onClick.AddListener(() => onClick());
         }
-        float inset = selected ? 2.6f : 1.4f;
-        PanelIn(go.transform, 0, 0, cw - inset * 2f, ch - inset * 2f,
-            dimmed ? new Color(0.80f, 0.80f, 0.82f) : Color.white);
+        // 阴影（选中金0.65 / 普通深蓝0.35，偏移 y+2）
+        var shadow = PanelIn(go.transform, 0, 2f, cw, ch,
+            selected ? WithA(Gold, 0.65f) : WithA(NavyDeep, 0.35f),
+            true, radius);
+        shadow.transform.SetAsFirstSibling();
 
         bool joker = card.Rank == "大王" || card.Rank == "小王";
         if (joker)
@@ -648,56 +1224,95 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             var tex = Tex(card.Rank == "大王" ? "joker_big" : "joker_small");
             if (tex != null)
             {
+                // 圆角裁切 + scaledToFill（Mask + uvRect 居中裁）
+                float iw = cw - inset * 2f, ih = ch - inset * 2f;
+                var maskGo = new GameObject("JokerMask",
+                    typeof(RectTransform), typeof(Image), typeof(Mask));
+                maskGo.transform.SetParent(go.transform, false);
+                PlaceIn(maskGo, 0, 0, iw, ih);
+                var maskImg = maskGo.GetComponent<Image>();
+                maskImg.sprite = RoundedSprite(Mathf.Max(2f, radius - inset));
+                maskImg.type = Image.Type.Sliced;
+                maskImg.raycastTarget = false;
+                maskGo.GetComponent<Mask>().showMaskGraphic = false;
                 var rawGo = new GameObject("Joker", typeof(RectTransform),
                     typeof(RawImage));
-                rawGo.transform.SetParent(go.transform, false);
-                PlaceIn(rawGo, 0, 0, cw - inset * 2f, ch - inset * 2f);
+                rawGo.transform.SetParent(maskGo.transform, false);
+                PlaceIn(rawGo, 0, 0, iw, ih);
                 var raw = rawGo.GetComponent<RawImage>();
                 raw.texture = tex;
                 raw.raycastTarget = false;
-                if (dimmed) raw.color = new Color(0.82f, 0.82f, 0.85f);
+                if (tex.height > 0)
+                {
+                    float texAspect = (float)tex.width / tex.height;
+                    float dstAspect = iw / ih;
+                    if (texAspect > dstAspect)
+                    {
+                        float uw = dstAspect / texAspect;
+                        raw.uvRect = new Rect((1f - uw) / 2f, 0f, uw, 1f);
+                    }
+                    else
+                    {
+                        float uh = texAspect / dstAspect;
+                        raw.uvRect = new Rect(0f, (1f - uh) / 2f, 1f, uh);
+                    }
+                }
+                if (dimmed) raw.color = new Color(0.84f, 0.84f, 0.87f);
             }
             float fs = Mathf.Max(8f, cw * 0.19f);
-            float lw = fs * 2f + 8f;
+            float lw = MeasureText(card.Rank, fs) + 8f;
             float lh = fs * 1.25f + 2f;
-            PanelIn(go.transform, -cw / 2f + cw * 0.05f + lw / 2f,
-                -ch / 2f + cw * 0.05f + lh / 2f, lw, lh,
-                new Color(0f, 0f, 0f, 0.62f));
-            LabelIn(go.transform, card.Rank, Mathf.RoundToInt(fs),
+            float lx = -cw / 2f + cw * 0.05f + lw / 2f;
+            float ly = -ch / 2f + cw * 0.05f + lh / 2f;
+            PanelIn(go.transform, lx, ly, lw, lh,
+                card.Rank == "大王" ? Gold : new Color(1f, 1f, 1f, 0.7f),
+                true, lh / 2f);
+            PanelIn(go.transform, lx, ly, lw - 1.6f, lh - 1.6f,
+                new Color(0f, 0f, 0f, 0.62f), true, lh / 2f);
+            LabelIn(go.transform, card.Rank, fs,
                 card.Rank == "大王" ? GoldLight : Color.white,
-                -cw / 2f + cw * 0.05f + lw / 2f,
-                -ch / 2f + cw * 0.05f + lh / 2f, lw, lh,
-                TextAnchor.MiddleCenter, true);
+                lx, ly, lw, lh);
             return go;
         }
 
+        // 渐变白面（上白下米，dimmed 上灰下深灰）
+        GradPanelIn(go.transform, 0, 0, cw - inset * 2f, ch - inset * 2f,
+            dimmed ? new Color(0.82f, 0.82f, 0.84f) : Color.white,
+            dimmed ? new Color(0.70f, 0.70f, 0.72f)
+                : new Color(0.96f, 0.94f, 0.88f),
+            Mathf.Max(2f, radius - inset));
+
         Color ink = (card.Suit == "♥" || card.Suit == "♦") ? CardRed : CardBlack;
         if (dimmed) ink = Color.Lerp(ink, new Color(0.45f, 0.45f, 0.48f), 0.55f);
-        int rankFs = Mathf.RoundToInt(cw * 0.34f);
-        int suitFs = Mathf.RoundToInt(cw * 0.30f);
-        float tx = -cw / 2f + cw * 0.09f + cw * 0.17f;
-        LabelIn(go.transform, card.Rank, rankFs, ink, tx,
-            -ch / 2f + cw * 0.05f + rankFs * 0.58f, cw * 0.5f, rankFs * 1.2f,
-            TextAnchor.MiddleCenter, true);
-        LabelIn(go.transform, card.Suit, suitFs, ink, tx,
+        float rankFs = cw * 0.34f;
+        float suitFs = cw * 0.30f;
+        // 点数/花色左对齐（左缘 = -cw/2+0.09cw，按实测字宽定位）
+        float rankW = MeasureText(card.Rank, rankFs);
+        LabelIn(go.transform, card.Rank, rankFs, ink,
+            -cw / 2f + cw * 0.09f + rankW / 2f,
+            -ch / 2f + cw * 0.05f + rankFs * 0.58f, rankW + 4f, rankFs * 1.2f);
+        float suitW = MeasureText(card.Suit, suitFs);
+        LabelIn(go.transform, card.Suit, suitFs, ink,
+            -cw / 2f + cw * 0.09f + suitW / 2f,
             -ch / 2f + cw * 0.05f + rankFs * 1.16f - cw * 0.04f + suitFs * 0.5f,
-            cw * 0.5f, suitFs * 1.2f);
-        LabelIn(go.transform, card.Suit, Mathf.RoundToInt(cw * 0.62f),
+            suitW + 4f, suitFs * 1.2f);
+        LabelIn(go.transform, card.Suit, cw * 0.62f,
             WithA(ink, 0.92f), cw * 0.10f, ch * 0.16f, cw, cw);
 
-        // 级牌/逢人配角标（红桃级牌=配，其余=级）
-        if (card.Rank == GuandanEngine.RankText(roundLevel))
+        // 级牌/逢人配角标（金渐变 + 金褐描边，字号 0.20w，58 宽时 11.6）
+        if (showBadge && card.Rank == GuandanEngine.RankText(roundLevel))
         {
             string badge = card.Suit == "♥" ? "配" : "级";
             float bfs = Mathf.Max(8f, cw * 0.20f);
-            float bw = bfs + 8f;
+            float bw = MeasureText(badge, bfs) + 8f;
             float bh = bfs * 1.25f + 2f;
             float bx = cw / 2f - cw * 0.05f - bw / 2f;
             float by = -ch / 2f + cw * 0.05f + bh / 2f;
-            PanelIn(go.transform, bx, by, bw, bh, Gold);
-            LabelIn(go.transform, badge, Mathf.RoundToInt(bfs),
-                new Color(0.30f, 0.18f, 0f), bx, by, bw, bh,
-                TextAnchor.MiddleCenter, true);
+            PanelIn(go.transform, bx, by, bw, bh, GoldDark, true, bh / 2f);
+            GradPanelIn(go.transform, bx, by, bw - 1.6f, bh - 1.6f,
+                GoldLight, GoldDark, bh / 2f);
+            LabelIn(go.transform, badge, bfs,
+                new Color(0.30f, 0.18f, 0f), bx, by, bw, bh);
         }
         return go;
     }
@@ -706,18 +1321,33 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private GameObject CardBack(Transform parent, float cx, float cy, float cw)
     {
         float ch = cw * 1.42f;
+        float radius = Mathf.Max(3f, cw * 0.12f);
         var go = new GameObject("CardBack", typeof(RectTransform), typeof(Image));
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, cw, ch);
         var border = go.GetComponent<Image>();
-        border.sprite = roundedSprite;
+        border.sprite = RoundedSprite(radius);
         border.type = Image.Type.Sliced;
-        border.color = new Color(0.98f, 0.96f, 0.90f);
+        border.color = Gold; // 外金边 1.4
         border.raycastTarget = false;
-        PanelIn(go.transform, 0, 0, cw * 0.86f, ch * 0.90f,
-            new Color(0.14f, 0.29f, 0.59f));
-        LabelIn(go.transform, "◆", Mathf.RoundToInt(cw * 0.34f), GoldLight,
-            0, 0, cw, cw);
+        var shadow = PanelIn(go.transform, 0, 1.5f, cw, ch,
+            WithA(Navy, 0.30f), true, radius);
+        shadow.transform.SetAsFirstSibling();
+        PanelIn(go.transform, 0, 0, cw - 2.8f, ch - 2.8f,
+            new Color(0.98f, 0.96f, 0.90f), true, radius - 1.4f);
+        // 内金边 + 蓝渐变芯（内缩 0.07w）
+        float iw = cw - cw * 0.14f, ih = ch - cw * 0.14f;
+        float ir = Mathf.Max(2f, cw * 0.08f);
+        PanelIn(go.transform, 0, 0, iw + 2.4f, ih + 2.4f, Gold, true, ir + 1.2f);
+        GradPanelIn(go.transform, 0, 0, iw, ih,
+            new Color(0.18f, 0.36f, 0.68f), new Color(0.10f, 0.22f, 0.50f),
+            ir);
+        // 中央金菱形（d=0.17w，高 1.35d 半轴）
+        float d = cw * 0.17f;
+        var dia = PanelIn(go.transform, 0, 0, d * 2f, d * 2.7f, GoldLight,
+            false);
+        dia.sprite = DiamondSprite();
+        dia.type = Image.Type.Simple;
         return go;
     }
 
@@ -728,40 +1358,37 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         state = "home";
         overlay = "";
         Clear(overlayLayer);
+        // 重建前保存漂浮牌当前位置/角度（只初始化一次，不重新洗牌）
+        if (floatInit && floatCards.Count == 9)
+        {
+            floatSavedPos.Clear();
+            floatSavedRot.Clear();
+            foreach (var rt in floatCards)
+            {
+                if (rt == null)
+                {
+                    floatSavedPos.Add(Vector2.zero);
+                    floatSavedRot.Add(0f);
+                    continue;
+                }
+                floatSavedPos.Add(new Vector2(
+                    rt.anchoredPosition.x + W / 2f,
+                    H / 2f - rt.anchoredPosition.y));
+                floatSavedRot.Add(rt.localEulerAngles.z);
+            }
+        }
         Clear(homeLayer);
         homeLayer.gameObject.SetActive(true);
         tableLayer.gameObject.SetActive(false);
         floatCards.Clear();
-        floatVel.Clear();
+        // floatVel 保留（速度不重置）；首次初始化时在下方填充
 
         string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
         var bgTex = Tex(homeBgs[Mathf.Clamp(homeBgIdx, 0, 2)]);
         if (bgTex != null)
-            TexImage(homeLayer, bgTex, W / 2f, H / 2f, W, H, true);
+            TexImage(homeLayer, bgTex, W / 2f, H / 2f, W, H, false);
         else
-            Panel(homeLayer, W / 2f, H / 2f, W, H, Navy, false);
-
-        // 9 张漂浮牌（背景层之上、按钮之下；可拖动，松手继续飘）
-        string[] ranks = { "A", "K", "Q", "J", "10", "9", "8", "大王", "小王" };
-        string[] suits = { "♠", "♥", "♣", "♦", "♥", "♠", "♦", "", "" };
-        for (int i = 0; i < 9; i++)
-        {
-            float cw = 52f + (float)rng.NextDouble() * 14f;
-            float cx = 60f + (float)rng.NextDouble() * (W - 120f);
-            float cy = 56f + (float)rng.NextDouble() * (SafeH - 112f);
-            var card = new Card(ranks[i], suits[i]);
-            var go = CardView(homeLayer, card, cx, cy, cw, false, false);
-            go.GetComponent<Image>().raycastTarget = true;
-            var drag = go.AddComponent<FloatCardDrag>();
-            drag.Main = this;
-            float rot = -18f + (float)rng.NextDouble() * 36f;
-            go.transform.localRotation = Quaternion.Euler(0f, 0f, rot);
-            floatCards.Add(go.GetComponent<RectTransform>());
-            float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
-            float speed = 14f + (float)rng.NextDouble() * 22f;
-            floatVel.Add(new Vector2(Mathf.Cos(ang) * speed,
-                Mathf.Sin(ang) * speed));
-        }
+            GradPanel(homeLayer, W / 2f, H / 2f, W, H, NavyLight, NavyDeep, 0f);
 
         float cxr = W * 0.735f;
         float titleH = 62f + 6f + 17f;
@@ -771,13 +1398,25 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float total = titleH + modeH * 2f + lanH + smallH + 40f;
         float y = Mathf.Max(46f, (SafeH - total) / 2f);
 
-        // 标题金字深阴影（亮背景靠阴影衬托）
-        Label(homeLayer, "一起来掼蛋", 52, new Color(0f, 0f, 0f, 0.55f),
-            cxr, y + 34f, 420, 64, TextAnchor.MiddleCenter, true);
-        Label(homeLayer, "一起来掼蛋", 52, GoldLight,
-            cxr, y + 31f, 420, 64, TextAnchor.MiddleCenter, true);
-        Label(homeLayer, "◆ 两副牌 · 逢人配 · 升级打 A ◆", 14,
-            WithA(Cream, 0.95f), cxr, y + 62f + 6f + 8.5f, 420, 20);
+        // 标题三层：黑0.55@y+34 / 金0.45@y+33 / 黑0.75影+GoldLight@y+31
+        Label(homeLayer, "一起来掼蛋", 52f, new Color(0f, 0f, 0f, 0.55f),
+            cxr, y + 34f, 420, 64);
+        Label(homeLayer, "一起来掼蛋", 52f, WithA(Gold, 0.45f),
+            cxr, y + 33f, 420, 64);
+        Label(homeLayer, "一起来掼蛋", 52f, new Color(0f, 0f, 0f, 0.75f),
+            cxr, y + 34f, 420, 64);
+        Label(homeLayer, "一起来掼蛋", 52f, GoldLight,
+            cxr, y + 31f, 420, 64);
+        // 副标题 + 左右 64x1.5 金饰线 + 黑影
+        string sub = "◆ 两副牌 · 逢人配 · 升级打 A ◆";
+        float subY = y + 62f + 6f + 8.5f;
+        float subW = MeasureText(sub, 14f);
+        Ornament(homeLayer, cxr - subW / 2f - 10f - 32f, subY, 64f, true);
+        Label(homeLayer, sub, 14f, new Color(0f, 0f, 0f, 0.65f),
+            cxr, subY + 1f, 420, 20);
+        Label(homeLayer, sub, 14f, WithA(Cream, 0.95f),
+            cxr, subY, 420, 20);
+        Ornament(homeLayer, cxr + subW / 2f + 10f + 32f, subY, 64f, false);
         y += titleH + 10f;
 
         float bw = Mathf.Min(360f, W * 0.40f);
@@ -788,33 +1427,123 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             "升级打 A · 进贡还贡，一路打到过 A", true, () => { ClickHaptic(); StartGame("full"); });
         y += modeH + 10f;
 
-        // 局域网联机：单机版先占位（Unity 联机未移植）
-        Btn(homeLayer, "局域网联机　同 WiFi · 可添加 AI", cxr, y + lanH / 2f,
-            330, lanH, false, 17,
-            () => { ClickHaptic(); LanOpenLobby(); });
+        // 局域网联机行：宽=60+20+8+实测标题19+8+实测说明12.5，高41
+        {
+            string lanTitle = "局域网联机";
+            string lanDesc = "同 WiFi · 可添加 AI";
+            float lanW = 60f + 20f + 8f + MeasureText(lanTitle, 19f) + 8f +
+                MeasureText(lanDesc, 12.5f);
+            var lanBtn = Btn(homeLayer, "", cxr, y + lanH / 2f, lanW, lanH,
+                false, 19f, () => { ClickHaptic(); LanOpenLobby(); });
+            Color fg = StyleFg();
+            IconIn(lanBtn.transform, "wifi", -lanW / 2f + 40f, 0f, 19f, fg);
+            float lx = -lanW / 2f + 30f + 20f + 8f;
+            LabelInLeft(lanBtn.transform, lanTitle, 19f, fg, lx, 0f);
+            lx += MeasureText(lanTitle, 19f) + 8f;
+            LabelInLeft(lanBtn.transform, lanDesc, 12.5f, WithA(fg, 0.85f),
+                lx, 0f);
+        }
         y += lanH + 10f;
 
-        Btn(homeLayer, "规则", cxr - 76f, y + smallH / 2f, 138, smallH,
-            false, 16, () => { SndClick(); OpenOverlay("rules"); });
-        Btn(homeLayer, "设置", cxr + 76f, y + smallH / 2f, 138, smallH,
-            false, 16, () => { SndClick(); OpenOverlay("settings"); });
+        // 规则/设置：各宽107（52+17+6+实测16），间距14，图标16，文字16左对齐
+        {
+            string[] smallLabels = { "规则", "设置" };
+            string[] smallIcons = { "book", "gear" };
+            Action[] smallActions =
+            {
+                () => { SndClick(); OpenOverlay("rules"); },
+                () => { SndClick(); OpenOverlay("settings"); },
+            };
+            float smallW = 52f + 17f + 6f + MeasureText("规则", 16f);
+            float sx = cxr - (smallW * 2f + 14f) / 2f;
+            for (int i = 0; i < 2; i++)
+            {
+                int idx = i;
+                float scx = sx + smallW / 2f + i * (smallW + 14f);
+                var btn = Btn(homeLayer, "", scx, y + smallH / 2f, smallW,
+                    smallH, false, 16f, smallActions[idx]);
+                Color fg = StyleFg();
+                IconIn(btn.transform, smallIcons[i],
+                    -smallW / 2f + 26f + 8.5f, 0f, 16f, fg);
+                LabelInLeft(btn.transform, smallLabels[i], 16f, fg,
+                    -smallW / 2f + 26f + 17f + 6f, 0f);
+            }
+        }
 
-        Label(homeLayer, AppVersion, 13, WithA(GoldLight, 0.95f),
-            W - safeM - 16f - 30f, SafeH - 16.5f, 60, 18,
-            TextAnchor.MiddleRight);
+        // 版本号右下（黑影 + GoldLight0.95，左边缘实测定位）
+        {
+            float vw = MeasureText(AppVersion, 13f);
+            float vx = W - safeM - 16f - vw;
+            LabelLeft(homeLayer, AppVersion, 13f,
+                new Color(0f, 0f, 0f, 0.65f), vx, SafeH - 15.5f);
+            LabelLeft(homeLayer, AppVersion, 13f, WithA(GoldLight, 0.95f),
+                vx, SafeH - 16.5f);
+        }
+
+        // 9 张漂浮牌（按钮之后创建=最上层可拖；统一宽，固定相对坐标
+        // 避人脸/按钮区，照 Godot _init_float_cards；只初始化一次）
+        {
+            float cw = Mathf.Min(64f, Mathf.Max(42f, SafeW * 0.075f));
+            string[] ranks = { "大王", "A", "K", "小王", "Q", "J", "10", "9", "8" };
+            string[] suits = { "", "♠", "♥", "", "♦", "♣", "♥", "♠", "♦" };
+            float[] relX = { 0.38f, 0.07f, 0.56f, 0.95f, 0.47f, 0.96f, 0.54f, 0.24f, 0.07f };
+            float[] relY = { 0.16f, 0.72f, 0.12f, 0.88f, 0.55f, 0.42f, 0.92f, 0.90f, 0.42f };
+            float[] rots = { -14f, 10f, 13f, -10f, 8f, -7f, -6f, 7f, 5f };
+            bool first = !floatInit;
+            if (first)
+            {
+                floatVel.Clear();
+                for (int i = 0; i < 9; i++)
+                {
+                    float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
+                    float spd = 30f + (float)rng.NextDouble() * 22f;
+                    floatVel.Add(new Vector2(Mathf.Cos(ang) * spd,
+                        Mathf.Sin(ang) * spd));
+                }
+                floatInit = true;
+            }
+            for (int i = 0; i < 9; i++)
+            {
+                float cx, cy, rotZ;
+                if (!first && i < floatSavedPos.Count &&
+                    floatSavedPos[i] != Vector2.zero)
+                {
+                    cx = floatSavedPos[i].x;
+                    cy = floatSavedPos[i].y;
+                    rotZ = floatSavedRot[i];
+                }
+                else
+                {
+                    cx = safeM + relX[i] * SafeW;
+                    cy = relY[i] * SafeH;
+                    rotZ = -rots[i]; // Godot 顺时针为正，Unity z 反号
+                }
+                var card = new Card(ranks[i], suits[i]);
+                var go = CardView(homeLayer, card, cx, cy, cw, false, false,
+                    null, false);
+                go.GetComponent<Image>().raycastTarget = true;
+                var drag = go.AddComponent<FloatCardDrag>();
+                drag.Main = this;
+                go.transform.localRotation = Quaternion.Euler(0f, 0f, rotZ);
+                floatCards.Add(go.GetComponent<RectTransform>());
+            }
+        }
     }
 
     private void ModeCard(float cx, float cy, float w, float h, string tag,
         string title, string desc, bool prominent, Action onClick)
     {
-        var btn = Btn(homeLayer, "", cx, cy, w, h, prominent, 20, onClick);
-        var fg = prominent ? new Color(0.25f, 0.15f, 0f) : StyleFg();
-        LabelIn(btn.transform, tag, 12, WithA(fg, 0.85f), 0, -h / 2f + 14f,
+        var btn = Btn(homeLayer, "", cx, cy, w, h, prominent, 26f, onClick);
+        // 主卡字：国风奶油(1,0.93,0.78) / 电竞白；普通卡 StyleFg
+        Color fg = prominent
+            ? (btnStyle == "esport" ? Color.white
+                : new Color(1.0f, 0.93f, 0.78f))
+            : StyleFg();
+        LabelIn(btn.transform, tag, 12f, WithA(fg, 0.85f), 0, -h / 2f + 14f,
             w - 16f, 16);
-        LabelIn(btn.transform, title, 26, fg, 0, -h / 2f + 38f, w - 16f, 32,
-            TextAnchor.MiddleCenter, true);
-        LabelIn(btn.transform, desc, 12, WithA(fg, 0.85f), 0, -h / 2f + 61f,
-            w - 16f, 16);
+        LabelIn(btn.transform, title, 26f, fg, 0, -h / 2f + 38f, w - 16f, 32);
+        LabelIn(btn.transform, desc, 12.5f, WithA(fg, 0.85f), 0,
+            -h / 2f + 61f, w - 16f, 16);
     }
 
     // ------------------------------------------------------------ 牌桌布局
@@ -887,13 +1616,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         RefreshAction();
         RefreshClock();
         RefreshBubbles();
+        RefreshFirstMark();
     }
 
     // 级牌框 / 播报栏 / 右上按钮 / 徽章 / 出牌区 / 底栏
     private void RefreshStatic()
     {
         Clear(tableStaticLayer);
-        thinkingText = null;
+        thinkingDots.Clear();
+        lowHalos.Clear();
         if (state != "table") return;
 
         // 点空白：无牌可管时过牌，否则取消选择（在最底层，不挡按钮/手牌）
@@ -908,31 +1639,40 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         blankBtn.transition = Selectable.Transition.None;
         blankBtn.onClick.AddListener(OnBlankClicked);
 
-        // 级牌框（左上 160×51）
+        // 级牌框（左上 160×51，文字左对齐 x=safeM+14）
         InfoPanel(safeM + 82f, 64f, 160f, 51f);
-        Label(tableStaticLayer,
+        LabelLeft(tableStaticLayer,
             "我方 " + GuandanEngine.RankText(teamLevelIdx[0] + 2) +
             " · 对方 " + GuandanEngine.RankText(teamLevelIdx[1] + 2),
-            13, StyleFg(), safeM + 82f, 55f, 148, 18);
-        Label(tableStaticLayer,
+            13f, StyleFg(), safeM + 14f, 55f);
+        LabelLeft(tableStaticLayer,
             "本局打 " + GuandanEngine.RankText(roundLevel) +
             " · 逢人配 ♥" + GuandanEngine.RankText(roundLevel),
-            12, WithA(StyleFg(), 0.85f), safeM + 82f, 73f, 148, 18);
+            12f, WithA(StyleFg(), 0.85f), safeM + 14f, 73f);
 
-        // 播报栏（级牌框右侧，宽 176 起、按文字自适应高）
+        // 播报栏（宽176，喇叭图标11 + 文字12.5 实测折行，左对齐 x+30）
         if (broadcast != "" && phase != "dealing")
         {
-            int lines = Mathf.Max(1,
-                Mathf.CeilToInt(broadcast.Length / 11f));
-            float bh = Mathf.Max(51f, lines * 17.5f + 18f);
-            float bcx = safeM + 2f + 160f + 4f + 88f;
+            var lines = WrapLines(broadcast, 12.5f, 176f - 24f - 11f - 7f);
+            float lh = 17.5f;
+            float bh = Mathf.Max(51f, lines.Count * lh + 18f);
+            float bx = safeM + 2f + 160f + 4f;
+            float bcx = bx + 88f;
+            float btop = 62f - bh / 2f;
             InfoPanel(bcx, 62f, 176f, bh);
-            Label(tableStaticLayer, broadcast, 12, StyleFg(), bcx, 62f,
-                152, bh - 12f);
+            var iconHolder = new GameObject("BroadcastIcon",
+                typeof(RectTransform));
+            iconHolder.transform.SetParent(tableStaticLayer, false);
+            Place(iconHolder, bx + 17.5f, btop + 16f, 11f, 11f);
+            IconIn(iconHolder.transform, "speaker", 0, 0, 11f, StyleFg());
+            for (int i = 0; i < lines.Count; i++)
+                LabelLeft(tableStaticLayer, lines[i], 12.5f, StyleFg(),
+                    bx + 30f, btop + 9f + lh * i + lh / 2f);
         }
 
-        // 右上：规则 / 设置 / 首页 / 重开（圆钮直径 40 + 下方小字）
+        // 右上：规则/设置/首页/重开（圆钮直径40 图标 + 下方小字10.5）
         string[] topLabels = { "规则", "设置", "首页", "重开" };
+        string[] topIcons = { "book", "gear", "home", "restart" };
         Action[] topActions =
         {
             () => OpenOverlay("rules"),
@@ -940,6 +1680,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             GoHome,
             RestartRound,
         };
+        Color topRing = btnStyle == "esport" ? Neon : Gold;
+        Color topCore = btnStyle == "esport"
+            ? new Color(0.05f, 0.07f, 0.16f, 0.97f)
+            : new Color(0.04f, 0.30f, 0.22f, 0.97f);
+        Color topFg = btnStyle == "esport"
+            ? new Color(0.75f, 0.95f, 1.0f)
+            : new Color(0.98f, 0.88f, 0.62f);
         float cell = 48f;
         float totalW = cell * 4f + 6f * 3f;
         float tx = W - safeM - 12f - totalW;
@@ -947,10 +1694,16 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             float ccx = tx + cell / 2f + i * (cell + 6f);
             int idx = i;
-            CircleBtn(tableStaticLayer, topLabels[i].Substring(0, 1), ccx, 24f,
-                40f, StyleRing(), StyleCore(), StyleFg(), 16,
-                () => topActions[idx]());
-            Label(tableStaticLayer, topLabels[i], 10, StyleFg(), ccx, 50f,
+            if (btnStyle == "esport")
+            {
+                var glow = Panel(tableStaticLayer, ccx, 24f, 46f, 46f,
+                    WithA(Neon, 0.20f), true, false, 23f);
+                glow.sprite = circleSprite;
+            }
+            CircleBtn(tableStaticLayer, "", ccx, 24f,
+                40f, topRing, topCore, topFg, 16f,
+                () => topActions[idx](), topIcons[i]);
+            Label(tableStaticLayer, topLabels[i], 10.5f, topFg, ccx, 50f,
                 48, 14);
         }
 
@@ -969,9 +1722,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void InfoPanel(float cx, float cy, float w, float h)
     {
-        Panel(tableStaticLayer, cx, cy, w, h, StyleRing());
-        Panel(tableStaticLayer, cx, cy, w - 3f, h - 3f,
-            WithA(StyleCore(), 0.96f));
+        InfoPanelAt(tableStaticLayer, cx, cy, w, h);
+    }
+
+    // 徽章半宽（照 Godot _badge_half_w：实测字宽，当前回合 scale1.06）
+    private float BadgeHalfW(int seat)
+    {
+        float textW = Mathf.Max(MeasureText(names[seat], 14f),
+            MeasureText("剩 " + counts[seat] + " 张", 11.5f));
+        float w = 18f + 42f + 8f + textW +
+            (aiThinkingSeat == seat ? 24f : 0f);
+        return w * 1.06f / 2f;
     }
 
     private void SeatBadge(int seat, Vector2 center, bool compact)
@@ -981,42 +1742,71 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float avatar = compact ? 34f : 42f;
         float padH = compact ? 7f : 9f;
         float padV = compact ? 4f : 6f;
-        float textW = Mathf.Max(names[seat].Length * 14f, 62f);
+        // 名字14 / 剩X张11.5 实测字宽，不再字数估算
+        float textW = Mathf.Max(MeasureText(names[seat], 14f),
+            MeasureText("剩 " + counts[seat] + " 张", 11.5f));
         bool thinking = aiThinkingSeat == seat;
         float w = padH * 2f + avatar + 8f + textW + (thinking ? 24f : 0f);
         float h = avatar + padV * 2f;
         float scale = isCurrent ? 1.06f : 1f;
-        w *= scale;
-        h *= scale;
-        Panel(tableStaticLayer, center.x, center.y, w + 8f, h + 8f,
-            isCurrent ? WithA(Gold, 0.18f) : new Color(0f, 0f, 0f, 0.25f));
-        Panel(tableStaticLayer, center.x, center.y, w, h,
-            new Color(0f, 0f, 0f, isCurrent ? 0.42f : 0.30f));
+        float rw = w * scale, rh = h * scale;
+        Panel(tableStaticLayer, center.x, center.y, rw + 8f, rh + 8f,
+            isCurrent ? WithA(Gold, 0.18f) : new Color(0f, 0f, 0f, 0.25f),
+            true, false, 16f);
+        // 当前回合圆角描边（金1.4），不用四直边
         if (isCurrent)
         {
-            // 当前回合金边（四条细边近似描边）
-            Panel(tableStaticLayer, center.x, center.y - h / 2f, w, 2f, Gold, false);
-            Panel(tableStaticLayer, center.x, center.y + h / 2f, w, 2f, Gold, false);
-            Panel(tableStaticLayer, center.x - w / 2f, center.y, 2f, h, Gold, false);
-            Panel(tableStaticLayer, center.x + w / 2f, center.y, 2f, h, Gold, false);
+            Panel(tableStaticLayer, center.x, center.y, rw, rh, Gold,
+                true, false, 14f);
+            Panel(tableStaticLayer, center.x, center.y, rw - 2.8f, rh - 2.8f,
+                new Color(0f, 0f, 0f, 0.42f), true, false, 12.6f);
         }
-        float acx = center.x - w / 2f + padH * scale + avatar * scale / 2f;
+        else
+        {
+            Panel(tableStaticLayer, center.x, center.y, rw, rh,
+                new Color(0f, 0f, 0f, 0.30f), true, false, 14f);
+        }
+        float acx = center.x - rw / 2f + padH * scale + avatar * scale / 2f;
+        float ar = avatar * scale / 2f;
         Avatar(tableStaticLayer, avatarKeys[seat], acx, center.y,
             avatar * scale, isCurrent);
-        float textCx = center.x - w / 2f +
-            (padH + avatar + 8f) * scale + textW * scale / 2f;
-        Label(tableStaticLayer, names[seat], 14,
-            isCurrent ? GoldLight : Cream, textCx, center.y - 8f,
-            textW + 8f, 18, TextAnchor.MiddleLeft, true);
+        // 名字/牌数左缘对齐 tx
+        float tx = center.x - rw / 2f + (padH + avatar + 8f) * scale;
+        LabelLeft(tableStaticLayer, names[seat], 14f,
+            isCurrent ? GoldLight : Cream, tx, center.y - 8f);
         string remain = finished.Contains(seat)
             ? "已出完"
             : "剩 " + counts[seat] + " 张";
-        Label(tableStaticLayer, remain, 11, WithA(Cream, 0.75f), textCx,
-            center.y + 9f, textW + 8f, 16, TextAnchor.MiddleLeft);
+        LabelLeft(tableStaticLayer, remain, 11.5f, WithA(Cream, 0.75f),
+            tx, center.y + 9f);
+        // 思考三金点呼吸（替代省略号）
         if (thinking)
         {
-            thinkingText = Label(tableStaticLayer, "…", 16, GoldLight,
-                center.x + w / 2f - 14f, center.y, 24, 20);
+            for (int i = 0; i < 3; i++)
+            {
+                var dot = Panel(tableStaticLayer,
+                    tx + textW + 6f + i * 8f, center.y, 5f, 5f,
+                    WithA(GoldLight, 0.6f), true, false, 2.5f);
+                dot.sprite = circleSprite;
+                thinkingDots.Add(dot);
+            }
+        }
+        // 低牌数 ≤10：红 ! 圆 + 脉冲光晕
+        if (counts[seat] <= 10 && counts[seat] > 0 && phase != "dealing")
+        {
+            float lpx = acx + ar - 2f;
+            float lpy = center.y - ar + 2f;
+            var halo = Panel(tableStaticLayer, lpx, lpy, 26f, 26f,
+                new Color(1f, 0.1f, 0.1f, 0.35f), true, false, 13f);
+            halo.sprite = circleSprite;
+            lowHalos.Add(halo);
+            var ringW = Panel(tableStaticLayer, lpx, lpy, 18.6f, 18.6f,
+                Color.white, true, false, 9.3f);
+            ringW.sprite = circleSprite;
+            var disc = Panel(tableStaticLayer, lpx, lpy, 17f, 17f,
+                new Color(0.92f, 0.16f, 0.14f), true, false, 8.5f);
+            disc.sprite = circleSprite;
+            Label(tableStaticLayer, "!", 10f, Color.white, lpx, lpy, 17, 14);
         }
         int fi = finished.IndexOf(seat);
         if (fi >= 0)
@@ -1027,10 +1817,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 new Color(0.92f, 0.30f, 0.18f), new Color(0.95f, 0.55f, 0.16f),
                 new Color(0.25f, 0.48f, 0.85f), new Color(0.45f, 0.48f, 0.54f),
             };
-            float ly = center.y - h / 2f - 1f + (seat == 2 ? 16f : 0f);
-            Panel(tableStaticLayer, acx, ly, 44f, 20f, rankCols[fi]);
-            Label(tableStaticLayer, rankNames[fi], 11, Color.white, acx, ly,
-                44, 18, TextAnchor.MiddleCenter, true);
+            float lw = MeasureText(rankNames[fi], 11f) + 14f;
+            float ly = center.y - rh / 2f - 1f + (seat == 2 ? 16f : 0f);
+            Panel(tableStaticLayer, acx, ly, lw, 20f, GoldLight,
+                true, false, 10f);
+            Panel(tableStaticLayer, acx, ly, lw - 2f, 18f, rankCols[fi],
+                true, false, 9f);
+            Label(tableStaticLayer, rankNames[fi], 11f, Color.white, acx, ly,
+                lw, 18);
         }
     }
 
@@ -1039,10 +1833,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         Vector2 center = PlayedCenter(seat);
         if (passFlag[seat])
         {
-            Panel(tableStaticLayer, center.x, center.y, 64f, 34f,
-                new Color(0f, 0f, 0f, 0.42f));
-            Label(tableStaticLayer, "不出", 17, WithA(Cream, 0.9f),
-                center.x, center.y, 64, 30);
+            float tw = MeasureText("不出", 17f) + 32f;
+            Panel(tableStaticLayer, center.x, center.y, tw, 34f,
+                WithA(Cream, 0.35f), true, false, 17f);
+            Panel(tableStaticLayer, center.x, center.y, tw - 2f, 32f,
+                new Color(0f, 0f, 0f, 0.42f), true, false, 16f);
+            Label(tableStaticLayer, "不出", 17f, WithA(Cream, 0.9f),
+                center.x, center.y, tw, 30);
             return;
         }
         var cards = playedCards[seat];
@@ -1050,10 +1847,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             if (finished.Contains(seat))
             {
-                Panel(tableStaticLayer, center.x, center.y, 72f, 30f,
-                    new Color(0f, 0f, 0f, 0.42f));
-                Label(tableStaticLayer, "已出完", 15, GoldLight,
-                    center.x, center.y, 72, 28);
+                float tw2 = MeasureText("已出完", 15f) + 28f;
+                Panel(tableStaticLayer, center.x, center.y, tw2, 30f,
+                    WithA(Gold, 0.55f), true, false, 15f);
+                Panel(tableStaticLayer, center.x, center.y, tw2 - 2f, 28f,
+                    new Color(0f, 0f, 0f, 0.42f), true, false, 14f);
+                Label(tableStaticLayer, "已出完", 15f, GoldLight,
+                    center.x, center.y, tw2, 28);
             }
             return;
         }
@@ -1071,11 +1871,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         string label = comboName[seat] ?? "";
         if (label != "")
         {
-            float tw = label.Length * 12f + 20f;
-            float ly = center.y - 8f + ch / 2f + 6f;
+            float tw = MeasureText(label, 11.5f) + 16f;
+            float ly = center.y + ch / 2f - 5f + 9.5f; // 中心 y+30.1
             Panel(tableStaticLayer, center.x, ly, tw, 19f,
-                new Color(0f, 0f, 0f, 0.4f));
-            Label(tableStaticLayer, label, 11, GoldLight, center.x, ly,
+                new Color(0f, 0f, 0f, 0.4f), true, false, 9.5f);
+            Label(tableStaticLayer, label, 11.5f, GoldLight, center.x, ly,
                 tw, 17);
         }
     }
@@ -1086,35 +1886,76 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         Color barCol = btnStyle == "esport"
             ? new Color(0.04f, 0.03f, 0.10f, 0.80f)
             : new Color(0.02f, 0.10f, 0.08f, 0.78f);
-        Panel(tableStaticLayer, W / 2f, barCy + 2f, W, 50f, barCol, false);
+        // 背景 y=SafeH-48 高50，金线在顶部
+        Panel(tableStaticLayer, W / 2f, barCy, W, 50f, barCol, false);
         Panel(tableStaticLayer, W / 2f, SafeH - 48f, W, 1f,
-            WithA(StyleRing(), 0.45f), false);
+            btnStyle == "esport" ? new Color(0.20f, 0.85f, 1.0f, 0.55f)
+                : WithA(Gold, 0.45f), false);
         SeatBadge(0, new Vector2(safeM + 59f, barCy), true);
 
-        // 花色按钮：一键选该花色同花顺，有则彩色金边、无则灰
+        // 花色按钮：一键选该花色同花顺；环厚3.5 芯d35，有同花顺光晕r24.5，
+        // 非己方回合 alpha0.75，发牌期按可用着色
         string[] suits = { "♠", "♥", "♣", "♦" };
         float sx = W / 2f - (42f * 4f + 10f * 3f) / 2f;
+        float suitAlpha = IsMyTurn ? 1f : 0.75f;
         for (int i = 0; i < 4; i++)
         {
             string suit = suits[i];
-            bool has = phase != "dealing" &&
-                GuandanEngine.SuitSflushAvailable(Hand, suit, roundLevel);
+            bool has = GuandanEngine.SuitSflushAvailable(Hand, suit,
+                roundLevel);
             bool red = suit == "♥" || suit == "♦";
-            Color ring = has ? Gold : new Color(0.35f, 0.38f, 0.43f);
-            Color core = has ? StyleCore() : new Color(0.10f, 0.12f, 0.17f);
+            float ccx = sx + i * 52f + 21f;
+            Color ringCol = has
+                ? (btnStyle == "esport" ? Neon : Gold)
+                : new Color(0.35f, 0.38f, 0.43f);
+            Color coreCol = !has ? new Color(0.10f, 0.12f, 0.17f)
+                : btnStyle == "esport" ? new Color(0.05f, 0.07f, 0.16f)
+                : new Color(0.05f, 0.34f, 0.25f);
+            Color glowCol = btnStyle == "esport"
+                ? new Color(0.72f, 0.30f, 1.0f, 0.32f * suitAlpha)
+                : new Color(1.0f, 0.78f, 0.25f, 0.28f * suitAlpha);
+            var sh = Panel(tableStaticLayer, ccx, barCy + 3f, 42f, 42f,
+                new Color(0f, 0f, 0f, 0.40f * suitAlpha), true, false, 21f);
+            sh.sprite = circleSprite;
+            if (has)
+            {
+                var glow = Panel(tableStaticLayer, ccx, barCy, 49f, 49f,
+                    glowCol, true, false, 24.5f);
+                glow.sprite = circleSprite;
+            }
+            var ringGo = new GameObject("SuitBtn", typeof(RectTransform),
+                typeof(Image), typeof(Button));
+            ringGo.transform.SetParent(tableStaticLayer, false);
+            Place(ringGo, ccx, barCy, 42f, 42f);
+            var ringImg = ringGo.GetComponent<Image>();
+            ringImg.sprite = circleSprite;
+            ringImg.color = WithA(ringCol, suitAlpha);
+            var core = PanelIn(ringGo.transform, 0, 0, 35f, 35f,
+                WithA(coreCol, suitAlpha), true, 17.5f);
+            core.sprite = circleSprite;
             Color fg = has
                 ? (red ? new Color(1.0f, 0.36f, 0.42f) : Cream)
-                : new Color(0.42f, 0.45f, 0.50f);
-            CircleBtn(tableStaticLayer, suit, sx + i * 52f + 21f, barCy,
-                42f, ring, core, fg, 20, () => SuitPick(suit));
+                : new Color(0.42f, 0.45f, 0.50f, suitAlpha);
+            LabelIn(ringGo.transform, suit, 20f, fg, 0, 0, 42, 42);
+            var sbtn = ringGo.GetComponent<Button>();
+            sbtn.targetGraphic = ringImg;
+            sbtn.transition = Selectable.Transition.None;
+            string captured = suit;
+            sbtn.onClick.AddListener(() => SuitPick(captured));
+            ringGo.AddComponent<PressScale>().Scale = 0.94f;
         }
 
-        // 右下：托管 + 理牌/还原
-        Btn(tableStaticLayer, trustee ? "托管中" : "托管",
-            W - safeM - 12f - 132f, barCy, 72f, 36f, trustee, 14,
-            () => SetTrustee(!trustee));
-        Btn(tableStaticLayer, grouped ? "还原" : "理牌",
-            W - safeM - 12f - 52f, barCy, 72f, 36f, false, 14, SortToggle);
+        // 右下：托管 + 理牌/还原（宽=实测+30，右缘 W-safeM-12，字14.5）
+        string trusteeLabel = trustee ? "托管中" : "托管";
+        string sortLabel = grouped ? "还原" : "理牌";
+        float tw1 = MeasureText(trusteeLabel, 14.5f) + 30f;
+        float tw2 = MeasureText(sortLabel, 14.5f) + 30f;
+        float rightEdge = W - safeM - 12f;
+        Btn(tableStaticLayer, trusteeLabel,
+            rightEdge - tw2 - 8f - tw1 / 2f, barCy, tw1, 36f, trustee,
+            14.5f, () => SetTrustee(!trustee));
+        Btn(tableStaticLayer, sortLabel,
+            rightEdge - tw2 / 2f, barCy, tw2, 36f, false, 14.5f, SortToggle);
     }
 
     // ------------------------------------------------------------ 手牌
@@ -1346,20 +2187,25 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float posY = HandTop() - (grouped ? 84f : 52f);
         float bw = 128f * scale;
         float bh = 54f * scale;
-        int fs = Mathf.RoundToInt(21f * scale);
+        float fs = 21f * scale;
         bool canPass = lastPlaySeat >= 0 && lastPlaySeat != 0;
         if (noBeat)
         {
-            Btn(actionLayer, "不出", W / 2f + 64f * scale, posY, bw, bh,
-                false, fs, () => { SndHaptic(); PassMine(); }, true);
+            // 无牌可管：时钟中心-70*scale，不出中心+32*scale
+            Btn(actionLayer, "不出", W / 2f + 32f * scale, posY, bw, bh,
+                false, fs, () => { SndHaptic(); PassMine(); }, true, "cross");
             return;
         }
+        // 首出不出 dim 禁用；出牌不可出 dim 禁用；图标 cross/bulb/card
         Btn(actionLayer, "不出", W / 2f - 172f * scale, posY, bw, bh,
-            false, fs, () => { SndHaptic(); PassMine(); }, true);
+            false, fs, () => { SndHaptic(); PassMine(); }, canPass, "cross",
+            !canPass);
         Btn(actionLayer, "提示", W / 2f + 32f * scale, posY, bw, bh,
-            false, fs, Hint);
+            false, fs, Hint, true, "bulb");
+        bool canPlay = CanPlaySelected();
         Btn(actionLayer, "出牌", W / 2f + 172f * scale, posY, bw, bh,
-            false, fs, () => { SndHaptic(); PlayMine(); }, CanPlaySelected());
+            false, fs, () => { SndHaptic(); PlayMine(); }, canPlay, "card",
+            !canPlay);
     }
 
     private Vector2 ClockPos(int seat)
@@ -1368,14 +2214,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         switch (seat)
         {
             case 1:
-                return new Vector2(safeM + 68f + 82f, SafeH * 0.34f);
+            {
+                Vector2 c = SeatCenter(1);
+                return new Vector2(c.x + BadgeHalfW(1) + 6f + 26f, c.y);
+            }
             case 2:
-                return new Vector2(W / 2f, 90f);
+            {
+                Vector2 c = SeatCenter(2);
+                return new Vector2(c.x, c.y + 56f); // 已出完时 y=100
+            }
             case 3:
-                return new Vector2(W - safeM - 68f - 82f, SafeH * 0.34f);
+            {
+                Vector2 c = SeatCenter(3);
+                return new Vector2(c.x - BadgeHalfW(3) - 6f - 26f, c.y);
+            }
             default:
                 if (IsMyTurn)
-                    return new Vector2(W / 2f - 64f * scale,
+                    return new Vector2(W / 2f - 70f * scale,
                         HandTop() - (grouped ? 84f : 52f));
                 return new Vector2(W / 2f - 96f, HandTop() - 62f);
         }
@@ -1387,46 +2242,87 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         clockRoot = null;
         clockFill = null;
         clockText = null;
+        clockGlow = null;
+        clockAlarmParts.Clear();
         if (state != "table" || overlay != "") return;
         if (phase != "my" && phase != "ai") return;
+        if (trustee && currentSeat == 0) return; // 托管不画己方时钟
         float scale = setScale / 100f;
         float size = 52f * scale;
         Vector2 pos = ClockPos(currentSeat);
 
-        clockRoot = new GameObject("Clock", typeof(RectTransform),
-            typeof(Image));
+        clockRoot = new GameObject("Clock", typeof(RectTransform));
         clockRoot.transform.SetParent(clockLayer, false);
         Place(clockRoot, pos.x, pos.y, size, size);
-        var bg = clockRoot.GetComponent<Image>();
-        bg.sprite = circleSprite;
-        bg.color = Navy;
-        bg.raycastTarget = false;
+        var root = clockRoot.transform;
 
+        // 阴影/光晕（≤5 红，平时金0.4）
+        clockGlow = PanelIn(root, 0, 2f, size, size, WithA(Gold, 0.4f),
+            true, size / 2f);
+        clockGlow.sprite = circleSprite;
+        // 外金圈 alpha0.35 厚1.6*scale
+        var outer = PanelIn(root, 0, 0, size, size, WithA(Gold, 0.35f),
+            true, size / 2f);
+        outer.sprite = circleSprite;
+        // 深蓝渐变底（圆裁）
+        float gradD = size - 3.2f * scale;
+        var maskGo = new GameObject("ClockMask", typeof(RectTransform),
+            typeof(Image), typeof(Mask));
+        maskGo.transform.SetParent(root, false);
+        PlaceIn(maskGo, 0, 0, gradD, gradD);
+        var maskImg = maskGo.GetComponent<Image>();
+        maskImg.sprite = circleSprite;
+        maskImg.raycastTarget = false;
+        maskGo.GetComponent<Mask>().showMaskGraphic = false;
+        GradPanelIn(maskGo.transform, 0, 0, gradD, gradD, NavyLight,
+            NavyDeep, gradD / 2f);
+        // 进度环轨道（金0.22，环宽4*scale）
+        var track = PanelIn(root, 0, 0, size - 3f * scale,
+            size - 3f * scale, WithA(Gold, 0.22f), true, size / 2f);
+        track.sprite = circleSprite;
+        // 进度填充（顺时针，顶部起）
         var fillGo = new GameObject("ClockFill", typeof(RectTransform),
             typeof(Image));
-        fillGo.transform.SetParent(clockRoot.transform, false);
-        PlaceIn(fillGo, 0, 0, size - 4f, size - 4f);
+        fillGo.transform.SetParent(root, false);
+        PlaceIn(fillGo, 0, 0, size - 3f * scale, size - 3f * scale);
         clockFill = fillGo.GetComponent<Image>();
         clockFill.sprite = circleSprite;
         clockFill.type = Image.Type.Filled;
         clockFill.fillMethod = Image.FillMethod.Radial360;
         clockFill.fillOrigin = (int)Image.Origin360.Top;
-        clockFill.fillClockwise = false;
+        clockFill.fillClockwise = true;
         clockFill.color = Gold;
         clockFill.raycastTarget = false;
-
-        var coreGo = new GameObject("ClockCore", typeof(RectTransform),
-            typeof(Image));
-        coreGo.transform.SetParent(clockRoot.transform, false);
-        PlaceIn(coreGo, 0, 0, size - 13f, size - 13f);
-        var core = coreGo.GetComponent<Image>();
+        // 芯（盖住填充中心，留环宽4*scale）
+        var core = PanelIn(root, 0, 0, size - 11f * scale,
+            size - 11f * scale, NavyDeep, true, size / 2f);
         core.sprite = circleSprite;
-        core.color = NavyDeep;
-        core.raycastTarget = false;
-
-        clockText = LabelIn(clockRoot.transform, "15",
-            Mathf.RoundToInt(20f * scale), Cream, 0, 2f, size, size,
-            TextAnchor.MiddleCenter, true);
+        // 闹钟图标（y-11*scale，10*scale）
+        float ay = -11f * scale;
+        float ad = 10f * scale;
+        var alarmRing = PanelIn(root, 0, ay, ad, ad, Gold, true, ad / 2f);
+        alarmRing.sprite = circleSprite;
+        clockAlarmParts.Add(alarmRing);
+        var alarmHole = PanelIn(root, 0, ay, ad - 3.6f * scale,
+            ad - 3.6f * scale, NavyDeep, true, ad / 2f);
+        alarmHole.sprite = circleSprite;
+        var handV = PanelIn(root, 0, ay - 1.6f * scale, 1.6f * scale,
+            3.7f * scale, Gold, false);
+        clockAlarmParts.Add(handV);
+        var handD = PanelIn(root, 1.5f * scale, ay + 0.7f * scale,
+            3.4f * scale, 1.6f * scale, Gold, false);
+        handD.transform.localRotation = Quaternion.Euler(0, 0, -40f);
+        clockAlarmParts.Add(handD);
+        foreach (float sgn in new[] { -1f, 1f })
+        {
+            var bell = PanelIn(root, sgn * 5.5f * scale, ay - 5.5f * scale,
+                3.4f * scale, 2f * scale, Gold, false);
+            bell.transform.localRotation =
+                Quaternion.Euler(0, 0, sgn * 45f);
+            clockAlarmParts.Add(bell);
+        }
+        clockText = LabelIn(root, "15", 20f * scale, Cream, 0, 8f * scale,
+            size, size * 0.6f);
         UpdateClockVisual();
     }
 
@@ -1439,6 +2335,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         clockFill.color = urgent ? Color.red : Gold;
         clockText.text = Mathf.CeilToInt(v).ToString();
         clockText.color = urgent ? new Color(1f, 0.45f, 0.42f) : Cream;
+        if (clockGlow != null)
+            clockGlow.color = urgent
+                ? new Color(1f, 0.1f, 0.1f, 0.5f) : WithA(Gold, 0.4f);
+        foreach (var part in clockAlarmParts)
+            if (part != null) part.color = urgent ? Color.red : Gold;
+        // ≤5 红环脉冲：偶数秒放大 1.09
+        float s = urgent && Mathf.CeilToInt(v) % 2 == 0 ? 1.09f : 1f;
+        clockRoot.transform.localScale = new Vector3(s, s, 1f);
     }
 
     // ------------------------------------------------------------ 气泡/特效
@@ -1467,12 +2371,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             string text = bubbleText[seat];
             if (string.IsNullOrEmpty(text) || time > bubbleUntil[seat])
                 continue;
-            float w = text.Length * 14f + 24f;
+            float w = MeasureText(text, 13.5f) + 24f;
             Vector2 pos = positions[seat];
             if (seat == 2)
                 pos.x = Mathf.Max(pos.x, W / 2f + 40f + w / 2f);
-            Panel(bubbleLayer, pos.x, pos.y, w, 27f, Color.white);
-            Label(bubbleLayer, text, 13, new Color(0.12f, 0.14f, 0.20f),
+            Panel(bubbleLayer, pos.x, pos.y, w, 27f, Gold,
+                true, false, 13.5f);
+            Panel(bubbleLayer, pos.x, pos.y, w - 3.2f, 27f - 3.2f,
+                Color.white, true, false, 11.9f);
+            Label(bubbleLayer, text, 13.5f, new Color(0.12f, 0.14f, 0.20f),
                 pos.x, pos.y, w - 8f, 24);
         }
     }
@@ -1593,7 +2500,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         Clear(fxLayer);
         Clear(dealLayer);
         dealBacks.Clear();
-        firstMarkRoot = null;
+        if (firstMarkObj != null)
+        {
+            Destroy(firstMarkObj);
+            firstMarkObj = null;
+            firstMarkRoot = null;
+        }
         BuildHome();
     }
 
@@ -1696,18 +2608,118 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             back.SetActive(false);
             dealBacks.Add(back.GetComponent<RectTransform>());
         }
-        // 首出徽章（发牌 2.48s 后右上滑入，这里简化为淡入显示）
-        firstMarkRoot = Panel(dealLayer, W - safeM - 64f, 92f, 98f, 46f,
-            StyleRing()).gameObject;
-        var inner = PanelIn(firstMarkRoot.transform, 0, 0, 95f, 43f,
-            StyleCore());
-        inner.raycastTarget = false;
-        LabelIn(firstMarkRoot.transform, "首 出", 17, StyleFg(), 12f, -8f,
-            70, 20, TextAnchor.MiddleCenter, true);
-        LabelIn(firstMarkRoot.transform,
-            firstMarkSeat >= 0 ? names[firstMarkSeat] : "", 11, StyleFg(),
-            12f, 10f, 70, 16);
-        firstMarkRoot.SetActive(false);
+    }
+
+    // 首出徽章（照 Godot _draw_first_mark）：宽98 中心(w-safeM-64,92)，
+    // 整局保留到首出/过牌（firstMarkSeat 清 -1 时消失），箭头圆+星+呼吸
+    private void RefreshFirstMark()
+    {
+        if (firstMarkObj != null)
+        {
+            firstMarkObj.SetActive(false);
+            Destroy(firstMarkObj);
+            firstMarkObj = null;
+            firstMarkRoot = null;
+            firstMarkInner = null;
+            firstMarkGroup = null;
+            firstMarkGlow = null;
+            firstMarkStars.Clear();
+        }
+        if (state != "table" || firstMarkSeat < 0 ||
+            phase == "settlement") return;
+        firstMarkAccent = btnStyle == "esport" ? Neon : Gold;
+        var root = new GameObject("FirstMark", typeof(RectTransform));
+        root.transform.SetParent(tableLayer, false);
+        Full(root);
+        root.transform.SetSiblingIndex(
+            clockLayer.GetSiblingIndex() + 1);
+        firstMarkObj = root;
+        var inner = new GameObject("FirstMarkInner", typeof(RectTransform),
+            typeof(CanvasGroup));
+        inner.transform.SetParent(root.transform, false);
+        Place(inner, W - safeM - 64f, 92f, 98f, 46f);
+        firstMarkInner = inner.GetComponent<RectTransform>();
+        firstMarkGroup = inner.GetComponent<CanvasGroup>();
+        firstMarkRoot = inner;
+        var t = inner.transform;
+        firstMarkGlow = PanelIn(t, 0, 0, 104f, 52f,
+            WithA(firstMarkAccent, 0.14f), true, 18f);
+        InfoPanelIn(t, 0, 0, 98f, 46f);
+        // 箭头圆（中心 dx=-24，r15）
+        var ringC = PanelIn(t, -24f, 0, 30f, 30f,
+            new Color(1.0f, 0.95f, 0.75f), true, 15f);
+        ringC.sprite = circleSprite;
+        var disc = PanelIn(t, -24f, 0, 27.2f, 27.2f, firstMarkAccent,
+            true, 13.6f);
+        disc.sprite = circleSprite;
+        Vector2[] dirs =
+        {
+            new Vector2(-0.7f, 0.7f), new Vector2(-1f, 0f),
+            new Vector2(-0.7f, -0.7f), new Vector2(0f, 1f),
+        };
+        Vector2 d = dirs[Mathf.Clamp(firstMarkSeat, 0, 3)];
+        var arrowCol = new Color(0.35f, 0.20f, 0f);
+        float ang = Mathf.Atan2(-d.y, d.x) * Mathf.Rad2Deg;
+        var shaft = PanelIn(t, -24f + d.x * 0.5f, d.y * 0.5f, 15f, 2.6f,
+            arrowCol, true, 1.3f);
+        shaft.transform.localRotation = Quaternion.Euler(0, 0, ang);
+        var head = PanelIn(t, -24f + d.x * 9f, d.y * 9f, 9f, 11f,
+            arrowCol, false);
+        head.sprite = DiamondSprite();
+        head.type = Image.Type.Simple;
+        head.transform.localRotation = Quaternion.Euler(0, 0, ang - 90f);
+        // 文字左对齐（左缘 dx=-2）
+        LabelInLeft(t, "首 出", 17f, StyleFg(), -2f, -8f);
+        LabelInLeft(t, names[firstMarkSeat], 11f,
+            WithA(StyleFg(), 0.92f), -2f, 10f);
+        // 七颗呼吸星
+        float[,] starPts =
+        {
+            { -52f, -22f }, { -30f, -30f }, { 6f, -32f }, { 40f, -26f },
+            { 54f, -4f }, { 34f, 26f }, { -44f, 24f },
+        };
+        for (int i = 0; i < 7; i++)
+        {
+            var star = LabelIn(t, "★", 9f, WithA(firstMarkAccent, 0.6f),
+                starPts[i, 0], starPts[i, 1], 14f, 14f);
+            firstMarkStars.Add(star);
+        }
+        UpdateFirstMarkAnim();
+    }
+
+    private void UpdateFirstMarkAnim()
+    {
+        if (firstMarkObj == null || firstMarkInner == null) return;
+        bool show = phase != "dealing" || dealT >= 2.48f;
+        if (firstMarkObj.activeSelf != show)
+            firstMarkObj.SetActive(show);
+        if (!show) return;
+        float enter = phase == "dealing"
+            ? Mathf.Clamp01((dealT - 2.48f) / 0.48f) : 1f;
+        float t = 1f - enter;
+        float e = 1f - 2.70158f * t * t * t + 1.70158f * t * t;
+        // easeOutBack 入场：右滑入 + 弹跳缩放 + 轻旋回正
+        float baseX = (W - safeM - 64f) - W / 2f;
+        float baseY = H / 2f - 92f;
+        firstMarkInner.anchoredPosition =
+            new Vector2(baseX + 52f * (1f - e), baseY);
+        float sc = Mathf.Lerp(0.3f, 1f, e);
+        firstMarkInner.localScale = new Vector3(sc, sc, 1f);
+        firstMarkInner.localRotation =
+            Quaternion.Euler(0, 0, -8f * (1f - e));
+        if (firstMarkGroup != null)
+            firstMarkGroup.alpha = Mathf.Clamp01(enter * 3f);
+        float pulse = 0.5f + 0.5f * Mathf.Sin(time * 6f);
+        if (firstMarkGlow != null)
+            firstMarkGlow.color =
+                WithA(firstMarkAccent, 0.10f + 0.08f * pulse);
+        for (int i = 0; i < firstMarkStars.Count; i++)
+        {
+            if (firstMarkStars[i] == null) continue;
+            float a = 0.3f + 0.7f *
+                Mathf.Abs(Mathf.Sin(time * 4.2f + i * 0.9f));
+            firstMarkStars[i].color = WithA(firstMarkAccent, a);
+        }
     }
 
     private void FinishDeal()
@@ -1718,7 +2730,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             counts[seat] = hands[seat].Count;
         Clear(dealLayer);
         dealBacks.Clear();
-        firstMarkRoot = null;
         broadcast = (pendingNote != "" ? pendingNote + " · " : "") +
             names[pendingLeader] + " 先出牌。本局打 " +
             GuandanEngine.RankText(roundLevel) + "，红桃 " +
@@ -1747,14 +2758,29 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float pw = Mathf.Min(520f, W - 48f);
         float ph = 18f + 30f + 8f + lines.Count * 22f + 18f;
         float cy = SafeH * 0.44f;
-        Panel(fxLayer, W / 2f, cy, pw, ph, WithA(Gold, 0.9f));
-        Panel(fxLayer, W / 2f, cy, pw - 3f, ph - 3f,
-            new Color(NavyLight.r, NavyLight.g, NavyLight.b, 0.96f));
-        Label(fxLayer, "进贡", 22, GoldLight, W / 2f,
-            cy - ph / 2f + 33f, pw - 40f, 28,
-            TextAnchor.MiddleCenter, true);
+        var root = new GameObject("TributePanel", typeof(RectTransform),
+            typeof(CanvasGroup));
+        root.transform.SetParent(fxLayer, false);
+        Full(root);
+        tributeGroup = root.GetComponent<CanvasGroup>();
+        tributeGroup.alpha = 1f;
+        var t = root.transform;
+        // 阴影 + 深蓝渐变（半径22）+ 金边1.8 + 内线
+        Panel(t, W / 2f, cy + 10f, pw, ph, new Color(0f, 0f, 0f, 0.55f),
+            true, false, 22f);
+        Panel(t, W / 2f, cy, pw, ph, WithA(Gold, 0.9f), true, false, 22f);
+        GradPanel(t, W / 2f, cy, pw - 3.6f, ph - 3.6f,
+            new Color(NavyLight.r, NavyLight.g, NavyLight.b, 0.96f),
+            new Color(NavyDeep.r, NavyDeep.g, NavyDeep.b, 0.96f), 20.2f);
+        Panel(t, W / 2f, cy, pw - 10f, ph - 10f,
+            WithA(GoldLight, 0.35f), true, false, 18f);
+        GradPanel(t, W / 2f, cy, pw - 12f, ph - 12f,
+            new Color(NavyLight.r, NavyLight.g, NavyLight.b, 0.96f),
+            new Color(NavyDeep.r, NavyDeep.g, NavyDeep.b, 0.96f), 17f);
+        Label(t, "进贡", 22f, GoldLight, W / 2f,
+            cy - ph / 2f + 33f, pw - 40f, 28);
         for (int i = 0; i < lines.Count; i++)
-            Label(fxLayer, lines[i], 15, Cream, W / 2f,
+            Label(t, lines[i], 15.5f, Cream, W / 2f,
                 cy - ph / 2f + 66f + i * 22f, pw - 40f, 20);
     }
 
@@ -2249,6 +3275,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 浮层（设置/规则/结算）
     private void OpenOverlay(string name)
     {
+        settingsScrollY = 0f;
+        settingsContentRt = null;
         overlay = name;
         BuildOverlay();
         RefreshAction();
@@ -2270,6 +3298,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void BuildOverlay()
     {
+        // 设置页内部重建（开关/风格/背景）保留滚动位置
+        if (overlay == "settings" && settingsContentRt != null)
+            settingsScrollY = settingsContentRt.anchoredPosition.y;
         Clear(overlayLayer);
         // 遮罩（吃点击，防点穿到牌桌）
         var dim = Panel(overlayLayer, W / 2f, H / 2f, W, H,
@@ -2280,54 +3311,94 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         else if (overlay == "lan") BuildLanLobby();
     }
 
-    private void OverlayPanel(float pw, float ph, string title)
+    // 面板标题头（照 Godot _panel_header：饰线 + ◆ + 24 标题 + ◆）
+    private void PanelHeader(float panelLeft, float panelTop, float pw,
+        string title)
     {
-        float cy = SafeH / 2f;
-        Panel(overlayLayer, W / 2f, cy, pw, ph, Gold);
-        Panel(overlayLayer, W / 2f, cy, pw - 3f, ph - 3f,
-            new Color(0.03f, 0.10f, 0.20f, 0.97f));
-        Label(overlayLayer, "◆ " + title + " ◆", 24, GoldLight,
-            W / 2f, cy - ph / 2f + 29f, 320, 32,
-            TextAnchor.MiddleCenter, true);
+        float hy = panelTop + 31f;
+        float tw = MeasureText(title, 24f);
+        float cx = panelLeft + pw / 2f;
+        float segL = cx - tw / 2f - 34f - (panelLeft + 28f);
+        float segR = panelLeft + pw - 28f - (cx + tw / 2f + 34f);
+        if (segL > 20f)
+            Ornament(overlayLayer, panelLeft + 28f + segL / 2f, hy, segL,
+                true);
+        if (segR > 20f)
+            Ornament(overlayLayer, cx + tw / 2f + 34f + segR / 2f, hy,
+                segR, false);
+        Label(overlayLayer, "◆", 10f, Gold, cx - tw / 2f - 18f, hy, 16, 14);
+        Label(overlayLayer, title, 24f, GoldLight, cx, hy, tw + 8f, 32);
+        Label(overlayLayer, "◆", 10f, Gold, cx + tw / 2f + 18f, hy, 16, 14);
     }
 
     private void BuildSettings()
     {
+        // 遮罩压住首页漂浮牌
+        var dim2 = Panel(overlayLayer, W / 2f, H / 2f, W, H,
+            new Color(0.01f, 0.08f, 0.12f, 0.55f), false, true);
+        dim2.raycastTarget = true;
         float pw = Mathf.Min(800f, W - 48f);
-        float ph = Mathf.Min(532f, SafeH - 8f);
-        OverlayPanel(pw, ph, "设置");
-        float cy0 = SafeH / 2f - ph / 2f;
-        float ix = W / 2f - pw / 2f + 18f;
+        float ph = Mathf.Min(470f, SafeH - 24f);
+        float panelLeft = W / 2f - pw / 2f;
+        float panelTop = SafeH / 2f - ph / 2f;
+        float ix = panelLeft + 18f;
         float iw = pw - 36f;
-        float y = cy0 + 14f + 30f + 10f + 2f;
+        // 面板半径30：金边 + 深蓝底 + 内白线
+        Panel(overlayLayer, W / 2f, SafeH / 2f, pw, ph,
+            new Color(1.0f, 0.88f, 0.50f, 0.95f), true, false, 30f);
+        Panel(overlayLayer, W / 2f, SafeH / 2f, pw - 3f, ph - 3f,
+            new Color(0.03f, 0.10f, 0.20f, 0.97f), true, false, 28.5f);
+        Panel(overlayLayer, W / 2f, SafeH / 2f, pw - 4f, ph - 4f,
+            new Color(1f, 1f, 1f, 0.14f), true, false, 28f);
+        Panel(overlayLayer, W / 2f, SafeH / 2f, pw - 6f, ph - 6f,
+            new Color(0.03f, 0.10f, 0.20f, 0.97f), true, false, 27f);
+
+        // 滚动内容（照 Godot _settings_metrics，内容高约662）
+        float colW = (iw - 28f - 24f) / 4f;
+        float thumbH = colW * 9f / 16f;
+        float cellH = thumbH + 18f;
+        float gridH = cellH * 2f + 8f;
+        float bgH = 12f + 32f + 8f + gridH + 12f;
+        float contentH = 4f + 114f + 10f + 52f + 10f + 52f + 10f + 62f +
+            bgH + 10f + 30f;
+        float viewTop = panelTop + 54f;
+        float viewH = ph - 120f;
+        Transform content = MakeScrollView(overlayLayer, W / 2f,
+            viewTop + viewH / 2f, iw, viewH, contentH);
+        settingsContentRt = content.GetComponent<RectTransform>();
+        if (settingsScrollY > 0f)
+            settingsContentRt.anchoredPosition = new Vector2(0f,
+                Mathf.Min(settingsScrollY,
+                    Mathf.Max(0f, contentH - viewH)));
+        float y = H / 2f - contentH / 2f + 2f; // 内容顶 +2
 
         // 四个开关（两列）
-        float colW = (iw - 10f) / 2f;
-        SettingToggle(ix + colW / 2f, y + 26f, colW, "背景音乐",
-            "牌桌背景乐", setBgm, v => { setBgm = v; SaveSettings(); StartBgm(); });
-        SettingToggle(ix + colW + 10f + colW / 2f, y + 26f, colW,
-            "音效与人物语音", "出牌与台词", setSfx,
-            v => { setSfx = v; SaveSettings(); LanSyncSound(); SndClick(); SndHaptic(); });
+        float toggleColW = (iw - 10f) / 2f;
+        SettingToggle(content, ix + toggleColW / 2f, y + 26f, toggleColW,
+            "背景音乐", "牌桌背景乐", "speaker", setBgm,
+            v => { setBgm = v; SaveSettings(); StartBgm(); });
+        SettingToggle(content, ix + toggleColW + 10f + toggleColW / 2f,
+            y + 26f, toggleColW, "音效与人物语音", "出牌与台词", "speaker",
+            setSfx, v => { setSfx = v; SaveSettings(); LanSyncSound(); SndClick(); SndHaptic(); });
         y += 62f;
-        SettingToggle(ix + colW / 2f, y + 26f, colW, "显示帧率",
-            "左上角帧数", setFps, v =>
+        SettingToggle(content, ix + toggleColW / 2f, y + 26f, toggleColW,
+            "显示帧率", "左上角帧数", "doc", setFps, v =>
             {
                 setFps = v;
                 SaveSettings();
                 if (fpsText != null) fpsText.gameObject.SetActive(v);
             });
-        SettingToggle(ix + colW + 10f + colW / 2f, y + 26f, colW,
-            "震动反馈", "按钮触感", setVib, v => { setVib = v; SaveSettings(); LanSyncSound(); SndClick(); if (v) SndHaptic(60); });
+        SettingToggle(content, ix + toggleColW + 10f + toggleColW / 2f,
+            y + 26f, toggleColW, "震动反馈", "按钮触感", "wifi", setVib,
+            v => { setVib = v; SaveSettings(); LanSyncSound(); SndClick(); if (v) SndHaptic(60); });
         y += 62f;
 
         // 按钮风格两段式
-        Panel(overlayLayer, W / 2f, y + 26f, iw, 52f,
-            new Color(1f, 1f, 1f, 0.06f));
-        Label(overlayLayer, "按钮风格", 16, Cream, ix + 56f + 60f, y + 19f,
-            220, 20, TextAnchor.MiddleLeft);
-        Label(overlayLayer, "首页 · 对局按钮 · 首出 · 信息框", 11,
-            WithA(Cream, 0.6f), ix + 56f + 110f, y + 38f, 320, 16,
-            TextAnchor.MiddleLeft);
+        GlassRow(content, W / 2f, y + 26f, iw, 52f);
+        SettingsIcon(content, ix + 30f, y + 26f, "card");
+        LabelLeft(content, "按钮风格", 16f, Cream, ix + 56f, y + 19f);
+        LabelLeft(content, "首页 · 对局按钮 · 首出 · 信息框", 11f,
+            WithA(Cream, 0.6f), ix + 56f, y + 38f);
         float segW = 118f;
         float segX = ix + iw - 14f - segW * 2f - 8f;
         string[] styles = { "guofeng", "esport" };
@@ -2337,21 +3408,42 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             string sid = styles[i];
             bool sel = btnStyle == sid;
             float scx = segX + i * (segW + 8f) + segW / 2f;
-            Color core = sid == "guofeng" ? Jade : EsportCore;
-            Color ring = sid == "guofeng" ? Gold : Neon;
-            Color fg = sid == "guofeng"
-                ? GoldLight : new Color(0.75f, 0.95f, 1.0f);
             var go = new GameObject("StyleSeg", typeof(RectTransform),
                 typeof(Image), typeof(Button));
-            go.transform.SetParent(overlayLayer, false);
+            go.transform.SetParent(content, false);
             Place(go, scx, y + 26f, segW, 34f);
             var img = go.GetComponent<Image>();
-            img.sprite = roundedSprite;
-            img.type = Image.Type.Sliced;
-            img.color = WithA(ring, sel ? 1f : 0.45f);
-            PanelIn(go.transform, 0, 0, segW - 3f, 31f, WithA(core, sel ? 1f : 0.6f));
-            LabelIn(go.transform, styleNames[i], 14, WithA(fg, sel ? 1f : 0.75f),
-                0, 0, segW, 30, TextAnchor.MiddleCenter, sel);
+            if (sid == "guofeng")
+            {
+                img.sprite = RoundedSprite(10f);
+                img.type = Image.Type.Sliced;
+                img.color = sel ? Gold : WithA(Gold, 0.45f);
+                GradPanelIn(go.transform, 0, 0, segW - (sel ? 4f : 2.4f),
+                    34f - (sel ? 4f : 2.4f),
+                    new Color(0.07f, 0.38f, 0.28f, sel ? 1f : 0.55f),
+                    new Color(0.02f, 0.20f, 0.15f, sel ? 1f : 0.55f), 9f);
+                LabelIn(go.transform, styleNames[i], 14f,
+                    sel ? GoldLight : WithA(GoldLight, 0.75f),
+                    0, 0, segW, 30);
+            }
+            else
+            {
+                img.sprite = cutSprite;
+                img.type = Image.Type.Sliced;
+                img.color = WithA(Neon, sel ? 1f : 0.75f);
+                var core = PanelIn(go.transform, 0, 0, segW - 3.6f, 30.4f,
+                    new Color(0.05f, 0.07f, 0.16f, sel ? 1f : 0.82f),
+                    true, 8f);
+                core.sprite = cutSprite;
+                core.type = Image.Type.Sliced;
+                var acc = PanelIn(go.transform, segW / 2f - 10f, 15.2f,
+                    16f, 2.2f,
+                    new Color(0.72f, 0.30f, 1.0f, sel ? 1f : 0.7f), false);
+                acc.transform.localRotation = Quaternion.Euler(0, 0, 45f);
+                LabelIn(go.transform, styleNames[i], 14f,
+                    new Color(0.75f, 0.95f, 1.0f, sel ? 1f : 0.8f),
+                    0, 0, segW, 30);
+            }
             var btn = go.GetComponent<Button>();
             btn.targetGraphic = img;
             btn.transition = Selectable.Transition.None;
@@ -2366,18 +3458,19 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
         y += 62f;
 
-        // 操作组大小滑杆 70–130
-        Panel(overlayLayer, W / 2f, y + 26f, iw, 52f,
-            new Color(1f, 1f, 1f, 0.06f));
-        Label(overlayLayer, "出牌按钮与闹钟大小", 16, Cream,
-            ix + 56f + 80f, y + 19f, 260, 20, TextAnchor.MiddleLeft);
-        Label(overlayLayer, "70% – 130%", 11, WithA(Cream, 0.6f),
-            ix + 56f + 60f, y + 38f, 220, 16, TextAnchor.MiddleLeft);
-        var scaleLabel = Label(overlayLayer,
-            Mathf.RoundToInt(setScale) + "%", 17, GoldLight,
-            ix + iw - 42f, y + 26f, 70, 24);
-        BuildSlider(ix + 330f + (iw - 330f - 110f) / 2f, y + 26f,
-            iw - 330f - 110f, 70f, 130f, setScale, v =>
+        // 操作组大小滑杆 70–130（轨道左 panel+330，宽 panel-440）
+        GlassRow(content, W / 2f, y + 26f, iw, 52f);
+        SettingsIcon(content, ix + 30f, y + 26f, "gear");
+        LabelLeft(content, "出牌按钮与闹钟大小", 16f, Cream, ix + 56f,
+            y + 19f);
+        LabelLeft(content, "70% – 130%", 11f, WithA(Cream, 0.6f),
+            ix + 56f, y + 38f);
+        var scaleLabel = Label(content, Mathf.RoundToInt(setScale) + "%",
+            17f, GoldLight, ix + iw - 42f, y + 26f, 70, 24);
+        float trackLeft = panelLeft + 330f;
+        float trackW = pw - 440f;
+        BuildSlider(content, trackLeft + trackW / 2f, y + 26f, trackW,
+            70f, 130f, setScale, v =>
             {
                 setScale = Mathf.Round(v);
                 scaleLabel.text = Mathf.RoundToInt(setScale) + "%";
@@ -2386,45 +3479,73 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             });
         y += 62f;
 
-        BuildUpdateSettingsRow(overlayLayer, W / 2f, y + 26f, iw);
+        // 检查更新行（Extras 构建）+ 金圈图标
+        BuildUpdateSettingsRow(content, W / 2f, y + 26f, iw);
+        SettingsIcon(content, ix + 30f, y + 26f, "restart");
         y += 62f;
 
         // 牌桌背景 4×2 网格
-        float thumbW = (iw - 28f - 24f) / 4f;
-        float thumbH = thumbW * 9f / 16f;
-        Label(overlayLayer, "牌桌背景", 16, Cream, ix + 56f + 40f, y + 14f,
-            180, 20, TextAnchor.MiddleLeft);
-        Label(overlayLayer, "当前：" + TableBgNames[setBg], 11,
-            WithA(Cream, 0.6f), ix + 56f + 60f, y + 30f, 220, 16,
-            TextAnchor.MiddleLeft);
-        float gridY = y + 44f;
+        GlassRow(content, W / 2f, y + bgH / 2f, iw, bgH);
+        SettingsIcon(content, ix + 30f, y + 28f, "card");
+        LabelLeft(content, "牌桌背景", 16f, Cream, ix + 56f, y + 23f);
+        LabelLeft(content, "当前：" + TableBgNames[setBg], 11f,
+            WithA(Cream, 0.6f), ix + 56f, y + 39f);
+        float gridY = y + 52f;
         for (int i = 0; i < 8; i++)
         {
             int idx = i;
             int col = i % 4;
             int row = i / 4;
-            float tcx = ix + 14f + col * (thumbW + 8f) + thumbW / 2f;
-            float tcy = gridY + row * (thumbH + 22f) + thumbH / 2f;
+            float tcx = ix + 14f + col * (colW + 8f) + colW / 2f;
+            float tcy = gridY + row * (cellH + 8f) + thumbH / 2f;
             bool sel = idx == setBg;
-            Panel(overlayLayer, tcx, tcy, thumbW + 4f, thumbH + 4f,
-                sel ? Gold : WithA(Color.white, 0.22f));
+            Panel(content, tcx, tcy, colW + (sel ? 5f : 2f),
+                thumbH + (sel ? 5f : 2f),
+                sel ? Gold : WithA(Color.white, 0.22f),
+                true, false, 8f);
+            // 缩略图圆角8裁切
+            var maskGo = new GameObject("ThumbMask", typeof(RectTransform),
+                typeof(Image), typeof(Mask), typeof(Button));
+            maskGo.transform.SetParent(content, false);
+            Place(maskGo, tcx, tcy, colW, thumbH);
+            var maskImg = maskGo.GetComponent<Image>();
+            maskImg.sprite = RoundedSprite(8f);
+            maskImg.type = Image.Type.Sliced;
+            maskImg.raycastTarget = true;
+            maskGo.GetComponent<Mask>().showMaskGraphic = false;
             var tex = Tex("TableBgOval" + (idx + 1));
-            GameObject thumbGo;
             if (tex != null)
             {
-                thumbGo = TexImage(overlayLayer, tex, tcx, tcy, thumbW,
-                    thumbH, true).gameObject;
+                var rawGo = new GameObject("Thumb", typeof(RectTransform),
+                    typeof(RawImage));
+                rawGo.transform.SetParent(maskGo.transform, false);
+                PlaceIn(rawGo, 0, 0, colW, thumbH);
+                var raw = rawGo.GetComponent<RawImage>();
+                raw.texture = tex;
+                raw.raycastTarget = false;
+                if (tex.height > 0)
+                {
+                    float texAspect = (float)tex.width / tex.height;
+                    float dstAspect = colW / thumbH;
+                    if (texAspect > dstAspect)
+                    {
+                        float uw = dstAspect / texAspect;
+                        raw.uvRect = new Rect((1f - uw) / 2f, 0f, uw, 1f);
+                    }
+                    else
+                    {
+                        float uh = texAspect / dstAspect;
+                        raw.uvRect = new Rect(0f, (1f - uh) / 2f, 1f, uh);
+                    }
+                }
             }
             else
             {
-                thumbGo = Panel(overlayLayer, tcx, tcy, thumbW, thumbH,
-                    NavyLight).gameObject;
+                PanelIn(maskGo.transform, 0, 0, colW, thumbH, NavyLight,
+                    true, 8f);
             }
-            var raw = thumbGo.GetComponent<RawImage>();
-            if (raw != null) raw.raycastTarget = true;
-            var img = thumbGo.GetComponent<Image>();
-            if (img != null) img.raycastTarget = true;
-            var btn = thumbGo.AddComponent<Button>();
+            var btn = maskGo.GetComponent<Button>();
+            btn.targetGraphic = maskImg;
             btn.transition = Selectable.Transition.None;
             btn.onClick.AddListener(() =>
             {
@@ -2434,16 +3555,62 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 BuildOverlay();
             });
             if (sel)
-                Label(overlayLayer, "✓", 14, GoldLight,
-                    tcx + thumbW / 2f - 11f, tcy - thumbH / 2f + 11f,
-                    22, 20, TextAnchor.MiddleCenter, true);
-            Label(overlayLayer, TableBgNames[idx], 11,
+            {
+                var disc = Panel(content, tcx + colW / 2f - 11f,
+                    tcy - thumbH / 2f + 11f, 16f, 16f,
+                    new Color(0f, 0f, 0f, 0.55f), true, false, 8f);
+                disc.sprite = circleSprite;
+                var holder = new GameObject("CheckHolder",
+                    typeof(RectTransform));
+                holder.transform.SetParent(content, false);
+                Place(holder, tcx + colW / 2f - 11f,
+                    tcy - thumbH / 2f + 11f, 11f, 11f);
+                IconIn(holder.transform, "check", 0, 0, 11f, GoldLight);
+            }
+            Label(content, TableBgNames[idx], 11f,
                 sel ? GoldLight : WithA(Cream, 0.75f), tcx,
-                tcy + thumbH / 2f + 9f, thumbW, 15);
+                tcy + thumbH / 2f + 11f, colW, 15);
+        }
+        y += bgH + 10f;
+
+        // 底部说明（两行，12pt 居中）
+        foreach (string ln in WrapLines(
+            "滑杆同时缩放出牌操作组和四位玩家的倒计时闹钟，操作组固定居中、己方回合才显示。",
+            12f, iw - 16f))
+        {
+            Label(content, ln, 12f, WithA(Cream, 0.65f), W / 2f, y + 8f,
+                iw - 16f, 16);
+            y += 15f;
         }
 
-        Btn(overlayLayer, "关闭", W / 2f, cy0 + ph - 35f, iw, 42f,
-            true, 17, CloseOverlay);
+        // 标题头（饰线 seg=iw/2-54，◆ 在中心±42）
+        float hy = panelTop + 29f;
+        float seg = iw / 2f - 54f;
+        Ornament(overlayLayer, ix + seg / 2f, hy, seg, true);
+        Label(overlayLayer, "◆", 10f, Gold, W / 2f - 42f, hy, 16, 14);
+        Label(overlayLayer, "设置", 24f, GoldLight, W / 2f, hy, 80, 32);
+        Label(overlayLayer, "◆", 10f, Gold, W / 2f + 42f, hy, 16, 14);
+        Ornament(overlayLayer, ix + iw - seg / 2f, hy, seg, false);
+
+        // 关闭：金底高光半径21
+        float closeCy = panelTop + ph - 35f;
+        var closeGo = new GameObject("CloseBtn", typeof(RectTransform),
+            typeof(Image), typeof(Button));
+        closeGo.transform.SetParent(overlayLayer, false);
+        Place(closeGo, W / 2f, closeCy, iw, 42f);
+        var closeImg = closeGo.GetComponent<Image>();
+        closeImg.sprite = RoundedSprite(21f);
+        closeImg.type = Image.Type.Sliced;
+        closeImg.color = Gold;
+        PanelIn(closeGo.transform, 0, -42f * 0.225f, iw, 42f * 0.55f,
+            WithA(GoldLight, 0.55f), true, 21f);
+        LabelIn(closeGo.transform, "关闭", 17f,
+            new Color(0.25f, 0.15f, 0f), 0, 0, iw, 42);
+        var closeBtn = closeGo.GetComponent<Button>();
+        closeBtn.targetGraphic = closeImg;
+        closeBtn.transition = Selectable.Transition.None;
+        closeBtn.onClick.AddListener(CloseOverlay);
+        closeGo.AddComponent<PressScale>().Scale = 0.98f;
     }
 
     // 首页换按钮风格后重建首页但保留设置浮层在最上
@@ -2455,33 +3622,32 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         BuildOverlay();
     }
 
-    private void SettingToggle(float cx, float cy, float w, string title,
-        string sub, bool value, Action<bool> onChange)
+    private void SettingToggle(Transform parent, float cx, float cy,
+        float w, string title, string sub, string icon, bool value,
+        Action<bool> onChange)
     {
-        Panel(overlayLayer, cx, cy, w, 52f, new Color(1f, 1f, 1f, 0.06f));
-        Label(overlayLayer, title, 16, Cream, cx - w / 2f + 56f + 70f,
-            cy - 7f, 240, 20, TextAnchor.MiddleLeft);
-        Label(overlayLayer, sub, 11, WithA(Cream, 0.6f),
-            cx - w / 2f + 56f + 70f, cy + 12f, 240, 16, TextAnchor.MiddleLeft);
-        // 开关：胶囊底 + 圆钮
+        GlassRow(parent, cx, cy, w, 52f);
+        SettingsIcon(parent, cx - w / 2f + 30f, cy, icon);
+        // 标签左边缘 = 行左 +56
+        LabelLeft(parent, title, 16f, Cream, cx - w / 2f + 56f, cy - 7f);
+        LabelLeft(parent, sub, 11f, WithA(Cream, 0.6f),
+            cx - w / 2f + 56f, cy + 12f);
+        // 开关 51x31：开金 / 关(0.45,0.48,0.55,0.55)，圆钮 d27
         float tx = cx + w / 2f - 39.5f;
         var go = new GameObject("Toggle", typeof(RectTransform),
             typeof(Image), typeof(Button));
-        go.transform.SetParent(overlayLayer, false);
+        go.transform.SetParent(parent, false);
         Place(go, tx, cy, 51f, 31f);
         var img = go.GetComponent<Image>();
-        img.sprite = roundedSprite;
+        img.sprite = RoundedSprite(15.5f);
         img.type = Image.Type.Sliced;
-        img.color = value ? new Color(0.20f, 0.78f, 0.35f)
-            : new Color(0.35f, 0.38f, 0.43f);
-        var knobGo = new GameObject("Knob", typeof(RectTransform),
-            typeof(Image));
-        knobGo.transform.SetParent(go.transform, false);
-        PlaceIn(knobGo, value ? 10f : -10f, 0, 27f, 27f);
-        var knob = knobGo.GetComponent<Image>();
+        img.color = value ? Gold : new Color(0.45f, 0.48f, 0.55f, 0.55f);
+        var knobShadow = PanelIn(go.transform, value ? 10f : -10f, 1f,
+            27f, 27f, new Color(0f, 0f, 0f, 0.25f), true, 13.5f);
+        knobShadow.sprite = circleSprite;
+        var knob = PanelIn(go.transform, value ? 10f : -10f, 0, 27f, 27f,
+            Color.white, true, 13.5f);
         knob.sprite = circleSprite;
-        knob.color = Color.white;
-        knob.raycastTarget = false;
         var btn = go.GetComponent<Button>();
         btn.targetGraphic = img;
         btn.transition = Selectable.Transition.None;
@@ -2492,12 +3658,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         });
     }
 
-    private void BuildSlider(float cx, float cy, float w, float min,
-        float max, float value, Action<float> onChange)
+    private void BuildSlider(Transform parent, float cx, float cy,
+        float w, float min, float max, float value, Action<float> onChange)
     {
         var go = new GameObject("Slider", typeof(RectTransform),
             typeof(Slider));
-        go.transform.SetParent(overlayLayer, false);
+        go.transform.SetParent(parent, false);
         Place(go, cx, cy, w, 24f);
 
         var bgGo = new GameObject("Background", typeof(RectTransform),
@@ -2554,96 +3720,133 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         slider.onValueChanged.AddListener(v => onChange(v));
     }
 
-    private void BuildRules()
+    private class RuleSection
     {
-        float pw = Mathf.Min(720f, W - 48f);
-        float ph = SafeH - 36f;
-        OverlayPanel(pw, ph, "掼蛋规则");
-
-        // 滚动区
-        float viewW = pw - 44f;
-        float viewH = ph - 62f - 72f;
-        float viewCy = SafeH / 2f - ph / 2f + 62f + viewH / 2f;
-        var viewGo = new GameObject("RulesView", typeof(RectTransform),
-            typeof(Image), typeof(Mask), typeof(ScrollRect));
-        viewGo.transform.SetParent(overlayLayer, false);
-        Place(viewGo, W / 2f, viewCy, viewW, viewH);
-        var viewImg = viewGo.GetComponent<Image>();
-        viewImg.color = new Color(1f, 1f, 1f, 0.04f);
-        viewGo.GetComponent<Mask>().showMaskGraphic = false;
-
-        string body = RulesText();
-        var contentGo = new GameObject("Content", typeof(RectTransform),
-            typeof(Text));
-        contentGo.transform.SetParent(viewGo.transform, false);
-        var contentRt = contentGo.GetComponent<RectTransform>();
-        contentRt.anchorMin = new Vector2(0f, 1f);
-        contentRt.anchorMax = new Vector2(1f, 1f);
-        contentRt.pivot = new Vector2(0.5f, 1f);
-        float contentH = 1020f;
-        contentRt.sizeDelta = new Vector2(0f, contentH);
-        contentRt.anchoredPosition = Vector2.zero;
-        var text = contentGo.GetComponent<Text>();
-        text.font = font;
-        text.text = body;
-        text.fontSize = 15;
-        text.color = WithA(Cream, 0.92f);
-        text.alignment = TextAnchor.UpperLeft;
-        text.horizontalOverflow = HorizontalWrapMode.Wrap;
-        text.verticalOverflow = VerticalWrapMode.Overflow;
-        text.lineSpacing = 1.35f;
-        text.raycastTarget = false;
-        text.supportRichText = true;
-
-        var scroll = viewGo.GetComponent<ScrollRect>();
-        scroll.content = contentRt;
-        scroll.viewport = viewGo.GetComponent<RectTransform>();
-        scroll.horizontal = false;
-        scroll.vertical = true;
-        scroll.movementType = ScrollRect.MovementType.Clamped;
-        scroll.scrollSensitivity = 24f;
-
-        Btn(overlayLayer, "知道了", W / 2f,
-            SafeH / 2f + ph / 2f - 39f, 180f, 46f, true, 17, CloseOverlay);
+        public string Title;
+        public string Icon;
+        public string[] Lines;
+        public RuleSection(string title, string icon, params string[] lines)
+        {
+            Title = title;
+            Icon = icon;
+            Lines = lines;
+        }
     }
 
-    private static string RulesText()
+    // 照 Godot _rules_sections（含局域网联机章 5 条、操作小贴士 5 条）
+    private static List<RuleSection> RulesSections()
     {
-        // 照 main.gd _rules_sections（单机版不含局域网联机章）
-        return
-            "<b><color=#FFDE7A>基本玩法</color></b>\n" +
-            "◆ 四人两副牌（108 张），对家为一队，每人 27 张。\n" +
-            "◆ 轮流出牌，逆时针进行，下家在右手边；先出完者为头游，其后依次二游、三游、末游。\n" +
-            "◆ 快速开始只打一副牌立即结算；完整对局从打 2 开始升级，一路打到过 A 分胜负。\n\n" +
-            "<b><color=#FFDE7A>牌型</color></b>\n" +
-            "◆ 单张 / 对子 / 三张 / 三带二（三带二要整手出）。\n" +
-            "◆ 顺子：5 张连续，A 可作最大，也可作最小（如 A 2 3 4 5）。\n" +
-            "◆ 连对：3 对连续；钢板：2 组连续三张。\n" +
-            "◆ 普通牌型只能管同类型、同张数的牌，比大小看主牌点数；炸弹可以管一切普通牌型。\n\n" +
-            "<b><color=#FFDE7A>大小顺序</color></b>\n" +
-            "◆ 单张大小：大王 > 小王 > 级牌 > A > K > Q > J > 10 > … > 3 > 2（级牌除外时）。\n" +
-            "◆ 炸弹大小：4 张炸弹 < 5 张 < 同花顺 < 6 张 < 7 张 < 8 张 < 天王炸（4 张王）。\n" +
-            "◆ 同张数炸弹之间比点数；同花顺按主牌点数比大小。\n\n" +
-            "<b><color=#FFDE7A>逢人配</color></b>\n" +
-            "◆ 红桃级牌是「逢人配」，是百搭牌，可以代替除大小王外的任意一张牌，凑对子、顺子、炸弹都可以。\n" +
-            "◆ 逢人配单独打出时按级牌本身计算。\n\n" +
-            "<b><color=#FFDE7A>进贡与抗贡</color></b>\n" +
-            "◆ 上一局末游向头游进贡一张最大的牌（逢人配除外）；双下时两名输家各进一张最大的牌，大牌给头游、小牌给二游。\n" +
-            "◆ 赢家回一张不大于 10 的小牌给进贡者（还贡）；没有不大于 10 的牌时回最小的一张。\n" +
-            "◆ 进贡方手中有两张大王可以抗贡（双下时两名输家合计两张大王也可抗贡），免除进贡；无人进贡时由头游先出。\n" +
-            "◆ 进贡的人先出牌（双贡时进大牌的人先出）。\n\n" +
-            "<b><color=#FFDE7A>升级与打 A</color></b>\n" +
-            "◆ 双下（包揽头游、二游）：升 3 级；头游 + 三游：升 2 级；头游 + 末游：升 1 级。\n" +
-            "◆ 从打 2 开始逐级上升，打到 A 时必须拿到头游且对家不是末游才能过 A 获胜，否则继续打 A。\n" +
-            "◆ 三把不过 A 则退回打 2 重新开始（以游戏内结算提示为准）。\n\n" +
-            "<b><color=#FFDE7A>接风</color></b>\n" +
-            "◆ 头游出完最后一手牌无人管得起时，由其对家接风领出下一轮。\n" +
-            "◆ 若对家也已出完，则由下家领出。\n\n" +
-            "<b><color=#FFDE7A>操作小贴士</color></b>\n" +
-            "◆ 点按手牌选牌，点空白处取消选择。\n" +
-            "◆ 花色按钮一键选取该花色的同花顺；「理牌」按牌型分组显示。\n" +
-            "◆ 出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。\n" +
-            "◆ 托管后由 AI 代打，点手牌或右下「托管中」按钮随时接管。";
+        return new List<RuleSection>
+        {
+            new RuleSection("基本玩法", "home",
+                "四人两副牌（108 张），对家为一队，每人 27 张。",
+                "轮流出牌，逆时针进行，下家在右手边；先出完者为头游，其后依次二游、三游、末游。",
+                "快速开始只打一副牌立即结算；完整对局从打 2 开始升级，一路打到过 A 分胜负。"),
+            new RuleSection("牌型", "card",
+                "单张 / 对子 / 三张 / 三带二（三带二要整手出）。",
+                "顺子：5 张连续，A 可作最大，也可作最小（如 A 2 3 4 5）。",
+                "连对：3 对连续；钢板：2 组连续三张。",
+                "普通牌型只能管同类型、同张数的牌，比大小看主牌点数；炸弹可以管一切普通牌型。"),
+            new RuleSection("大小顺序", "doc",
+                "单张大小：大王 > 小王 > 级牌 > A > K > Q > J > 10 > … > 3 > 2（级牌除外时）。",
+                "炸弹大小：4 张炸弹 < 5 张 < 同花顺 < 6 张 < 7 张 < 8 张 < 天王炸（4 张王）。",
+                "同张数炸弹之间比点数；同花顺按主牌点数比大小。"),
+            new RuleSection("逢人配", "check",
+                "红桃级牌是「逢人配」，是百搭牌，可以代替除大小王外的任意一张牌，凑对子、顺子、炸弹都可以。",
+                "逢人配单独打出时按级牌本身计算。"),
+            new RuleSection("进贡与抗贡", "card",
+                "上一局末游向头游进贡一张最大的牌（逢人配除外）；双下时两名输家各进一张最大的牌，大牌给头游、小牌给二游。",
+                "赢家回一张不大于 10 的小牌给进贡者（还贡）；没有不大于 10 的牌时回最小的一张。",
+                "进贡方手中有两张大王可以抗贡（双下时两名输家合计两张大王也可抗贡），免除进贡；无人进贡时由头游先出。",
+                "进贡的人先出牌（双贡时进大牌的人先出）。"),
+            new RuleSection("升级与打 A", "restart",
+                "双下（包揽头游、二游）：升 3 级；头游 + 三游：升 2 级；头游 + 末游：升 1 级。",
+                "从打 2 开始逐级上升，打到 A 时必须拿到头游且对家不是末游才能过 A 获胜，否则继续打 A。",
+                "三把不过 A 则退回打 2 重新开始（以游戏内结算提示为准）。"),
+            new RuleSection("接风", "wifi",
+                "头游出完最后一手牌无人管得起时，由其对家接风领出下一轮。",
+                "若对家也已出完，则由下家领出。"),
+            new RuleSection("操作小贴士", "speaker",
+                "滑动手牌可连续选牌，点按切换，点空白处取消选择。",
+                "按住牌桌空白处不放，手牌变半透明、倒计时和操作按钮隐藏，方便看牌桌，松开恢复。",
+                "花色按钮一键选取该花色的同花顺；「理牌」按牌型分组显示。",
+                "出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。",
+                "托管后由 AI 代打，点中央「取消托管」大字或右下「托管中」按钮随时接管。"),
+            new RuleSection("局域网联机", "wifi",
+                "和朋友连同一个 WiFi，一人点「创建房间」，把页面上的房间地址（IP:端口）告诉朋友。",
+                "朋友点「局域网联机」，输入房间地址即可加入；第一次联机时记得允许「本地网络」权限。",
+                "空座位旁点「+ AI」可手动添加 AI 陪打，不想要了点「移除」；真人进房后点「准备」。",
+                "四个座位都满了，房主点「开始游戏」开打；联机固定完整对局，升级打 A。",
+                "中途掉线不用慌，会自动托管代打，重新进房就能回到自己的座位。"),
+        };
+    }
+
+    private void BuildRules()
+    {
+        var dim2 = Panel(overlayLayer, W / 2f, H / 2f, W, H,
+            new Color(0f, 0f, 0f, 0.55f), false, true);
+        dim2.raycastTarget = true;
+        float pw = Mathf.Min(720f, W - 48f);
+        float ph = SafeH - 36f;
+        float panelLeft = W / 2f - pw / 2f;
+        float panelTop = SafeH / 2f - ph / 2f;
+        // 面板半径22 深蓝渐变 + 金边1.8
+        Panel(overlayLayer, W / 2f, SafeH / 2f, pw, ph, Gold,
+            true, false, 22f);
+        GradPanel(overlayLayer, W / 2f, SafeH / 2f, pw - 3.6f, ph - 3.6f,
+            NavyLight, NavyDeep, 20.2f);
+        PanelHeader(panelLeft, panelTop, pw, "掼蛋规则");
+
+        var sections = RulesSections();
+        float wrapW = pw - 44f - 17f;
+        float total = 0f;
+        foreach (var sec in sections)
+        {
+            total += 26f;
+            foreach (string line in sec.Lines)
+                total += WrapLines(line, 15f, wrapW).Count * 21f + 3f;
+            total += 12f;
+        }
+        float contentH = total + 24f;
+        float viewTop = panelTop + 50f;
+        float viewH = ph - 120f;
+        Transform content = MakeScrollView(overlayLayer, W / 2f,
+            viewTop + viewH / 2f, pw - 24f, viewH, contentH);
+        float y = H / 2f - contentH / 2f + 12f;
+        foreach (var sec in sections)
+        {
+            // 章图标圈 r15 + 章名18
+            float icx = panelLeft + 37f;
+            var ring = Panel(content, icx, y, 30f, 30f, WithA(Gold, 0.5f),
+                true, false, 15f);
+            ring.sprite = circleSprite;
+            var fill = Panel(content, icx, y, 28f, 28f, WithA(Gold, 0.16f),
+                true, false, 14f);
+            fill.sprite = circleSprite;
+            var holder = new GameObject("RuleIcon", typeof(RectTransform));
+            holder.transform.SetParent(content, false);
+            Place(holder, icx, y, 15f, 15f);
+            IconIn(holder.transform, sec.Icon, 0, 0, 15f, GoldLight);
+            LabelLeft(content, sec.Title, 18f, GoldLight,
+                panelLeft + 61f, y);
+            y += 26f;
+            foreach (string line in sec.Lines)
+            {
+                foreach (string ln in WrapLines(line, 15f, wrapW))
+                {
+                    LabelLeft(content, "◆", 9f, Gold, panelLeft + 22f, y);
+                    LabelLeft(content, ln, 15f, WithA(Cream, 0.92f),
+                        panelLeft + 39f, y);
+                    y += 21f;
+                }
+                y += 3f;
+            }
+            y += 12f;
+        }
+
+        float btnW = 108f + MeasureText("知道了", 17f);
+        NavyBtn(overlayLayer, "知道了", W / 2f,
+            panelTop + ph - 39f, btnW, 46f, true, 17f, CloseOverlay);
     }
 
     private void ShowSettlement()
@@ -2654,31 +3857,71 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             new Color(0f, 0f, 0f, 0.5f), false, true);
         dim.raycastTarget = true;
         float pw = Mathf.Min(560f, W - 48f);
-        float ph = Mathf.Min(300f, SafeH - 24f);
+        // 正文按 16pt / pw-72 实测折行，动态高 174+min(行*25, 0.42SafeH)
+        var lines = new List<string>();
+        foreach (string para in settlementText.Split('\n'))
+        {
+            if (para.Trim() == "") continue;
+            lines.AddRange(WrapLines(para, 16f, pw - 72f));
+        }
+        float textH = Mathf.Min(lines.Count * 25f, SafeH * 0.42f);
+        float ph = Mathf.Min(174f + textH, SafeH - 24f);
         float cy = SafeH / 2f;
-        Panel(overlayLayer, W / 2f, cy, pw, ph, Gold);
-        Panel(overlayLayer, W / 2f, cy, pw - 3f, ph - 3f, Navy);
-        Label(overlayLayer, settlementTitle, 32, GoldLight, W / 2f,
-            cy - ph / 2f + 48f, pw - 48f, 42,
-            TextAnchor.MiddleCenter, true);
-        Label(overlayLayer, settlementText, 16, Cream, W / 2f,
-            cy - 6f, pw - 72f, ph - 150f);
-        float by = cy + ph / 2f - 53f;
-        if (mode == "quick")
+        float panelTop = cy - ph / 2f;
+        // 面板半径22 深蓝渐变 + 金边1.8 + 阴影
+        Panel(overlayLayer, W / 2f, cy + 10f, pw, ph,
+            new Color(0f, 0f, 0f, 0.6f), true, false, 22f);
+        Panel(overlayLayer, W / 2f, cy, pw, ph, Gold, true, false, 22f);
+        GradPanel(overlayLayer, W / 2f, cy, pw - 3.6f, ph - 3.6f,
+            NavyLight, NavyDeep, 20.2f);
+        string title = settlementTitle != "" ? settlementTitle : "本局结束";
+        Label(overlayLayer, title, 32f, GoldLight, W / 2f,
+            panelTop + 48f, pw - 48f, 42);
+        // 正文可滚动（行高25）
+        float ty = panelTop + 82f;
+        float contentH = lines.Count * 25f;
+        Transform content = MakeScrollView(overlayLayer, W / 2f,
+            ty + textH / 2f, pw - 48f, textH, Mathf.Max(contentH, 1f));
+        float ly = H / 2f - Mathf.Max(contentH, 1f) / 2f + 12.5f;
+        foreach (string ln in lines)
+        {
+            Label(content, ln, 16f, Cream, W / 2f, ly, pw - 72f, 24);
+            ly += 25f;
+        }
+        if (contentH > textH + 1f)
+        {
+            float sx = W / 2f + pw / 2f - 22f;
+            float sy = ty + textH / 2f;
+            var up = Panel(overlayLayer, sx, sy - 7.5f, 10f, 7f,
+                WithA(GoldLight, 0.7f), false);
+            up.sprite = DiamondSprite();
+            var down = Panel(overlayLayer, sx, sy + 7.5f, 10f, 7f,
+                WithA(GoldLight, 0.7f), false);
+            down.sprite = DiamondSprite();
+        }
+        float by = panelTop + ph - 53f;
+        if (netRole == "guest")
+        {
+            string glabel = mode == "quick" ? "回到首页" : "等待房主开始下一局";
+            float gbw = MeasureText(glabel, 20f) + 104f;
+            NavyBtn(overlayLayer, glabel, W / 2f, by, gbw, 50f, true, 20f,
+                mode == "quick" ? (Action)GoHome : NextRound);
+        }
+        else if (mode == "quick")
         {
             float bw = Mathf.Min(210f, (pw - 72f - 16f) / 2f);
-            Btn(overlayLayer, "再来一局", W / 2f - bw / 2f - 8f, by, bw, 50f,
-                true, 20, PlayAgainQuick);
-            Btn(overlayLayer, "回到首页", W / 2f + bw / 2f + 8f, by, bw, 50f,
-                false, 20, GoHome);
+            NavyBtn(overlayLayer, "再来一局", W / 2f - bw / 2f - 8f, by,
+                bw, 50f, true, 20f, PlayAgainQuick);
+            NavyBtn(overlayLayer, "回到首页", W / 2f + bw / 2f + 8f, by,
+                bw, 50f, false, 20f, GoHome);
         }
         else
         {
+            // 完整模式单钮宽=实测+104，文案随状态
             string label = matchOver ? "重新开赛" : "下一局";
-            Btn(overlayLayer, label, W / 2f - 118f, by, 220f, 50f,
-                true, 20, NextRound);
-            Btn(overlayLayer, "回到首页", W / 2f + 118f, by, 220f, 50f,
-                false, 20, GoHome);
+            float bw = MeasureText(label, 20f) + 104f;
+            NavyBtn(overlayLayer, label, W / 2f, by, bw, 50f, true, 20f,
+                NextRound);
         }
         RefreshTable();
     }
@@ -2729,6 +3972,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         }
 
+        // 徽章动态：思考三金点呼吸 + 低牌数红光晕脉冲
+        for (int i = 0; i < thinkingDots.Count; i++)
+        {
+            if (thinkingDots[i] == null) continue;
+            float a = 0.35f + 0.65f *
+                Mathf.Abs(Mathf.Sin(time * 7f - (i % 3) * 1.05f));
+            thinkingDots[i].color = WithA(GoldLight, a);
+        }
+        float lowPulse = 0.6f + 0.4f * Mathf.Sin(time * 5.7f);
+        foreach (var halo in lowHalos)
+        {
+            if (halo == null) continue;
+            halo.transform.localScale =
+                new Vector3(lowPulse, lowPulse, 1f);
+        }
+        UpdateFirstMarkAnim();
+
         if (UpdateExtras(dt)) return;
         if (state == "home") return;
         if (state != "table") return;
@@ -2763,13 +4023,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         if (bubbleExpired) RefreshBubbles();
 
-        // AI 思考省略号动画
-        if (thinkingText != null)
-        {
-            int dots = 1 + (int)(time * 2.5f) % 3;
-            thinkingText.text = new string('·', dots);
-        }
-
         if (overlay != "") return; // 设置/规则打开时暂停对局计时
 
         switch (phase)
@@ -2779,6 +4032,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 break;
             case "tribute":
                 tributeT -= dt;
+                if (tributeGroup != null)
+                    tributeGroup.alpha = tributeT < 0.3f
+                        ? Mathf.Clamp01(tributeT / 0.3f) : 1f;
                 if (tributeT <= 0f)
                 {
                     tributeT = -1f;
@@ -2869,8 +4125,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             dealHandShown = true;
             RefreshHand();
         }
-        if (firstMarkRoot != null)
-            firstMarkRoot.SetActive(dealT >= 2.48f);
         if (dealT >= DealTotal) FinishDeal();
     }
 
@@ -2905,6 +4159,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 }
 
 // 首页漂浮牌拖动（松手后继续按原速度飘，不回原位）
+public class PressScale : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
+{
+    public float Scale = 0.96f;
+    private Vector3 baseScale = Vector3.one;
+    private void Awake() { baseScale = transform.localScale; }
+    public void OnPointerDown(PointerEventData e)
+    {
+        transform.localScale = baseScale * Scale;
+    }
+    public void OnPointerUp(PointerEventData e)
+    {
+        transform.localScale = baseScale;
+    }
+}
+
 public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
     IEndDragHandler
 {

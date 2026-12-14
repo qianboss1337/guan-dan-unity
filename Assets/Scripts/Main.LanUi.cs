@@ -141,6 +141,7 @@ public partial class Main : IGuandanNetGame
     private InputField lanIpInput;
     private string lanNickText = "";
     private string lanIpText = "";
+    private static Sprite lanCrownSprite;
 
     // ------------------------------------------------------------ 初始化/声音
     private void LanInit()
@@ -305,7 +306,7 @@ public partial class Main : IGuandanNetGame
         if (lanIpInput != null) lanIpText = lanIpInput.text;
     }
 
-    // 联机大厅（照 main.gd _draw_lan：面板 836×412 上限、围桌布局）
+    // 联机大厅（照 main.gd _draw_lan 6168 起：面板 836×412 上限、围桌布局）
     private void BuildLanLobby()
     {
         LanInit();
@@ -313,8 +314,9 @@ public partial class Main : IGuandanNetGame
         Clear(overlayLayer);
         lanNickInput = null;
         lanIpInput = null;
+        // 遮罩照 _draw_overlay：黑 0.45 全屏
         var dim = Panel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0.01f, 0.08f, 0.12f, 0.55f), false, true);
+            new Color(0f, 0f, 0f, 0.45f), false, true);
         dim.raycastTarget = true;
 
         float pw = Mathf.Min(836f, W - 28f);
@@ -324,16 +326,16 @@ public partial class Main : IGuandanNetGame
         float pcx = W / 2f;
         float pcy = py + ph / 2f;
 
-        // 面板：阴影 + 金边 + 牌桌背景打底 + 深蓝罩层（圆角裁切）
-        Panel(overlayLayer, pcx, pcy + 6f, pw, ph,
-            new Color(0f, 0f, 0f, 0.45f));
-        Panel(overlayLayer, pcx, pcy, pw, ph, Gold);
+        // 面板（_draw_lan）：三层阴影 _shadow(panel, 黑0.65, 24, 12) +
+        // 牌桌背景图 alpha0.85 圆角24裁切 + 深蓝渐变罩
+        // (NAVY_LIGHT 0.78 -> NAVY_DEEP 0.92) + 金边2 + 内线金0.35
+        LanShadow(pcx, pcy, pw, ph, 0.65f, 24f, 12f);
         var maskGo = new GameObject("LanPanelMask", typeof(RectTransform),
             typeof(Image), typeof(Mask));
         maskGo.transform.SetParent(overlayLayer, false);
-        Place(maskGo, pcx, pcy, pw - 3f, ph - 3f);
+        Place(maskGo, pcx, pcy, pw, ph);
         var maskImg = maskGo.GetComponent<Image>();
-        maskImg.sprite = roundedSprite;
+        maskImg.sprite = RoundedSprite(24f);
         maskImg.type = Image.Type.Sliced;
         maskImg.raycastTarget = false;
         maskGo.GetComponent<Mask>().showMaskGraphic = false;
@@ -343,12 +345,13 @@ public partial class Main : IGuandanNetGame
             var rawGo = new GameObject("LanPanelBg", typeof(RectTransform),
                 typeof(RawImage));
             rawGo.transform.SetParent(maskGo.transform, false);
-            PlaceIn(rawGo, 0, 0, pw - 3f, ph - 3f);
+            PlaceIn(rawGo, 0, 0, pw, ph);
             var raw = rawGo.GetComponent<RawImage>();
             raw.texture = bgTex;
+            raw.color = new Color(1f, 1f, 1f, 0.85f);
             raw.raycastTarget = false;
             float texAspect = (float)bgTex.width / Mathf.Max(1, bgTex.height);
-            float dstAspect = (pw - 3f) / (ph - 3f);
+            float dstAspect = pw / ph;
             if (texAspect > dstAspect)
             {
                 float uw = dstAspect / texAspect;
@@ -360,37 +363,44 @@ public partial class Main : IGuandanNetGame
                 raw.uvRect = new Rect(0f, (1f - uh) / 2f, 1f, uh);
             }
         }
-        Panel(overlayLayer, pcx, pcy, pw - 3f, ph - 3f,
-            new Color(Navy.r, Navy.g, Navy.b, 0.82f));
+        GradPanel(overlayLayer, pcx, pcy, pw, ph,
+            WithA(NavyLight, 0.78f), WithA(NavyDeep, 0.92f), 24f);
+        LanStrokeRRect(pcx, pcy, pw, ph, 24f, 2f, Gold);
+        LanStrokeRRect(pcx, pcy, pw - 8f, ph - 8f, 20f, 0.9f,
+            WithA(Gold, 0.35f));
 
         float x = px + 26f;
+        // 标题/副标题不加粗（Godot 单字重），副标题 12.5
         Label(overlayLayer, "◆ 局域网联机 ◆", 27, GoldLight,
-            x + 130f, py + 34f, 260, 34, TextAnchor.MiddleLeft, true);
+            x + 130f, py + 34f, 260, 34, TextAnchor.MiddleLeft)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
         Label(overlayLayer, "同一 WiFi 建房 · 手动输 IP 加入 · 空座位可添加 AI，满 4 座开始",
-            12, WithA(Cream, 0.85f), x + 220f, py + 58f, 440, 18,
-            TextAnchor.MiddleLeft);
-        Btn(overlayLayer, "×", px + pw - 35f, py + 35f, 38f, 38f,
+            12.5f, WithA(Cream, 0.85f), x + 220f, py + 58f, 440, 18,
+            TextAnchor.MiddleLeft)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
+        NavyBtn(overlayLayer, "×", px + pw - 35f, py + 35f, 38f, 38f,
             false, 17, LanCloseLobby);
 
         // 昵称行 + 房间地址/加入行（联机固定完整对局，无模式切换）
         Label(overlayLayer, "昵称", 15, GoldLight, x + 22f, py + 89f,
-            44, 20, TextAnchor.MiddleLeft, true);
+            44, 20, TextAnchor.MiddleLeft);
         lanNickInput = LanMakeInput(px + 86f + 107f, py + 89f, 214f, 38f,
-            "输入昵称", lanNickText, 24, lan.State == "idle",
+            "输入昵称", lanNickText, 24, 16f, lan.State == "idle",
             v => lanNickText = v);
         if (lan.State == "hosting")
         {
             Label(overlayLayer, "房间 " + lan.HostAddress, 15, GoldLight,
                 px + 330f + (pw - 356f) / 2f, py + 89f, pw - 356f, 20,
-                TextAnchor.MiddleLeft, true);
+                TextAnchor.MiddleLeft)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
         else if (lan.State == "idle")
         {
             float ipW = pw - 356f - 150f;
             lanIpInput = LanMakeInput(px + 356f + ipW / 2f, py + 89f,
-                ipW, 38f, "主机 IP:端口", lanIpText, 32, true,
+                ipW, 38f, "主机 IP:端口", lanIpText, 32, 15f, true,
                 v => lanIpText = v);
-            Btn(overlayLayer, "加入房间", px + pw - 26f - 52f, py + 89f,
+            NavyBtn(overlayLayer, "加入房间", px + pw - 26f - 52f, py + 89f,
                 104f, 38f, false, 16, () => LanActivate("lan_join"));
         }
         else
@@ -401,21 +411,22 @@ public partial class Main : IGuandanNetGame
                     : "已加入房间 · 等待房主开始",
                 14, WithA(Cream, 0.9f),
                 px + 330f + (pw - 356f) / 2f, py + 89f, pw - 356f, 20,
-                TextAnchor.MiddleLeft);
+                TextAnchor.MiddleLeft)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
 
         // 围桌布局：椭圆牌桌 + 上下左右四座位
         float cx = pcx;
         float cy = py + 218f;
+        // 桌影与椭圆桌三层（半径 262×92 / 255×88 / 248×84，中心 cy+4）
         LanEllipse(cx, cy + 4f, 524f, 184f, new Color(0f, 0f, 0f, 0.35f));
         LanEllipse(cx, cy + 4f, 510f, 176f, WithA(Gold, 0.5f));
         LanEllipse(cx, cy + 4f, 496f, 168f,
             new Color(0.03f, 0.14f, 0.20f, 0.92f));
-        LanEllipse(cx, cy + 4f, 476f, 160f, WithA(Gold, 0.45f));
-        LanEllipse(cx, cy + 4f, 472f, 156f,
-            new Color(0.03f, 0.14f, 0.20f, 0.92f));
+        // 内圈金线：椭圆半径 238×80、线宽 1.4、金 0.45（64 段折线）
+        LanEllipseRing(cx, cy + 4f, 238f, 80f, 1.4f, WithA(Gold, 0.45f), 64);
         Label(overlayLayer, "掼 蛋", 30, WithA(Gold, 0.55f),
-            cx, cy - 12f, 200, 38, TextAnchor.MiddleCenter, true);
+            cx, cy - 12f, 200, 38, TextAnchor.MiddleCenter);
         string centerNote;
         if (lan.State == "hosting")
         {
@@ -432,7 +443,8 @@ public partial class Main : IGuandanNetGame
         else if (lan.State == "connecting") centerNote = "正在连接…";
         else centerNote = "等待房主开始";
         Label(overlayLayer, centerNote, 13, WithA(Cream, 0.85f),
-            cx, cy + 18f, 460, 18);
+            cx, cy + 18f, 460, 18)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
 
         float cardW = 196f, cardH = 74f;
         // 座位序照 Godot 绘制顺序 2/3/1/0（主机坐标）
@@ -441,36 +453,40 @@ public partial class Main : IGuandanNetGame
         LanSeatCard(1, px + pw - 22f - cardW / 2f, cy, cardW, cardH);
         LanSeatCard(0, cx, py + 250f + cardH / 2f, cardW, cardH);
 
-        // 底部操作行
+        // 底部操作行（全部 NavyBtn：普通深蓝渐变金边、主金渐变、
+        // 禁用深灰；照 _lan_btn/_navy_gold_btn，固定深蓝金不跟风格）
         float by = py + ph - 72f + 22f;
         if (lan.State == "idle")
         {
-            Btn(overlayLayer, "创建房间", cx - 125f, by, 210f, 44f,
+            NavyBtn(overlayLayer, "创建房间", cx - 125f, by, 210f, 44f,
                 true, 16, () => LanActivate("lan_create"));
             if (!lan.SelftestRunning)
-                Btn(overlayLayer, "联机自测", cx + 125f, by, 210f, 44f,
+                NavyBtn(overlayLayer, "联机自测", cx + 125f, by, 210f, 44f,
                     false, 16, () => LanActivate("lan_selftest"));
         }
         else if (lan.State == "hosting" && !lan.InGame)
         {
             int missing = lan.EmptyCount();
-            Btn(overlayLayer,
+            // 未满座 disabled：深灰渐变 + 灰边 + 奶白 0.45 字，
+            // 不是半透明金（_lan_btn prominent and not disabled, dimmed）
+            NavyBtn(overlayLayer,
                 missing == 0 ? "开始游戏" : "开始游戏（还差 " + missing + " 座）",
                 cx - 130f, by, 240f, 44f, true, 16,
                 () => LanActivate("lan_start"), missing == 0);
-            Btn(overlayLayer, "解散房间", cx + 95f, by, 170f, 44f,
+            NavyBtn(overlayLayer, "解散房间", cx + 95f, by, 170f, 44f,
                 false, 16, () => LanActivate("lan_leave"));
             if (missing > 0)
                 Label(overlayLayer, "座位满了才能开始", 13,
                     WithA(Cream, 0.8f), cx + 196f + 70f, by, 140, 18,
-                    TextAnchor.MiddleLeft);
+                    TextAnchor.MiddleLeft)
+                    .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
         else if (lan.State == "guest" && !lan.InGame)
         {
-            Btn(overlayLayer, lan.MyReady ? "取消准备" : "准备",
+            NavyBtn(overlayLayer, lan.MyReady ? "取消准备" : "准备",
                 cx - 130f, by, 240f, 44f, true, 16,
                 () => LanActivate("lan_ready"));
-            Btn(overlayLayer, "离开房间", cx + 95f, by, 170f, 44f,
+            NavyBtn(overlayLayer, "离开房间", cx + 95f, by, 170f, 44f,
                 false, 16, () => LanActivate("lan_leave"));
         }
         else if (lan.InGame)
@@ -479,22 +495,185 @@ public partial class Main : IGuandanNetGame
                 GoldLight, cx, by, 400, 20);
         }
 
-        // 状态/错误/自测日志（底部一行，不压按钮）
+        // 状态/错误/自测日志（底部一行，不压按钮；自测行 12.5）
         float ty = py + ph - 16f;
         if (lan.ErrorText != "")
             Label(overlayLayer, lan.ErrorText, 13,
-                new Color(1.0f, 0.6f, 0.5f), cx, ty, pw - 52f, 18);
+                new Color(1.0f, 0.6f, 0.5f), cx, ty, pw - 52f, 18)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         else if (lan.SelftestLines.Count > 0)
             Label(overlayLayer,
-                lan.SelftestLines[lan.SelftestLines.Count - 1], 12,
-                WithA(Cream, 0.9f), cx, ty, pw - 52f, 18);
+                lan.SelftestLines[lan.SelftestLines.Count - 1], 12.5f,
+                WithA(Cream, 0.9f), cx, ty, pw - 52f, 18)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         else if (lan.StatusText != "")
             Label(overlayLayer, lan.StatusText, 13, WithA(Cream, 0.9f),
-                cx, ty, pw - 52f, 18);
+                cx, ty, pw - 52f, 18)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         else if (lan.State == "idle")
             Label(overlayLayer,
                 "首次联机请允许「本地网络」权限；误拒后到系统设置开启再重进",
-                12, WithA(Cream, 0.65f), cx, ty, pw - 52f, 18);
+                12, WithA(Cream, 0.65f), cx, ty, pw - 52f, 18)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
+    }
+
+    // 三层阴影（照 main.gd _shadow）：i=0..2，偏移 dy*(0.4+i*0.3)、
+    // 外扩 i*3、alpha*(0.35-i*0.1)、半径 radius+i*3
+    private void LanShadow(float cx, float cy, float w, float h,
+        float alpha, float radius, float dy)
+    {
+        for (int i = 0; i < 3; i++)
+            Panel(overlayLayer, cx, cy + dy * (0.4f + i * 0.3f),
+                w + i * 6f, h + i * 6f,
+                new Color(0f, 0f, 0f, alpha * (0.35f - i * 0.1f)),
+                true, false, radius + i * 3f);
+    }
+
+    // 线段（坐标 y 向下为正，与 Godot 一致）
+    private void LanSeg(float x1, float y1, float x2, float y2,
+        float thickness, Color color)
+    {
+        float len = Mathf.Sqrt((x2 - x1) * (x2 - x1)
+            + (y2 - y1) * (y2 - y1));
+        if (len < 0.01f) return;
+        var seg = Panel(overlayLayer, (x1 + x2) / 2f, (y1 + y2) / 2f,
+            len, thickness, color, false);
+        seg.transform.localRotation = Quaternion.Euler(0f, 0f,
+            Mathf.Atan2(-(y2 - y1), x2 - x1) * Mathf.Rad2Deg);
+    }
+
+    // 圆角矩形描边（照 _rrect border：外缘贴矩形边、向内 thickness）
+    private void LanStrokeRRect(float cx, float cy, float w, float h,
+        float radius, float thickness, Color color)
+    {
+        float r = Mathf.Min(radius, Mathf.Min(w, h) / 2f);
+        float hw = w / 2f, hh = h / 2f;
+        if (w - 2f * r > 0f)
+        {
+            Panel(overlayLayer, cx, cy - hh + thickness / 2f,
+                w - 2f * r, thickness, color, false);
+            Panel(overlayLayer, cx, cy + hh - thickness / 2f,
+                w - 2f * r, thickness, color, false);
+        }
+        if (h - 2f * r > 0f)
+        {
+            Panel(overlayLayer, cx - hw + thickness / 2f, cy,
+                thickness, h - 2f * r, color, false);
+            Panel(overlayLayer, cx + hw - thickness / 2f, cy,
+                thickness, h - 2f * r, color, false);
+        }
+        float arcR = Mathf.Max(0f, r - thickness / 2f);
+        int steps = Mathf.Max(3,
+            Mathf.CeilToInt(arcR * Mathf.PI / 2f / 5f));
+        float[] ccx = { cx + hw - r, cx + hw - r, cx - hw + r, cx - hw + r };
+        float[] ccy = { cy - hh + r, cy + hh - r, cy + hh - r, cy - hh + r };
+        for (int c = 0; c < 4; c++)
+        {
+            float start = -Mathf.PI / 2f + c * Mathf.PI / 2f;
+            for (int i = 0; i < steps; i++)
+            {
+                float a1 = start + Mathf.PI / 2f * i / steps;
+                float a2 = start + Mathf.PI / 2f * (i + 1) / steps;
+                LanSeg(ccx[c] + Mathf.Cos(a1) * arcR,
+                    ccy[c] + Mathf.Sin(a1) * arcR,
+                    ccx[c] + Mathf.Cos(a2) * arcR,
+                    ccy[c] + Mathf.Sin(a2) * arcR, thickness, color);
+            }
+        }
+    }
+
+    // 空座位圆角虚线框（照 _dashed_rrect：r.grow(-1) 轮廓、
+    // 沿周长 7 实 7 虚、线宽 1.6、半径 16）
+    private void LanDashedRRect(float cx, float cy, float w, float h,
+        float radius, Color color)
+    {
+        float cw = w - 2f, ch = h - 2f;
+        float r = Mathf.Min(radius, Mathf.Min(cw, ch) / 2f);
+        int seg = Mathf.Clamp(Mathf.FloorToInt(r / 3f), 3, 8);
+        var pts = new List<Vector2>();
+        float[] ccx = { cx + cw / 2f - r, cx + cw / 2f - r,
+            cx - cw / 2f + r, cx - cw / 2f + r };
+        float[] ccy = { cy - ch / 2f + r, cy + ch / 2f - r,
+            cy + ch / 2f - r, cy - ch / 2f + r };
+        for (int c = 0; c < 4; c++)
+        {
+            float start = -Mathf.PI / 2f + c * Mathf.PI / 2f;
+            for (int i = 0; i <= seg; i++)
+            {
+                float a = start + Mathf.PI / 2f * i / seg;
+                pts.Add(new Vector2(ccx[c] + Mathf.Cos(a) * r,
+                    ccy[c] + Mathf.Sin(a) * r));
+            }
+        }
+        float acc = 0f;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            Vector2 a = pts[i];
+            Vector2 b = pts[(i + 1) % pts.Count];
+            float len = Vector2.Distance(a, b);
+            float t = 0f;
+            while (t < len)
+            {
+                float t2 = Mathf.Min(len, t + 7f);
+                if ((int)((acc + t) / 7f) % 2 == 0)
+                {
+                    Vector2 p1 = Vector2.Lerp(a, b, t / Mathf.Max(len, 0.01f));
+                    Vector2 p2 = Vector2.Lerp(a, b, t2 / Mathf.Max(len, 0.01f));
+                    LanSeg(p1.x, p1.y, p2.x, p2.y, 1.6f, color);
+                }
+                t = t2;
+            }
+            acc += len;
+        }
+    }
+
+    // 椭圆内圈折线（照 _draw_lan ring：64 段、线宽 1.4）
+    private void LanEllipseRing(float cx, float cy, float rx, float ry,
+        float thickness, Color color, int segments)
+    {
+        for (int i = 0; i < segments; i++)
+        {
+            float a1 = Mathf.PI * 2f * i / segments;
+            float a2 = Mathf.PI * 2f * (i + 1) / segments;
+            LanSeg(cx + Mathf.Cos(a1) * rx, cy + Mathf.Sin(a1) * ry,
+                cx + Mathf.Cos(a2) * rx, cy + Mathf.Sin(a2) * ry,
+                thickness, color);
+        }
+    }
+
+    // 圆弧（角度 y 向下为正；头像金边/空座虚线圆用）
+    private void LanArc(float cx, float cy, float r, float startDeg,
+        float endDeg, float thickness, Color color, int steps)
+    {
+        for (int i = 0; i < steps; i++)
+        {
+            float a1 = (startDeg + (endDeg - startDeg) * i / steps)
+                * Mathf.Deg2Rad;
+            float a2 = (startDeg + (endDeg - startDeg) * (i + 1) / steps)
+                * Mathf.Deg2Rad;
+            LanSeg(cx + Mathf.Cos(a1) * r, cy + Mathf.Sin(a1) * r,
+                cx + Mathf.Cos(a2) * r, cy + Mathf.Sin(a2) * r,
+                thickness, color);
+        }
+    }
+
+    // 座位头像（照 _draw_lan_seat_card 6122-6126：金圆 r23 +
+    // 44×44 方图 + 金亮弧边 r23 线宽 2；不做圆裁）
+    private void LanAvatar(string key, float cx, float cy)
+    {
+        LanEllipse(cx, cy, 46f, 46f, GoldLight);
+        var tex = Tex("avatar_" + key);
+        if (tex != null)
+        {
+            var rawGo = new GameObject("LanAvatar", typeof(RectTransform),
+                typeof(RawImage));
+            rawGo.transform.SetParent(overlayLayer, false);
+            Place(rawGo, cx, cy, 44f, 44f);
+            var raw = rawGo.GetComponent<RawImage>();
+            raw.texture = tex;
+            raw.raycastTarget = false;
+        }
+        LanArc(cx, cy, 23f, 0f, 360f, 2f, GoldLight, 48);
     }
 
     private void LanEllipse(float cx, float cy, float w, float h, Color color)
@@ -509,49 +688,62 @@ public partial class Main : IGuandanNetGame
         img.raycastTarget = false;
     }
 
-    // 空座位虚线框（沿矩形周长分段描边，近似 Godot _dashed_rrect）
-    private void LanDashedBorder(float cx, float cy, float w, float h,
-        Color color)
-    {
-        float dash = 7f, gap = 7f, t = 1.6f;
-        for (float d = 0f; d < w; d += dash + gap)
-        {
-            float len = Mathf.Min(dash, w - d);
-            float x = cx - w / 2f + d + len / 2f;
-            Panel(overlayLayer, x, cy - h / 2f, len, t, color, false);
-            Panel(overlayLayer, x, cy + h / 2f, len, t, color, false);
-        }
-        for (float d = 0f; d < h; d += dash + gap)
-        {
-            float len = Mathf.Min(dash, h - d);
-            float y = cy - h / 2f + d + len / 2f;
-            Panel(overlayLayer, cx - w / 2f, y, t, len, color, false);
-            Panel(overlayLayer, cx + w / 2f, y, t, len, color, false);
-        }
-    }
-
-    // 房主皇冠（金色三尖 + 红宝石点，近似 Godot _draw_crown）
+    // 房主皇冠（照 _draw_crown：金色三尖多边形 + 红宝石点 r2.2，
+    // 程序生成贴图缓存，多边形顶点逐个照 Godot）
     private void LanCrown(float cx, float cy)
     {
-        for (int i = -1; i <= 1; i++)
+        if (lanCrownSprite == null)
         {
-            var spike = Panel(overlayLayer, cx + i * 8f, cy - 2f,
-                4.5f, 11f, GoldLight, false);
-            spike.transform.localRotation =
-                Quaternion.Euler(0f, 0f, i * 22f);
+            var poly = new[]
+            {
+                new Vector2(-11f, 5f), new Vector2(-11f, -4f),
+                new Vector2(-5f, 1f), new Vector2(0f, -8f),
+                new Vector2(5f, 1f), new Vector2(11f, -4f),
+                new Vector2(11f, 5f),
+            };
+            const int scale = 4;
+            int tw = 22 * scale, th = 13 * scale;
+            var tex = new Texture2D(tw, th, TextureFormat.RGBA32, false);
+            var px = new Color[tw * th];
+            for (int py = 0; py < th; py++)
+            {
+                float y = 5f - (py + 0.5f) / scale; // y 向下，底边 y=5
+                for (int pxx = 0; pxx < tw; pxx++)
+                {
+                    float x = (pxx + 0.5f) / scale - 11f;
+                    Color c = new Color(0f, 0f, 0f, 0f);
+                    bool inside = false;
+                    for (int i = 0, j = poly.Length - 1; i < poly.Length;
+                        j = i++)
+                    {
+                        if ((poly[i].y > y) != (poly[j].y > y)
+                            && x < (poly[j].x - poly[i].x)
+                                * (y - poly[i].y) / (poly[j].y - poly[i].y)
+                                + poly[i].x)
+                            inside = !inside;
+                    }
+                    if (inside) c = GoldLight;
+                    float dx = x, dy = y - 2f;
+                    if (dx * dx + dy * dy <= 2.2f * 2.2f) c = CardRed;
+                    px[py * tw + pxx] = c;
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply();
+            lanCrownSprite = Sprite.Create(tex, new Rect(0, 0, tw, th),
+                new Vector2(0.5f, 0.5f), 100f);
         }
-        Panel(overlayLayer, cx, cy + 4f, 23f, 5f, GoldLight, false);
-        var gem = new GameObject("LanCrownGem", typeof(RectTransform),
+        var go = new GameObject("LanCrown", typeof(RectTransform),
             typeof(Image));
-        gem.transform.SetParent(overlayLayer, false);
-        Place(gem, cx, cy + 3f, 5f, 5f);
-        var gemImg = gem.GetComponent<Image>();
-        gemImg.sprite = circleSprite;
-        gemImg.color = CardRed;
-        gemImg.raycastTarget = false;
+        go.transform.SetParent(overlayLayer, false);
+        // 多边形包围盒 y -8..5，中心在 cy-1.5
+        Place(go, cx, cy - 1.5f, 22f, 13f);
+        var img = go.GetComponent<Image>();
+        img.sprite = lanCrownSprite;
+        img.raycastTarget = false;
     }
 
-    // 座位卡（照 main.gd _draw_lan_seat_card，主机坐标）
+    // 座位卡（照 main.gd _draw_lan_seat_card 6101 起，主机坐标）
     private void LanSeatCard(int seat, float cx, float cy,
         float cardW, float cardH)
     {
@@ -559,122 +751,120 @@ public partial class Main : IGuandanNetGame
             ? lan.Seats[seat] : NetSeatInfo.Empty(seat);
         string kind = string.IsNullOrEmpty(info.Kind) ? "empty" : info.Kind;
         bool isMe = seat == lan.MySeat && lan.State != "idle";
-        Panel(overlayLayer, cx, cy + 4f, cardW, cardH,
-            new Color(0f, 0f, 0f, 0.40f));
+        // 座位卡三层阴影 _shadow(cr, 黑0.55, 16, 5)
+        LanShadow(cx, cy, cardW, cardH, 0.55f, 16f, 5f);
         if (kind == "empty")
         {
             Panel(overlayLayer, cx, cy, cardW, cardH,
-                new Color(0.02f, 0.05f, 0.12f, 0.55f));
-            LanDashedBorder(cx, cy, cardW - 2f, cardH - 2f,
-                WithA(Gold, 0.55f));
+                new Color(0.02f, 0.05f, 0.12f, 0.55f),
+                true, false, 16f);
+            LanDashedRRect(cx, cy, cardW, cardH, 16f, WithA(Gold, 0.55f));
         }
         else
         {
-            Panel(overlayLayer, cx, cy, cardW, cardH,
-                isMe ? GoldLight : Gold);
-            Panel(overlayLayer, cx, cy, cardW - 3f, cardH - 3f,
-                new Color(NavyLight.r, NavyLight.g, NavyLight.b, 0.96f));
-            LanDashedBorder(cx, cy, cardW - 7f, cardH - 7f,
-                WithA(Gold, 0.20f));
+            // 深蓝渐变 (NAVY_LIGHT 0.96 -> NAVY_DEEP 0.97) 半径16 +
+            // 边金亮/金 2.0/1.4 + 内实线金0.35（grow(-3.5)、宽0.8、半径13）
+            GradPanel(overlayLayer, cx, cy, cardW, cardH,
+                WithA(NavyLight, 0.96f), WithA(NavyDeep, 0.97f), 16f);
+            LanStrokeRRect(cx, cy, cardW, cardH, 16f,
+                isMe ? 2f : 1.4f, isMe ? GoldLight : Gold);
+            LanStrokeRRect(cx, cy, cardW - 7f, cardH - 7f, 13f, 0.8f,
+                WithA(Gold, 0.35f));
         }
 
         float acx = cx - cardW / 2f + 32f;
         float acy = cy - cardH / 2f + 36f;
         if (kind != "empty")
         {
-            Avatar(overlayLayer, LanAvatarKeyFromNet(info.Avatar),
-                acx, acy, 44f, isMe);
+            LanAvatar(LanAvatarKeyFromNet(info.Avatar), acx, acy);
             if (seat == 0) LanCrown(acx, acy - 27f);
         }
         else
         {
-            // 虚线圆 + 大加号
+            // 虚线圆 r22（24 段隔段画）+ 大加号
             for (int i = 0; i < 24; i += 2)
-            {
-                float a = Mathf.PI * 2f * i / 24f;
-                var seg = Panel(overlayLayer,
-                    acx + Mathf.Cos(a) * 22f, acy + Mathf.Sin(a) * 22f,
-                    6f, 1.6f, WithA(Gold, 0.6f), false);
-                seg.transform.localRotation =
-                    Quaternion.Euler(0f, 0f, -a * Mathf.Rad2Deg - 90f);
-            }
+                LanArc(acx, acy, 22f, i * 15f, (i + 1) * 15f, 1.6f,
+                    WithA(Gold, 0.6f), 3);
             Label(overlayLayer, "+", 30, GoldLight, acx, acy - 1f,
-                44, 36, TextAnchor.MiddleCenter, true);
+                44, 36, TextAnchor.MiddleCenter);
         }
 
+        // 昵称 16 不截断、不换行（Godot _text_left 直接画出）
         string nick = info.Nickname ?? "";
-        if (nick.Length > 10) nick = nick.Substring(0, 10) + "…";
         Label(overlayLayer,
             kind != "empty" && nick != "" ? nick : "空座位", 16,
             kind != "empty" ? Cream : WithA(Cream, 0.7f),
             cx - cardW / 2f + 64f + 59f, cy - cardH / 2f + 25f,
-            118, 20, TextAnchor.MiddleLeft, true);
+            118, 20, TextAnchor.MiddleLeft)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
         string sub = seat == 0 && kind == "human" ? "房主"
             : kind == "ai" ? "AI 电脑"
             : kind == "empty" ? "等待加入"
             : info.Ready ? "已准备" : "未准备";
         if (kind == "human" && !info.Online) sub = "掉线托管";
-        Label(overlayLayer, sub, 12,
+        Label(overlayLayer, sub, 12.5f,
             kind != "empty" ? GoldLight : WithA(Cream, 0.6f),
             cx - cardW / 2f + 64f + 59f, cy - cardH / 2f + 48f,
-            118, 16, TextAnchor.MiddleLeft);
+            118, 16, TextAnchor.MiddleLeft)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
 
-        // 准备状态绿色徽章
+        // 已准备徽章：宽随文字 MeasureText+18、高20、绿底亮绿边1、
+        // 半径10、圆点 r3.2、字11
         if (kind != "empty" && info.Ready)
         {
-            float bw = 62f;
+            float bw = MeasureText("已准备", 11f) + 18f;
             float bcx = cx + cardW / 2f - bw / 2f - 8f;
             float bcy = cy - cardH / 2f + 17f;
             Panel(overlayLayer, bcx, bcy, bw, 20f,
-                new Color(0.13f, 0.55f, 0.28f, 0.95f));
+                new Color(0.13f, 0.55f, 0.28f, 0.95f),
+                true, false, 10f);
+            LanStrokeRRect(bcx, bcy, bw, 20f, 10f, 1f,
+                new Color(0.45f, 0.95f, 0.55f));
             var dot = new GameObject("LanReadyDot", typeof(RectTransform),
                 typeof(Image));
             dot.transform.SetParent(overlayLayer, false);
-            Place(dot, bcx - bw / 2f + 10f, bcy, 6.5f, 6.5f);
+            Place(dot, bcx - bw / 2f + 10f, bcy, 6.4f, 6.4f);
             var dotImg = dot.GetComponent<Image>();
             dotImg.sprite = circleSprite;
             dotImg.color = new Color(0.65f, 1.0f, 0.72f);
             dotImg.raycastTarget = false;
             Label(overlayLayer, "已准备", 11, Color.white,
-                bcx + 5f, bcy, bw - 14f, 16, TextAnchor.MiddleCenter, true);
+                bcx + 5f, bcy, bw - 14f, 16, TextAnchor.MiddleCenter)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
 
-        // 房主添加/移除 AI 按钮（座位卡右下）；客人只看状态
+        // 房主添加/移除 AI 按钮（座位卡右下，NavyBtn）；客人只看状态
         if (lan.State == "hosting" && !lan.InGame && seat > 0)
         {
             float bcx = cx + cardW / 2f - 40f;
             float bcy = cy + cardH / 2f - 24f;
             int captured = seat;
             if (kind == "empty")
-                Btn(overlayLayer, "+ AI", bcx, bcy, 64f, 32f, true, 14,
+                NavyBtn(overlayLayer, "+ AI", bcx, bcy, 64f, 32f, true, 14,
                     () => LanActivate("lan_ai_add", captured));
             else if (kind == "ai")
-                Btn(overlayLayer, "移除", bcx, bcy, 64f, 32f, false, 13,
+                NavyBtn(overlayLayer, "移除", bcx, bcy, 64f, 32f, false, 13,
                     () => LanActivate("lan_ai_remove", captured));
         }
     }
 
-    // 代码建 InputField（照 Godot LineEdit 覆盖层样式：深底金边）
+    // 代码建 InputField（照 Godot LineEdit 覆盖层样式 _make_lan_inputs：
+    // 底黑0.35、金边0.5宽1、半径10、左右边距12、奶白字、
+    // 占位奶白0.45不斜体；昵称16/IP15 由调用方传 fontSize）
     private InputField LanMakeInput(float cx, float cy, float w, float h,
-        string placeholder, string text, int maxLength, bool interactable,
-        Action<string> onChanged)
+        string placeholder, string text, int maxLength, float fontSize,
+        bool interactable, Action<string> onChanged)
     {
         var bg = Panel(overlayLayer, cx, cy, w, h,
-            new Color(0f, 0f, 0f, interactable ? 0.35f : 0.20f),
-            true, true);
-        // 金边：四条细边近似描边
-        Color edge = WithA(Gold, interactable ? 0.5f : 0.25f);
-        Panel(overlayLayer, cx, cy - h / 2f + 0.75f, w - 8f, 1.5f, edge, false);
-        Panel(overlayLayer, cx, cy + h / 2f - 0.75f, w - 8f, 1.5f, edge, false);
-        Panel(overlayLayer, cx - w / 2f + 0.75f, cy, 1.5f, h - 8f, edge, false);
-        Panel(overlayLayer, cx + w / 2f - 0.75f, cy, 1.5f, h - 8f, edge, false);
+            new Color(0f, 0f, 0f, 0.35f), true, true, 10f);
+        LanStrokeRRect(cx, cy, w, h, 10f, 1f, WithA(Gold, 0.5f));
 
         var textGo = new GameObject("LanInputText", typeof(RectTransform),
             typeof(Text));
         textGo.transform.SetParent(bg.transform, false);
         PlaceIn(textGo, 0, 0, w - 24f, h - 8f);
         var textComp = StyleText(textGo.GetComponent<Text>(), text ?? "",
-            16, Cream, TextAnchor.MiddleLeft, false);
+            fontSize, Cream, TextAnchor.MiddleLeft, false);
         textComp.horizontalOverflow = HorizontalWrapMode.Overflow;
 
         var phGo = new GameObject("LanInputPlaceholder",
@@ -682,11 +872,14 @@ public partial class Main : IGuandanNetGame
         phGo.transform.SetParent(bg.transform, false);
         PlaceIn(phGo, 0, 0, w - 24f, h - 8f);
         var phComp = StyleText(phGo.GetComponent<Text>(), placeholder,
-            16, WithA(Cream, 0.45f), TextAnchor.MiddleLeft, false);
-        phComp.fontStyle = FontStyle.Italic;
+            fontSize, WithA(Cream, 0.45f), TextAnchor.MiddleLeft, false);
+        phComp.fontStyle = FontStyle.Normal;
+        phComp.horizontalOverflow = HorizontalWrapMode.Overflow;
 
         var input = bg.gameObject.AddComponent<InputField>();
         input.targetGraphic = bg;
+        // 禁用时不 tint 底色（Godot editable=false 样式不变）
+        input.transition = Selectable.Transition.None;
         input.textComponent = textComp;
         input.placeholder = phComp;
         input.text = text ?? "";

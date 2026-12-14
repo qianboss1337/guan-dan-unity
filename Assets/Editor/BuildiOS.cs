@@ -23,7 +23,10 @@ public static class BuildiOS
         PlayerSettings.allowedAutorotateToLandscapeLeft = true;
         PlayerSettings.allowedAutorotateToLandscapeRight = true;
 
-        PlayerSettings.SplashScreen.show = false;
+        // Unity 启动动画（Hayden 要求保留，如 Godot 版保留引擎标志）：开启并显示 Unity 标志
+        PlayerSettings.SplashScreen.show = true;
+        PlayerSettings.SplashScreen.showUnityLogo = true;
+        PlayerSettings.SplashScreen.unityLogoStyle = PlayerSettings.SplashScreen.UnityLogoStyle.LightOnDark;
         // 启动背景深蓝（对齐 Godot boot_splash/bg_color=Color(0.05, 0.11, 0.23, 1)）
         PlayerSettings.SplashScreen.backgroundColor = new Color(0.05f, 0.11f, 0.23f, 1f);
 

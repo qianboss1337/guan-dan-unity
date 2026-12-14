@@ -6,9 +6,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-V1.0-blue" alt="版本 V1.0">
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.0-blue?logo=github" alt="最新版本 V1.0">
+  <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%2038MB-brightgreen" alt="下载 IPA 38MB">
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
+  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-OFL%201.1-orange" alt="许可证 OFL 1.1">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone-purple" alt="平台 iPhone">
 </p>
 
 <p align="center">

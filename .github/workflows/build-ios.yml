@@ -1,0 +1,32 @@
+name: build-ios
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode binary assets
+        run: |
+          for f in Assets/Resources/*.b64; do
+            base64 -D -i "$f" -o "${f%.b64}"
+          done
+      - name: Build unsigned IPA with Buildalon
+        uses: buildalon/unity-action@v2
+        with:
+          build-target: iOS
+          build-method: BuildScript.BuildIOS
+          build-path: build/iOS
+          args: -logFile -
+      - name: Build IPA with Buildalon xcodebuild
+        uses: buildalon/xcodebuild@v2
+        with:
+          build-path: build/iOS
+          export-method: development
+          archive: false
+          ipa-path: build/iOS/YiQiLaiGuanDan.ipa
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: YiQiLaiGuanDan-ipa
+          path: build/iOS/YiQiLaiGuanDan.ipa

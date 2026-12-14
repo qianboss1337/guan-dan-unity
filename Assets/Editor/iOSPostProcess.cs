@@ -34,6 +34,17 @@ public class iOSPostProcess : IPostprocessBuildWithReport
         // App 分类：游戏（对齐 Godot 版）
         root.SetString("LSApplicationCategoryType", "public.app-category.games");
 
+        // 方向单源明确写死双横屏（不依赖 PlayerSettings 生成结果）：
+        // 启动岛在左 = LandscapeRight，左右横屏都允许、自由翻
+        var orientations = root.CreateArray("UISupportedInterfaceOrientations");
+        orientations.AddString("UIInterfaceOrientationLandscapeLeft");
+        orientations.AddString("UIInterfaceOrientationLandscapeRight");
+        var orientationsIpad = root.CreateArray("UISupportedInterfaceOrientations~ipad");
+        orientationsIpad.AddString("UIInterfaceOrientationLandscapeLeft");
+        orientationsIpad.AddString("UIInterfaceOrientationLandscapeRight");
+        root.SetString("UIInterfaceOrientation",
+            "UIInterfaceOrientationLandscapeRight");
+
         plist.WriteToFile(plistPath);
         Debug.Log("iOSPostProcess Info.plist 已写入局域网/120Hz/游戏模式/分类键：" + plistPath);
     }

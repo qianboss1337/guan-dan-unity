@@ -231,12 +231,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 启动
     private void Awake()
     {
-        // 横屏双向自由翻（与方向原型一致，Hayden 实测正常）
-        Screen.orientation = ScreenOrientation.AutoRotation;
-        Screen.autorotateToPortrait = false;
-        Screen.autorotateToPortraitUpsideDown = false;
-        Screen.autorotateToLandscapeLeft = true;
-        Screen.autorotateToLandscapeRight = true;
+        // 横屏双向自由翻：先设允许方向、最后设 AutoRotation
+        // （Unity 官方示例顺序；游戏版实测翻岛右后翻不回左，
+        //  原型同设置正常，差异在启动动画/重 Awake 时序，
+        //  故 Start、启动动画结束、回前台、每次翻转后都重申，
+        //  只重申双向允许，不指定某一边、不拿陀螺仪判方向）
+        ApplyOrientation();
         Application.targetFrameRate = 120;
         if (FindObjectOfType<AudioListener>() == null)
             gameObject.AddComponent<AudioListener>();
@@ -319,6 +319,33 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         PlayerPrefs.SetInt("set_bg", setBg);
         PlayerPrefs.SetString("set_btn_style", btnStyle);
         PlayerPrefs.Save();
+    }
+
+    private static void ApplyOrientation()
+    {
+        Screen.autorotateToPortrait = false;
+        Screen.autorotateToPortraitUpsideDown = false;
+        Screen.autorotateToLandscapeLeft = true;
+        Screen.autorotateToLandscapeRight = true;
+        Screen.orientation = ScreenOrientation.AutoRotation;
+    }
+
+    private void Start()
+    {
+        ApplyOrientation();
+        StartCoroutine(ReapplyAfterSplash());
+    }
+
+    private System.Collections.IEnumerator ReapplyAfterSplash()
+    {
+        while (!UnityEngine.Rendering.SplashScreen.isFinished)
+            yield return null;
+        ApplyOrientation();
+    }
+
+    private void OnApplicationFocus(bool focused)
+    {
+        if (focused) ApplyOrientation();
     }
 
     private void StartBgm()
@@ -5050,6 +5077,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (Screen.width != lastScreenW || Screen.height != lastScreenH ||
             Screen.safeArea != lastSafeArea)
         {
+            ApplyOrientation(); // 翻转后重申双向允许，防单边卡住
             ComputeSafe();
             if (state == "home")
             {

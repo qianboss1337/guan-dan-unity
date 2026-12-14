@@ -192,7 +192,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly List<Text> firstMarkStars = new List<Text>();
     private CanvasGroup tributeGroup;
     private Sprite diamondSprite;
-    private Sprite wifiSprite;
     private string fxKind = "";
     private int fxCount;
     private string fxSuit = "";

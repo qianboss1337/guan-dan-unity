@@ -1,0 +1,2616 @@
+// 「一起来掼蛋」规则引擎 + AI 核心（纯逻辑，无 Unity 场景依赖，可后台线程调用）。
+//
+// 逐函数移植 Godot 版 engine.gd（GuandanEngine，1957 行），判定细节与之
+// 一致（engine.gd 本身逐条移植 iOS Swift 版）：
+//  · 两副牌 108 张；级牌 strength=90，小王 99，大王 100，其余 = 点数
+//    （2 在非级牌时最小）；逢人配 = 红桃级牌，万能但不能与王成对；
+//  · 牌型 single/pair/trio/full/straight/pairSeq/trioSeq/bomb(4 张以上
+//    同点，power=张数)/sflush(power=5.5，介于 5 炸与 6 炸之间)/
+//    jokerBomb(power=100)；三带二可带王对（888+双大王合法）；
+//  · 顺子/连对/钢板/同花顺 main 按自然点数（A2345 main=5、A23 连对
+//    main=3、A2 钢板 main=2，顶张为级牌也不放大）；单/对/三/三带二/
+//    炸弹 main 保留级牌强度 90；逢人配多种解释取 main 最大者；
+//  · CanBeat：炸弹类压非炸弹类，炸弹类先比 power 再比 main，
+//    非炸弹类须同 type 同张数再比 main。
+//
+// 数据约定（与 engine.gd 的 Dictionary 约定一一对应，改为强类型）：
+//  · 牌 = Card { Rank: "3".."10"/"J"/"Q"/"K"/"A"/"2"/"小王"/"大王",
+//    Suit: "♠"/"♥"/"♣"/"♦" 或 ""（王）, Id: int?（可选，区分两副牌同牌）}。
+//    返回的牌都是传入的原 Card 对象（不复制），可按 Id 或引用追踪。
+//    无 Id 时按在手牌中的位置临时区分同牌，返回仍是原对象。
+//  · levelRank 接受 string（"2".."10"/"J"/"Q"/"K"/"A"）或 int（2..14），
+//    故参数类型为 object，与 GDScript Variant 对应。
+//  · prev（桌面上一手）接受 List<Card>/Card[]、Classify 返回的 ComboInfo，
+//    或 null/空列表表示领出。
+//  · Classify 返回 ComboInfo：{Valid, Type, Name, MainRank, Main,
+//    Power, BombPower, Count, Length, IsBomb}；Power=BombPower
+//    （非炸弹类为 0，同花顺 5.5，天王炸 100）。非法牌 Valid=false。
+//  · context（AI/提示局势）见 AiContext：PartnerWinning、
+//    PartnerRemaining、OpponentMinRemaining；也可给 Seat + LastSeat +
+//    RemainingCounts(4) + Finished 自动推导；ThinkMs 见 Decide。
+//  · GDScript 返回空 Dictionary 表示「无」之处（GiftCard/BackCard/
+//    TributeTransfer.Back），C# 返回 null。
+//
+// 全部为静态函数。Decide/Hint/Group 可在后台线程调用（分组缓存已加锁），
+// 主线程调用时 27 张领出最坏约 0.2-0.3 秒量级，建议配合 AI 思考呈现
+// 放后台线程或接受该量级。
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+/// <summary>一张牌。Rank/Suit 文本约定见文件头；Id 可选（null = 无 id）。</summary>
+public class Card
+{
+    public string Rank;
+    public string Suit;
+    public int? Id;
+
+    public Card() { Rank = ""; Suit = ""; Id = null; }
+
+    public Card(string rank, string suit, int? id = null)
+    {
+        Rank = rank;
+        Suit = suit;
+        Id = id;
+    }
+
+    public override string ToString()
+    {
+        return Suit + Rank + (Id.HasValue ? ("#" + Id.Value) : "");
+    }
+}
+
+/// <summary>Classify 结果。非法牌 Valid=false、Type=""、其余为 0。</summary>
+public class ComboInfo
+{
+    public bool Valid;
+    public string Type = "";
+    public string Name = "";
+    public int MainRank;
+    public int Main;        // MainRank 别名（与 GDScript main 字段对应）
+    public double Power;    // 炸弹类威力（非炸弹类 0，同花顺 5.5，天王炸 100）
+    public double BombPower; // Power 别名
+    public int Count;
+    public int Length;      // Count 别名
+    public bool IsBomb;
+}
+
+/// <summary>一键理牌的一列。</summary>
+public class GroupColumn
+{
+    public List<Card> Cards;
+    public string Label;
+    public string Type;
+    public string Name;
+    public int MainRank;
+    public double Power;
+    public int Count;
+    public bool IsBomb;
+}
+
+/// <summary>智能提示结果：Combos 由小到大；无组合时 PassAdvice 为建议文案。</summary>
+public class HintAdvice
+{
+    public List<List<Card>> Combos = new List<List<Card>>();
+    public string PassAdvice = "";
+    public string Note = "";
+}
+
+/// <summary>AI 决策结果：Cards 空 = 不出；Evaluated 候选数；Passes 采样轮次。</summary>
+public class DecideResult
+{
+    public List<Card> Cards = new List<Card>();
+    public int Evaluated;
+    public int Passes;
+    public long ElapsedMs;
+}
+
+/// <summary>
+/// AI/提示局势上下文。直接给 PartnerWinning/PartnerRemaining/
+/// OpponentMinRemaining，或给 Seat + RemainingCounts(+Finished/LastSeat)
+/// 自动推导（推导时覆盖前三者，与 engine.gd 一致）。
+/// </summary>
+public class AiContext
+{
+    public bool PartnerWinning = false;
+    public int PartnerRemaining = 27;
+    public int OpponentMinRemaining = 27;
+    public int ThinkMs = 0;
+    public int? Seat = null;
+    public int? LastSeat = null;
+    public List<int> RemainingCounts = null;
+    public List<int> Finished = null;
+}
+
+/// <summary>一笔进贡：Giver 进 Gift 给 Receiver，Receiver 还 Back（可为 null）。</summary>
+public class TributeTransfer
+{
+    public int Giver;
+    public int Receiver;
+    public Card Gift;
+    public Card Back;
+}
+
+/// <summary>进贡计划（纯逻辑，不改 hands）。</summary>
+public class TributePlan
+{
+    public bool Valid;
+    public bool DoubleDown;
+    public bool AntiTribute;
+    public List<int> Givers = new List<int>();
+    public int Leader;
+    public List<TributeTransfer> Transfers = new List<TributeTransfer>();
+}
+
+/// <summary>执行进贡结果：Hands 为新四家手牌（已排序，不改入参）。</summary>
+public class ApplyTributeResult
+{
+    public List<List<Card>> Hands;
+    public int Leader;
+    public bool AntiTribute;
+    public bool DoubleDown;
+    public List<TributeTransfer> Transfers;
+}
+
+/// <summary>一局结算结果。</summary>
+public class SettleResult
+{
+    public int WinTeam;
+    public int PartnerRank;
+    public int Up;
+    public bool DoubleDown; // 双扣（队友第 2 名）
+    public bool MatchWin;
+    public int[] TeamLevelIdx;
+    public int RoundLevel;       // 下一局级牌点数 int
+    public string RoundLevelRank; // 下一局级牌文本
+    public int Multiplier;
+}
+
+/// <summary>本轮全不出后谁领出（接风）。</summary>
+public class RoundLeaderResult
+{
+    public int Leader;
+    public bool IsJiefeng;
+}
+
+/// <summary>一局是否结束；未结束时 FinishOrder 为入参原样（副本）。</summary>
+public class CheckRoundEndResult
+{
+    public bool Ended;
+    public List<int> FinishOrder;
+}
+
+public static class GuandanEngine
+{
+    public static readonly int[] Levels = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
+    // suit 0♠ 1♥ 2♣ 3♦，与 Swift/Godot 一致
+    public static readonly string[] Suits = { "♠", "♥", "♣", "♦" };
+
+    // 内部牌表示：Id、Rank:int(王0)、Suit:int(王-1)、Joker:0/1/2、Orig
+    private class ICard
+    {
+        public int Id;
+        public int Rank;
+        public int Suit;
+        public int Joker;
+        public Card Orig;
+    }
+
+    // 候选组合：Cards + 生成时已算好的牌型（免重复 Classify）
+    private class Cand
+    {
+        public List<ICard> Cards;
+        public ComboInfo Info;
+    }
+
+    private class GroupTier
+    {
+        public HashSet<int> Ids;
+        public int Count;
+        public int Tier;
+        public string Type;
+    }
+
+    // 理牌分组的拆损档位（带缓存）
+    private class GroupedTiers
+    {
+        public List<GroupTier> Groups;
+        public Dictionary<int, int> ById; // 牌id -> 组下标
+    }
+
+    private class Candidates
+    {
+        public List<Cand> Cands;
+        public GroupedTiers Grouped;
+    }
+
+    private struct Ctx
+    {
+        public bool PartnerWinning;
+        public int PartnerRemaining;
+        public int OpponentMin;
+        public int ThinkMs;
+    }
+
+    private static readonly Dictionary<string, GroupedTiers> GroupCache =
+        new Dictionary<string, GroupedTiers>();
+    private static readonly object GroupCacheLock = new object();
+    private static readonly Random SharedRandom = new Random();
+    private static readonly object SharedRandomLock = new object();
+
+    // ---------------------------------------------------------------- 基础换算
+
+    /// <summary>levelRank（string/int）-> 内部点数 2..14（A=14）。非法返回 2。</summary>
+    public static int LevelToInt(object levelRank)
+    {
+        if (levelRank is int || levelRank is long || levelRank is float || levelRank is double)
+            return Clamp((int)Convert.ToDouble(levelRank), 2, 14); // GDScript int() 截断
+        string s = levelRank == null ? "" : levelRank.ToString();
+        switch (s)
+        {
+            case "J": return 11;
+            case "Q": return 12;
+            case "K": return 13;
+            case "A": return 14;
+            default:
+                int v = ParseLeadingInt(s);
+                return v >= 2 ? Clamp(v, 2, 14) : 2;
+        }
+    }
+
+    // GDScript int(str) 取字符串开头的整数（无则 0）
+    private static int ParseLeadingInt(string s)
+    {
+        int i = 0;
+        while (i < s.Length && (s[i] == ' ' || s[i] == '\t')) i++;
+        int sign = 1;
+        if (i < s.Length && (s[i] == '-' || s[i] == '+'))
+        {
+            if (s[i] == '-') sign = -1;
+            i++;
+        }
+        long v = 0;
+        bool any = false;
+        while (i < s.Length && s[i] >= '0' && s[i] <= '9')
+        {
+            v = v * 10 + (s[i] - '0');
+            if (v > 1000000000L) v = 1000000000L;
+            any = true;
+            i++;
+        }
+        return any ? sign * (int)v : 0;
+    }
+
+    private static int Clamp(int v, int lo, int hi)
+    {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    /// <summary>内部点数 -> rank 文本（2..10/J/Q/K/A）。</summary>
+    public static string RankText(int rank)
+    {
+        switch (rank)
+        {
+            case 11: return "J";
+            case 12: return "Q";
+            case 13: return "K";
+            case 14: return "A";
+            default: return rank.ToString();
+        }
+    }
+
+    public static Card MakeCard(string rank, string suit, int id = -1)
+    {
+        Card c = new Card(rank, suit);
+        if (id >= 0) c.Id = id;
+        return c;
+    }
+
+    /// <summary>单张牌的内部点数（王为 0）。</summary>
+    public static int CardRankInt(Card card)
+    {
+        string r = card == null || card.Rank == null ? "" : card.Rank;
+        if (r == "小王" || r == "大王") return 0;
+        return LevelToInt(r);
+    }
+
+    /// <summary>单张牌的内部花色（0♠ 1♥ 2♣ 3♦，王/未知为 -1）。</summary>
+    public static int CardSuitInt(Card card)
+    {
+        string s = card == null || card.Suit == null ? "" : card.Suit;
+        return Array.IndexOf(Suits, s);
+    }
+
+    public static bool IsWild(Card card, object levelRank)
+    {
+        return CardSuitInt(card) == 1 && CardRankInt(card) == LevelToInt(levelRank);
+    }
+
+    /// <summary>单张强度：大王 100，小王 99，级牌 90，其余 = 点数。</summary>
+    public static int Strength(Card card, object levelRank)
+    {
+        string r = card == null || card.Rank == null ? "" : card.Rank;
+        if (r == "大王") return 100;
+        if (r == "小王") return 99;
+        int level = LevelToInt(levelRank);
+        int rank = CardRankInt(card);
+        return rank == level ? 90 : rank;
+    }
+
+    /// <summary>某点数作牌型主牌时的强度：级牌点数 90，其余 = 点数本身。</summary>
+    public static int RankStrength(int rank, object levelRank)
+    {
+        return rank == LevelToInt(levelRank) ? 90 : rank;
+    }
+
+    private static List<ICard> ToInternal(IList<Card> cards)
+    {
+        List<ICard> outList = new List<ICard>();
+        HashSet<int> seen = new HashSet<int>();
+        for (int i = 0; i < cards.Count; i++)
+        {
+            Card c = cards[i];
+            string r = c == null || c.Rank == null ? "" : c.Rank;
+            int joker = 0;
+            int rank = 0;
+            int suit = -1;
+            if (r == "小王") joker = 1;
+            else if (r == "大王") joker = 2;
+            else
+            {
+                rank = LevelToInt(r);
+                suit = CardSuitInt(c);
+                if (suit < 0) suit = 0; // 约定外兜底：普通牌缺花色按 ♠，避免污染同花判定
+            }
+            int id = (c != null && c.Id.HasValue) ? c.Id.Value : -(i + 1);
+            if (seen.Contains(id)) id = -(100000 + i); // 重复 id 兜底，保证手内唯一
+            seen.Add(id);
+            outList.Add(new ICard { Id = id, Rank = rank, Suit = suit, Joker = joker, Orig = c });
+        }
+        return outList;
+    }
+
+    private static List<Card> Origs(List<ICard> internals)
+    {
+        List<Card> outList = new List<Card>();
+        foreach (ICard c in internals) outList.Add(c.Orig);
+        return outList;
+    }
+
+    private static bool IsWildI(ICard c, int level)
+    {
+        return c.Suit == 1 && c.Rank == level;
+    }
+
+    private static int StrengthI(ICard c, int level)
+    {
+        if (c.Joker == 2) return 100;
+        if (c.Joker == 1) return 99;
+        return c.Rank == level ? 90 : c.Rank;
+    }
+
+    private static int RankStrengthI(int rank, int level)
+    {
+        return rank == level ? 90 : rank;
+    }
+
+    private static int FaceOfVal(int v)
+    {
+        return (v == 1 || v == 14) ? 14 : v;
+    }
+
+    /// <summary>稳定排序（Swift sorted 稳定）；cmp(a,b) 返回 true 表示 a 应排在 b 前。</summary>
+    private static List<T> StableSorted<T>(List<T> arr, Func<T, T, bool> cmp)
+    {
+        if (arr.Count <= 1) return new List<T>(arr);
+        int mid = arr.Count / 2;
+        List<T> left = StableSorted(arr.GetRange(0, mid), cmp);
+        List<T> right = StableSorted(arr.GetRange(mid, arr.Count - mid), cmp);
+        List<T> outList = new List<T>();
+        int i = 0, j = 0;
+        while (i < left.Count && j < right.Count)
+        {
+            if (cmp(right[j], left[i])) { outList.Add(right[j]); j++; }
+            else { outList.Add(left[i]); i++; }
+        }
+        outList.AddRange(left.GetRange(i, left.Count - i));
+        outList.AddRange(right.GetRange(j, right.Count - j));
+        return outList;
+    }
+
+    private static List<ICard> Slice(List<ICard> cs, int start, int count)
+    {
+        // 与 GDScript slice(start, end) 的常用调用等价（此处 count 为张数，已按调用点换算）
+        if (start >= cs.Count) return new List<ICard>();
+        int n = Math.Min(count, cs.Count - start);
+        return cs.GetRange(start, n);
+    }
+
+    private static List<ICard> Concat(List<ICard> a, List<ICard> b)
+    {
+        List<ICard> outList = new List<ICard>(a);
+        outList.AddRange(b);
+        return outList;
+    }
+
+    // ---------------------------------------------------------------- 牌堆/发牌
+
+    /// <summary>
+    /// 两副牌 108 张，id 0..107。顺序与 Swift makeDeck 一致：每副按花色
+    /// ♠♥♣♦、点数 2..A 生成，最后小王/大王交错追加各两张。
+    /// </summary>
+    public static List<Card> MakeDeck()
+    {
+        List<Card> deck = new List<Card>();
+        int seq = 0;
+        for (int d = 0; d < 2; d++)
+            foreach (string suit in Suits)
+                for (int r = 2; r < 15; r++)
+                    deck.Add(new Card(RankText(r), suit, seq++));
+        for (int d = 0; d < 2; d++)
+        {
+            deck.Add(new Card("小王", "", seq++));
+            deck.Add(new Card("大王", "", seq++));
+        }
+        return deck;
+    }
+
+    /// <summary>
+    /// 真随机洗牌（返回新数组，不改原数组）。传 rng 可复现（测试用），
+    /// 不传用共享随机（Fisher-Yates 均匀洗牌）。
+    /// </summary>
+    public static List<Card> ShuffleDeck(List<Card> deck, Random rng = null)
+    {
+        List<Card> outList = new List<Card>(deck);
+        if (rng == null)
+        {
+            lock (SharedRandomLock)
+            {
+                for (int i = outList.Count - 1; i > 0; i--)
+                {
+                    int j = SharedRandom.Next(0, i + 1);
+                    Card tmp = outList[i]; outList[i] = outList[j]; outList[j] = tmp;
+                }
+            }
+        }
+        else
+        {
+            for (int i = outList.Count - 1; i > 0; i--)
+            {
+                int j = rng.Next(0, i + 1);
+                Card tmp = outList[i]; outList[i] = outList[j]; outList[j] = tmp;
+            }
+        }
+        return outList;
+    }
+
+    /// <summary>ShuffleDeck 的别名。</summary>
+    public static List<Card> Shuffle(List<Card> deck, Random rng = null)
+    {
+        return ShuffleDeck(deck, rng);
+    }
+
+    /// <summary>
+    /// 从给定牌堆轮流发四家（i%4，与 Swift startRound 一致），每家 27 张
+    /// 并按 SortHand 排序。deck 不足 108 张时按现有张数发。
+    /// </summary>
+    public static List<List<Card>> DealFromDeck(List<Card> deck, object levelRank = null)
+    {
+        if (levelRank == null) levelRank = "2";
+        List<List<Card>> hands = new List<List<Card>>
+        {
+            new List<Card>(), new List<Card>(), new List<Card>(), new List<Card>()
+        };
+        for (int i = 0; i < deck.Count; i++) hands[i % 4].Add(deck[i]);
+        for (int s = 0; s < 4; s++) hands[s] = SortHand(hands[s], levelRank);
+        return hands;
+    }
+
+    /// <summary>洗牌 + 发牌：返回四家手牌（各 27 张，已排序）。</summary>
+    public static List<List<Card>> Deal(object levelRank = null, Random rng = null)
+    {
+        if (levelRank == null) levelRank = "2";
+        return DealFromDeck(ShuffleDeck(MakeDeck(), rng), levelRank);
+    }
+
+    // ---------------------------------------------------------------- 牌型判定
+
+    // 内部牌型表示（热路径）；公开 Classify 再展开 Valid/Name/别名字段。
+    // 返回 null 表示非法（对应 GDScript 空 Dictionary）。
+    private static ComboInfo Info(string type, int mainRank, int length, double power)
+    {
+        return new ComboInfo
+        {
+            Valid = true,
+            Type = type,
+            MainRank = mainRank,
+            Main = mainRank,
+            Count = length,
+            Length = length,
+            Power = power,
+            BombPower = power,
+            IsBomb = type == "bomb" || type == "sflush" || type == "jokerBomb",
+        };
+    }
+
+    private static string ComboName(string type, int count)
+    {
+        switch (type)
+        {
+            case "single": return "单张";
+            case "pair": return "对子";
+            case "trio": return "三张";
+            case "full": return "三带二";
+            case "straight": return "顺子";
+            case "pairSeq": return "连对";
+            case "trioSeq": return "钢板";
+            case "sflush": return "同花顺";
+            case "jokerBomb": return "天王炸";
+            case "bomb": return count + " 张炸弹";
+            default: return "";
+        }
+    }
+
+    private static ComboInfo Invalid(int count)
+    {
+        return new ComboInfo
+        {
+            Valid = false, Type = "", Name = "",
+            MainRank = 0, Main = 0, Power = 0.0, BombPower = 0.0,
+            Count = count, Length = count, IsBomb = false,
+        };
+    }
+
+    /// <summary>判定一手牌的牌型（Swift Rules.analyze 逐条移植）。</summary>
+    public static ComboInfo Classify(IList<Card> cards, object levelRank)
+    {
+        ComboInfo info = ClassifyI(ToInternal(cards), LevelToInt(levelRank));
+        if (info == null) return Invalid(cards.Count);
+        info.Name = ComboName(info.Type, info.Count);
+        return info;
+    }
+
+    /// <summary>Classify 的别名（与 Swift analyze 同名）。</summary>
+    public static ComboInfo Analyze(IList<Card> cards, object levelRank)
+    {
+        return Classify(cards, levelRank);
+    }
+
+    public static bool IsValidCombo(IList<Card> cards, object levelRank)
+    {
+        return Classify(cards, levelRank).Valid;
+    }
+
+    private static ComboInfo ClassifyI(List<ICard> cards, int level)
+    {
+        if (cards.Count == 0) return null;
+        int n = cards.Count;
+        int w = 0;
+        List<ICard> jokers = new List<ICard>();
+        Dictionary<int, int> counts = new Dictionary<int, int>(); // rank -> 张数（非王、非逢人配）
+        foreach (ICard c in cards)
+        {
+            if (c.Suit == 1 && c.Rank == level) w++;
+            else if (c.Joker != 0) jokers.Add(c);
+            else counts[c.Rank] = (counts.ContainsKey(c.Rank) ? counts[c.Rank] : 0) + 1;
+        }
+        List<int> ranks = new List<int>(counts.Keys);
+        ranks.Sort();
+
+        if (n == 4 && jokers.Count == 4)
+            return Info("jokerBomb", 1000, 4, 100.0);
+
+        // 三带二带王对：5 张含一对同种王也放行三带二判定（v2.1.7）
+        bool jokerPair = n == 5 && jokers.Count == 2 && jokers[0].Joker == jokers[1].Joker;
+        if (jokers.Count == 0 || (n <= 3 && jokers.Count == n) || jokerPair)
+        {
+            // 炸弹：4 张以上同点（逢人配可加入）；含王不是炸弹
+            if (n >= 4 && jokers.Count == 0)
+            {
+                if (ranks.Count == 1)
+                    return Info("bomb", RankStrengthI(ranks[0], level), n, n);
+                if (ranks.Count == 0)
+                    return Info("bomb", 90, n, n);
+            }
+            if (n == 1)
+                return Info("single", StrengthI(cards[0], level), 1, 0.0);
+            if (n == 2 && jokers.Count == 0)
+            {
+                if (ranks.Count == 1)
+                    return Info("pair", RankStrengthI(ranks[0], level), 2, 0.0);
+                if (ranks.Count == 0)
+                    return Info("pair", 90, 2, 0.0);
+                if (ranks.Count == 2 && w == 1)
+                    return Info("pair", RankStrengthI(ranks[0], level), 2, 0.0);
+            }
+            if (n == 2 && jokers.Count == 2 && cards[0].Joker == cards[1].Joker)
+                return Info("pair", cards[0].Joker == 2 ? 100 : 99, 2, 0.0);
+            if (n == 3 && jokers.Count == 0)
+            {
+                if (ranks.Count == 1)
+                    return Info("trio", RankStrengthI(ranks[0], level), 3, 0.0);
+                if (ranks.Count == 0)
+                    return Info("trio", 90, 3, 0.0);
+                if (ranks.Count == 2 && w >= 1)
+                {
+                    foreach (int r in ranks)
+                        if (counts[r] == 2)
+                            return Info("trio", RankStrengthI(r, level), 3, 0.0);
+                }
+                if (ranks.Count == 1 && w == 2)
+                    return Info("trio", RankStrengthI(ranks[0], level), 3, 0.0);
+            }
+            if (n == 5)
+            {
+                int fh = FullhouseMain(counts, ranks, w, jokers.Count == 2, level);
+                if (fh >= 0)
+                    return Info("full", fh, 5, 0.0);
+                if (jokers.Count == 0)
+                {
+                    int stMain; bool stFlush;
+                    if (StraightInfo(counts, ranks, w, cards, level, out stMain, out stFlush))
+                    {
+                        if (stFlush) return Info("sflush", stMain, 5, 5.5);
+                        return Info("straight", stMain, 5, 0.0);
+                    }
+                }
+            }
+            if (n == 6 && jokers.Count == 0)
+            {
+                int ps = SeqInfo(counts, ranks, w, 3, 2);
+                if (ps >= 0) return Info("pairSeq", ps, 6, 0.0);
+                int ts = SeqInfo(counts, ranks, w, 2, 3);
+                if (ts >= 0) return Info("trioSeq", ts, 6, 0.0);
+            }
+        }
+        // 逢人配+王 的对子无效等情形落到这里
+        return null;
+    }
+
+    /// <summary>三带二主牌（-1 不成型）。逢人配歧义取 main 最大（88+44+逢人配=88844）。
+    /// jokerPair 时对子组固定王对，逢人配不能代替王。</summary>
+    private static int FullhouseMain(Dictionary<int, int> counts, List<int> ranks, int w,
+        bool jokerPair, int level)
+    {
+        List<int> cand = new List<int>(ranks);
+        if (w > 0 && !cand.Contains(level)) cand.Add(level);
+        int best = -1;
+        int naturalTotal = 0;
+        foreach (KeyValuePair<int, int> kv in counts) naturalTotal += kv.Value;
+        foreach (int a in cand)
+        {
+            int ca = counts.ContainsKey(a) ? counts[a] : 0;
+            if (ca > 3) continue;
+            int needA = Math.Max(0, 3 - ca);
+            if (jokerPair)
+            {
+                if (naturalTotal + w != 3) continue;
+                if (needA == w) best = Math.Max(best, RankStrengthI(a, level));
+                continue;
+            }
+            foreach (int b in cand)
+            {
+                if (a == b) continue;
+                int cb = counts.ContainsKey(b) ? counts[b] : 0;
+                if (cb > 2) continue;
+                int needB = Math.Max(0, 2 - cb);
+                if (ca + cb + w != 5) continue;
+                if (needA + needB == w)
+                    best = Math.Max(best, RankStrengthI(a, level));
+            }
+        }
+        return best;
+    }
+
+    /// <summary>顺子判定。main 自然点数，逢人配歧义取最大，同花顺优先；
+    /// 逢人配视为本花色，其余牌同花即同花顺。返回 false = 不成型。</summary>
+    private static bool StraightInfo(Dictionary<int, int> counts, List<int> ranks, int w,
+        List<ICard> cards, int level, out int mainRank, out bool flush)
+    {
+        mainRank = 0;
+        flush = false;
+        foreach (KeyValuePair<int, int> kv in counts)
+            if (kv.Value > 1) return false;
+        HashSet<int> suits = new HashSet<int>();
+        foreach (ICard c in cards)
+            if (!IsWildI(c, level)) suits.Add(c.Suit);
+        bool isFlush = suits.Count <= 1;
+        bool hasBest = false;
+        int bestMain = 0;
+        bool bestFlush = false;
+        for (int s = 1; s < 11; s++)
+        {
+            List<int> faces = new List<int>();
+            for (int i = 0; i < 5; i++) faces.Add(FaceOfVal(s + i));
+            bool ok = true;
+            int present = 0;
+            foreach (int r in ranks)
+            {
+                if (!faces.Contains(r)) { ok = false; break; }
+                present++;
+            }
+            if (!ok || present + w != 5) continue;
+            int topVal = s + 4;
+            int mr = topVal == 14 ? 14 : topVal;
+            if (!hasBest)
+            {
+                hasBest = true; bestMain = mr; bestFlush = isFlush;
+            }
+            else if (isFlush != bestFlush)
+            {
+                if (isFlush) { bestMain = mr; bestFlush = isFlush; }
+            }
+            else if (mr > bestMain)
+            {
+                bestMain = mr; bestFlush = isFlush;
+            }
+        }
+        if (!hasBest) return false;
+        mainRank = bestMain;
+        flush = bestFlush;
+        return true;
+    }
+
+    /// <summary>连对（3 组×2）/钢板（2 组×3）main（-1 不成型）。main 自然点数，
+    /// A 低序列取最高非 A 序列值，逢人配歧义取最大。</summary>
+    private static int SeqInfo(Dictionary<int, int> counts, List<int> ranks, int w,
+        int groups, int each)
+    {
+        int best = -1;
+        int s = 1;
+        while (s <= 15 - groups)
+        {
+            List<int> faces = new List<int>();
+            for (int i = 0; i < groups; i++) faces.Add(FaceOfVal(s + i));
+            bool ok = true;
+            foreach (int r in ranks)
+            {
+                if (!faces.Contains(r)) { ok = false; break; }
+            }
+            int need = 0;
+            int used = 0;
+            if (ok)
+            {
+                foreach (int f in faces)
+                {
+                    int c = counts.ContainsKey(f) ? counts[f] : 0;
+                    used += c;
+                    if (c > each) { ok = false; break; }
+                    need += Math.Max(0, each - c);
+                }
+            }
+            if (ok && used + w == groups * each && need == w)
+            {
+                int topVal = s + groups - 1;
+                int mr = (s == 1 && topVal <= 5) ? topVal : FaceOfVal(topVal);
+                best = Math.Max(best, mr);
+            }
+            s++;
+        }
+        return best;
+    }
+
+    // ---------------------------------------------------------------- 大小比较
+
+    // prev 归一化：牌数组 / Classify 结果 / 空（领出）-> info 或 null。
+    private static ComboInfo PrevInfo(object prev, int level)
+    {
+        if (prev == null) return null;
+        ComboInfo ci = prev as ComboInfo;
+        if (ci != null)
+        {
+            if (!ci.Valid) return null;
+            return ci;
+        }
+        IList<Card> arr = prev as IList<Card>;
+        if (arr != null)
+        {
+            if (arr.Count == 0) return null;
+            return ClassifyI(ToInternal(arr), level);
+        }
+        return null;
+    }
+
+    private static bool CanBeatI(ComboInfo info, ComboInfo last)
+    {
+        if (info == null) return false;
+        if (last == null) return true;
+        bool aBomb = info.IsBomb;
+        bool bBomb = last.IsBomb;
+        if (aBomb && !bBomb) return true;
+        if (!aBomb && bBomb) return false;
+        if (aBomb && bBomb)
+        {
+            if (info.Power != last.Power) return info.Power > last.Power;
+            return info.MainRank > last.MainRank;
+        }
+        if (info.Type != last.Type || info.Count != last.Count) return false;
+        return info.MainRank > last.MainRank;
+    }
+
+    /// <summary>cards 能否压过 prev（prev 空 = 领出，合法恒可）。cards 非法返回 false。</summary>
+    public static bool CanBeat(IList<Card> cards, object prev, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo info = ClassifyI(ToInternal(cards), level);
+        if (info == null) return false;
+        // prev 非空但非法：视为不可压（调用方不应传入非法桌面牌）
+        IList<Card> prevArr = prev as IList<Card>;
+        if (prevArr != null && prevArr.Count > 0 && PrevInfo(prev, level) == null)
+            return false;
+        return CanBeatI(info, PrevInfo(prev, level));
+    }
+
+    /// <summary>两手牌比较：1 = a 压 b，-1 = b 压 a，0 = 同大/不可比/任一非法。
+    /// a、b 可为牌数组或 Classify 结果（混用亦可）。</summary>
+    public static int Compare(object a, object b, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo ia = PrevInfo(a, level);
+        ComboInfo ib = PrevInfo(b, level);
+        if (ia == null || ib == null) return 0;
+        if (CanBeatI(ia, ib)) return 1;
+        if (CanBeatI(ib, ia)) return -1;
+        return 0;
+    }
+
+    // ---------------------------------------------------------------- 排序/组内顺序
+
+    private static List<ICard> SortI(List<ICard> hand, int level)
+    {
+        return StableSorted(hand, (a, b) =>
+        {
+            int sa = StrengthI(a, level);
+            int sb = StrengthI(b, level);
+            if (sa != sb) return sa > sb;
+            if (a.Suit != b.Suit) return a.Suit < b.Suit;
+            return a.Id < b.Id;
+        });
+    }
+
+    /// <summary>手牌排序：强度大到小，同强度花色 ♠♥♣♦ 升序（逢人配与级牌同列）。</summary>
+    public static List<Card> SortHand(IList<Card> hand, object levelRank)
+    {
+        return Origs(SortI(ToInternal(hand), LevelToInt(levelRank)));
+    }
+
+    private static List<ICard> BySuitI(List<ICard> cs)
+    {
+        return StableSorted(cs, (a, b) =>
+        {
+            if (a.Suit != b.Suit) return a.Suit < b.Suit;
+            return a.Id < b.Id;
+        });
+    }
+
+    private static bool LexGreater(List<int> a, List<int> b)
+    {
+        for (int i = 0; i < Math.Min(a.Count, b.Count); i++)
+            if (a[i] != b[i]) return a[i] > b[i];
+        return a.Count > b.Count;
+    }
+
+    /// <summary>组内展示顺序（Swift AI.orderedGroup）：顺子/连对/钢板序列升序、
+    /// 三带二三前对后、逢人配摆在所代表位置；非法组合退回强度排序。</summary>
+    public static List<Card> OrderedGroup(IList<Card> cards, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        return Origs(OrderedI(ToInternal(cards), level));
+    }
+
+    private static List<ICard> OrderedI(List<ICard> cards, int level)
+    {
+        ComboInfo info = ClassifyI(cards, level);
+        if (info == null) return SortI(cards, level);
+        List<ICard> wilds = new List<ICard>();
+        List<ICard> naturals = new List<ICard>();
+        foreach (ICard c in cards)
+        {
+            if (IsWildI(c, level)) wilds.Add(c);
+            else naturals.Add(c);
+        }
+        List<ICard> ordered = new List<ICard>();
+        switch (info.Type)
+        {
+            case "straight":
+            case "sflush":
+                ordered = SequenceOrder(naturals, wilds, 5, 1);
+                break;
+            case "pairSeq":
+                ordered = SequenceOrder(naturals, wilds, 3, 2);
+                break;
+            case "trioSeq":
+                ordered = SequenceOrder(naturals, wilds, 2, 3);
+                break;
+            case "full":
+                ordered = FullOrder(naturals, wilds, level);
+                break;
+            case "jokerBomb":
+                ordered = StableSorted(cards, (a, b) =>
+                {
+                    if (a.Joker != b.Joker) return a.Joker > b.Joker;
+                    return a.Id < b.Id;
+                });
+                break;
+            case "bomb":
+            case "pair":
+            case "trio":
+                ordered = Concat(BySuitI(naturals), wilds);
+                break;
+            case "single":
+                ordered = new List<ICard>(cards);
+                break;
+        }
+        if (ordered.Count != cards.Count) return SortI(cards, level);
+        HashSet<int> want = new HashSet<int>();
+        foreach (ICard c in cards) want.Add(c.Id);
+        foreach (ICard c in ordered)
+        {
+            if (!want.Contains(c.Id)) return SortI(cards, level);
+            want.Remove(c.Id);
+        }
+        return want.Count == 0 ? ordered : SortI(cards, level);
+    }
+
+    private static List<ICard> SequenceOrder(List<ICard> naturals, List<ICard> wilds,
+        int groups, int each)
+    {
+        Dictionary<int, int> counts = new Dictionary<int, int>();
+        foreach (ICard c in naturals)
+            if (c.Joker == 0)
+                counts[c.Rank] = (counts.ContainsKey(c.Rank) ? counts[c.Rank] : 0) + 1;
+        List<ICard> bestOut = new List<ICard>();
+        int bestMain = -1;
+        int s = 1;
+        while (s <= 15 - groups)
+        {
+            List<int> faces = new List<int>();
+            for (int i = 0; i < groups; i++) faces.Add(FaceOfVal(s + i));
+            bool ok = true;
+            int need = 0;
+            int used = 0;
+            foreach (KeyValuePair<int, int> kv in counts)
+            {
+                if (!faces.Contains(kv.Key) || kv.Value > each) { ok = false; break; }
+                used += kv.Value;
+            }
+            if (ok)
+            {
+                foreach (int f in faces)
+                    need += Math.Max(0, each - (counts.ContainsKey(f) ? counts[f] : 0));
+            }
+            if (ok && used + wilds.Count == groups * each && need == wilds.Count)
+            {
+                int topVal = s + groups - 1;
+                int mainRank = (s == 1 && topVal <= 5) ? topVal : FaceOfVal(topVal);
+                if (mainRank > bestMain)
+                {
+                    List<ICard> outList = new List<ICard>();
+                    int wi = 0;
+                    foreach (int f in faces)
+                    {
+                        List<ICard> cs = new List<ICard>();
+                        foreach (ICard c in naturals)
+                            if (c.Rank == f) cs.Add(c);
+                        cs = BySuitI(cs);
+                        outList.AddRange(cs);
+                        for (int k = 0; k < each - cs.Count; k++)
+                            outList.Add(wilds[wi++]);
+                    }
+                    bestOut = outList;
+                    bestMain = mainRank;
+                }
+            }
+            s++;
+        }
+        return bestOut;
+    }
+
+    private static List<ICard> FullOrder(List<ICard> naturals, List<ICard> wilds, int level)
+    {
+        Dictionary<int, int> counts = new Dictionary<int, int>();
+        List<ICard> jokerPair = new List<ICard>();
+        foreach (ICard c in naturals)
+        {
+            if (c.Joker != 0) jokerPair.Add(c);
+            else counts[c.Rank] = (counts.ContainsKey(c.Rank) ? counts[c.Rank] : 0) + 1;
+        }
+        List<int> ranks = new List<int>(counts.Keys);
+        ranks.Sort();
+        List<int> candA = new List<int>(ranks);
+        if (wilds.Count > 0 && !candA.Contains(level)) candA.Add(level);
+        List<int> candB = new List<int>(candA);
+        if (wilds.Count >= 2) candB.Add(-1); // 对子组是两张逢人配
+        bool hasJokerPair = jokerPair.Count == 2 && jokerPair[0].Joker == jokerPair[1].Joker;
+        if (hasJokerPair) candB.Add(-2); // 对子组是王对
+
+        bool hasBest = false;
+        List<int> bestScore = null;
+        int bestA = 0, bestB = 0, bestNeedA = 0;
+        foreach (int a in candA)
+        {
+            foreach (int b in candB)
+            {
+                if (a == b) continue;
+                int ca = counts.ContainsKey(a) ? counts[a] : 0;
+                int cb = b >= 0 ? (counts.ContainsKey(b) ? counts[b] : 0) : 0;
+                if (ca > 3 || cb > 2) continue;
+                int jokerCards = b == -2 ? 2 : 0;
+                if (ca + cb + wilds.Count + jokerCards != 5) continue;
+                int needA = Math.Max(0, 3 - ca);
+                int needB = b >= 0 ? Math.Max(0, 2 - cb) : (b == -1 ? 2 : 0);
+                if (needA + needB != wilds.Count) continue;
+                List<int> score = new List<int> { RankStrengthI(a, level), ca, cb };
+                if (!hasBest || LexGreater(score, bestScore))
+                {
+                    hasBest = true;
+                    bestScore = score;
+                    bestA = a; bestB = b; bestNeedA = needA;
+                }
+            }
+        }
+        if (!hasBest) return new List<ICard>();
+        List<ICard> outList = new List<ICard>();
+        List<ICard> trioCs = new List<ICard>();
+        foreach (ICard c in naturals)
+            if (c.Rank == bestA) trioCs.Add(c);
+        outList.AddRange(BySuitI(trioCs));
+        outList.AddRange(Slice(wilds, 0, bestNeedA));
+        if (bestB >= 0)
+        {
+            List<ICard> pairCs = new List<ICard>();
+            foreach (ICard c in naturals)
+                if (c.Rank == bestB) pairCs.Add(c);
+            outList.AddRange(BySuitI(pairCs));
+        }
+        else if (bestB == -2)
+        {
+            outList.AddRange(jokerPair);
+        }
+        outList.AddRange(Slice(wilds, bestNeedA, wilds.Count - bestNeedA));
+        return outList;
+    }
+
+    // ---------------------------------------------------------------- 组合生成
+
+    /// <summary>
+    /// 生成手牌中所有值得考虑的组合（Swift AI.genCombos 移植）：单/对/三/
+    /// 三带二（含带王对）/顺子（含同花顺）/连对/钢板/各种张数炸弹/天王炸，
+    /// 逢人配可补任何缺口（王除外）。每组已按 OrderedGroup 排好。
+    /// </summary>
+    public static List<List<Card>> GenCombos(IList<Card> hand, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<List<Card>> outList = new List<List<Card>>();
+        foreach (Cand entry in GenCombosI(ToInternal(hand), level, new Dictionary<int, int>()))
+            outList.Add(Origs(OrderedI(entry.Cards, level)));
+        return outList;
+    }
+
+    private class Part
+    {
+        public int Rank;
+        public List<ICard> Natural;
+        public int Wild;
+    }
+
+    // 返回候选列表，Info 为生成时已算好的牌型（免重复 Classify）。
+    // prefer: id -> 拆损档位，同点数优先取档位小的牌（散牌优先于成型
+    // 组合里的牌，保证散牌候选真的生成出来，v2.0.32 提示不拆同花顺）。
+    private static List<Cand> GenCombosI(List<ICard> hand, int level,
+        Dictionary<int, int> prefer)
+    {
+        List<Cand> combos = new List<Cand>();
+        HashSet<string> seen = new HashSet<string>();
+        Action<List<ICard>> add = (cs) =>
+        {
+            if (cs.Count == 0) return;
+            List<int> ids = new List<int>();
+            foreach (ICard c in cs) ids.Add(c.Id);
+            ids.Sort();
+            string key = string.Join(",", ids);
+            if (seen.Contains(key)) return;
+            ComboInfo info = ClassifyI(cs, level);
+            if (info == null) return;
+            seen.Add(key);
+            combos.Add(new Cand { Cards = cs, Info = info });
+        };
+
+        List<ICard> wilds = new List<ICard>();
+        List<ICard> jokers = new List<ICard>();
+        Dictionary<int, List<ICard>> byRank = new Dictionary<int, List<ICard>>();
+        foreach (ICard c in hand)
+        {
+            if (IsWildI(c, level)) wilds.Add(c);
+            else if (c.Joker != 0) jokers.Add(c);
+            else
+            {
+                if (!byRank.ContainsKey(c.Rank)) byRank[c.Rank] = new List<ICard>();
+                byRank[c.Rank].Add(c);
+            }
+        }
+        foreach (int r in new List<int>(byRank.Keys))
+        {
+            byRank[r] = StableSorted(byRank[r], (a, b) =>
+            {
+                int pa = prefer.ContainsKey(a.Id) ? prefer[a.Id] : 0;
+                int pb = prefer.ContainsKey(b.Id) ? prefer[b.Id] : 0;
+                if (pa != pb) return pa < pb;
+                if (a.Suit != b.Suit) return a.Suit < b.Suit;
+                return a.Id < b.Id;
+            });
+        }
+        List<int> ranks = new List<int>(byRank.Keys);
+        ranks.Sort();
+
+        Func<int, List<ICard>> byRankOrEmpty = (f) =>
+            byRank.ContainsKey(f) ? byRank[f] : new List<ICard>();
+
+        // 单张：每种牌一张代表
+        foreach (int r in ranks) add(new List<ICard> { byRank[r][0] });
+        if (wilds.Count > 0) add(new List<ICard> { wilds[0] });
+        foreach (int j in new[] { 1, 2 })
+        {
+            foreach (ICard c in jokers)
+            {
+                if (c.Joker == j) { add(new List<ICard> { c }); break; }
+            }
+        }
+
+        // 对子 / 三张（含逢人配补齐）
+        foreach (int r in ranks)
+        {
+            List<ICard> cs = byRank[r];
+            if (cs.Count >= 2) add(Slice(cs, 0, 2));
+            if (cs.Count >= 3) add(Slice(cs, 0, 3));
+            if (wilds.Count > 0 && cs.Count == 1)
+                add(new List<ICard> { cs[0], wilds[0] });
+            if (wilds.Count > 0 && cs.Count == 2)
+                add(new List<ICard> { cs[0], cs[1], wilds[0] });
+            if (wilds.Count >= 2 && cs.Count == 1)
+                add(new List<ICard> { cs[0], wilds[0], wilds[1] });
+        }
+        foreach (int j in new[] { 1, 2 })
+        {
+            List<ICard> js = new List<ICard>();
+            foreach (ICard c in jokers) if (c.Joker == j) js.Add(c);
+            if (js.Count >= 2) add(Slice(js, 0, 2));
+        }
+        if (wilds.Count >= 2) add(new List<ICard> { wilds[0], wilds[1] });
+        if (jokers.Count == 4) add(new List<ICard>(jokers));
+
+        // 炸弹：各种张数（自然牌 + 可选逢人配），跟牌能用最小的炸弹压
+        foreach (int r in ranks)
+        {
+            List<ICard> cs = byRank[r];
+            for (int useWild = 0; useWild <= wilds.Count; useWild++)
+                for (int natural = 1; natural <= cs.Count; natural++)
+                    if (natural + useWild >= 4 && (cs.Count >= 4 || useWild > 0))
+                        add(Concat(Slice(cs, 0, natural), Slice(wilds, 0, useWild)));
+        }
+
+        // 三带二：三张组 × 对子组；对子组可为两张逢人配或一对同种王
+        List<Part> trioParts = new List<Part>();
+        List<Part> pairParts = new List<Part>();
+        foreach (int r in ranks)
+        {
+            List<ICard> cs = byRank[r];
+            if (cs.Count >= 3)
+                trioParts.Add(new Part { Rank = r, Natural = Slice(cs, 0, 3), Wild = 0 });
+            if (cs.Count == 2 && wilds.Count > 0)
+                trioParts.Add(new Part { Rank = r, Natural = new List<ICard>(cs), Wild = 1 });
+            if (cs.Count == 1 && wilds.Count >= 2)
+                trioParts.Add(new Part { Rank = r, Natural = new List<ICard>(cs), Wild = 2 });
+            if (cs.Count >= 2)
+                pairParts.Add(new Part { Rank = r, Natural = Slice(cs, 0, 2), Wild = 0 });
+            if (cs.Count == 1 && wilds.Count > 0)
+                pairParts.Add(new Part { Rank = r, Natural = new List<ICard>(cs), Wild = 1 });
+        }
+        if (wilds.Count >= 2)
+            pairParts.Add(new Part { Rank = -1, Natural = new List<ICard>(), Wild = 2 });
+        foreach (int j in new[] { 1, 2 })
+        {
+            List<ICard> js = new List<ICard>();
+            foreach (ICard c in jokers) if (c.Joker == j) js.Add(c);
+            if (js.Count >= 2)
+                pairParts.Add(new Part { Rank = -1 - j, Natural = Slice(js, 0, 2), Wild = 0 });
+        }
+        foreach (Part t in trioParts)
+        {
+            foreach (Part p in pairParts)
+            {
+                if (t.Rank == p.Rank) continue;
+                int needWild = t.Wild + p.Wild;
+                if (needWild > wilds.Count) continue;
+                add(Concat(Concat(t.Natural, p.Natural), Slice(wilds, 0, needWild)));
+            }
+        }
+
+        // 顺子：逐窗口先按花色尝试（凑同花顺，异花色牌留手里），再通用顺子
+        for (int s = 1; s < 11; s++)
+        {
+            List<int> faces = new List<int>();
+            for (int i = 0; i < 5; i++) faces.Add(FaceOfVal(s + i));
+            for (int suit = 0; suit < 4; suit++)
+            {
+                List<ICard> pick = new List<ICard>();
+                int missing = 0;
+                foreach (int f in faces)
+                {
+                    ICard found = null;
+                    foreach (ICard c in byRankOrEmpty(f))
+                    {
+                        if (c.Suit == suit) { found = c; break; }
+                    }
+                    if (found != null) pick.Add(found);
+                    else missing++;
+                }
+                if (missing <= wilds.Count)
+                    add(Concat(pick, Slice(wilds, 0, missing)));
+            }
+            List<ICard> pick2 = new List<ICard>();
+            int missing2 = 0;
+            foreach (int f in faces)
+            {
+                List<ICard> cs = byRankOrEmpty(f);
+                if (cs.Count > 0) pick2.Add(cs[0]);
+                else missing2++;
+            }
+            if (missing2 <= wilds.Count)
+                add(Concat(pick2, Slice(wilds, 0, missing2)));
+        }
+
+        // 连对 / 钢板：逐窗口每点取所需张数，缺口逢人配补
+        foreach (int[] spec in new[] { new[] { 3, 2 }, new[] { 2, 3 } })
+        {
+            int groups = spec[0];
+            int each = spec[1];
+            int s = 1;
+            while (s <= 15 - groups)
+            {
+                List<int> faces = new List<int>();
+                for (int i = 0; i < groups; i++) faces.Add(FaceOfVal(s + i));
+                List<ICard> pick = new List<ICard>();
+                int need = 0;
+                foreach (int f in faces)
+                {
+                    List<ICard> cs = byRankOrEmpty(f);
+                    int take = Math.Min(each, cs.Count);
+                    pick.AddRange(Slice(cs, 0, take));
+                    need += each - take;
+                }
+                if (need <= wilds.Count)
+                    add(Concat(pick, Slice(wilds, 0, need)));
+                s++;
+            }
+        }
+        return combos;
+    }
+
+    // ---------------------------------------------------------------- 一键理牌
+
+    private static int GroupScore(List<ICard> cards, ComboInfo info)
+    {
+        int weight = 1000;
+        switch (info == null ? "" : info.Type)
+        {
+            case "jokerBomb": weight = 10000; break;
+            case "bomb": weight = 8000 + Math.Min(cards.Count, 12) * 100; break;
+            case "sflush": weight = 8550; break;
+            case "trioSeq": weight = 7000; break;
+            case "pairSeq": weight = 6000; break;
+            case "full": weight = 5000; break;
+            case "straight": weight = 4000; break;
+            case "trio": weight = 3000; break;
+            case "pair": weight = 2000; break;
+            case "single": weight = 1000; break;
+        }
+        int mainRank = info == null ? 0 : info.MainRank;
+        return weight * 100 + cards.Count * 100 + Math.Min(mainRank, 100);
+    }
+
+    /// <summary>
+    /// 理牌列标签（TableView.groupTag）：单张/对子无标签（""），炸弹红
+    /// 「炸弹/五炸…十炸」（11 张以上同 Swift 回到「炸弹」）、同花顺、
+    /// 钢板、连对（三连对 cn[3] 为空故只写「连对」，四连对起带数字，
+    /// 与 Swift groupTag 原码一致）、顺子、三带二、三张、天王炸。
+    /// </summary>
+    public static string GroupLabel(ComboInfo info, int count)
+    {
+        if (info == null || string.IsNullOrEmpty(info.Type)) return "";
+        string[] cn = { "", "", "", "", "四", "五", "六", "七", "八", "九", "十" };
+        switch (info.Type)
+        {
+            case "jokerBomb": return "天王炸";
+            case "bomb":
+                return (count >= 5 && count < cn.Length) ? cn[count] + "炸" : "炸弹";
+            case "sflush": return "同花顺";
+            case "straight": return "顺子";
+            case "trioSeq": return "钢板";
+            case "pairSeq":
+                int pairs = count / 2;
+                return (pairs >= 3 && pairs < cn.Length) ? cn[pairs] + "连对" : "连对";
+            case "full": return "三带二";
+            case "trio": return "三张";
+            default: return "";
+        }
+    }
+
+    /// <summary>
+    /// 一键理牌：返回列数组，每列含 Cards/Label/Type/Name/MainRank/
+    /// Power/Count/IsBomb，强组合在左、单张在右，组内已排序。
+    /// 提取优先级（v2.0.21）：天王炸 → 6+ 炸 → 同花顺 → 5 炸 → 4 炸 →
+    /// 钢板 → 三连对 → 顺子 → 三带二 → 三张 → 对子 → 单张。
+    /// </summary>
+    public static List<GroupColumn> GroupHand(IList<Card> hand, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<GroupColumn> outList = new List<GroupColumn>();
+        foreach (List<ICard> g in GroupCardsI(ToInternal(hand), level))
+        {
+            ComboInfo info = ClassifyI(g, level);
+            outList.Add(new GroupColumn
+            {
+                Cards = Origs(g),
+                Label = GroupLabel(info, g.Count),
+                Type = info == null ? "" : info.Type,
+                Name = ComboName(info == null ? "" : info.Type, g.Count),
+                MainRank = info == null ? 0 : info.MainRank,
+                Power = info == null ? 0.0 : info.Power,
+                Count = g.Count,
+                IsBomb = info != null && info.IsBomb,
+            });
+        }
+        return outList;
+    }
+
+    private static List<List<ICard>> GroupCardsI(List<ICard> hand, int level)
+    {
+        if (hand.Count == 0) return new List<List<ICard>>();
+        // {type, minCount, maxCount}
+        object[][] stages = new object[][]
+        {
+            new object[] { "jokerBomb", 4, 4 }, new object[] { "bomb", 6, 12 },
+            new object[] { "sflush", 5, 5 }, new object[] { "bomb", 5, 5 },
+            new object[] { "bomb", 4, 4 }, new object[] { "trioSeq", 6, 6 },
+            new object[] { "pairSeq", 6, 6 }, new object[] { "straight", 5, 5 },
+            new object[] { "full", 5, 5 }, new object[] { "trio", 3, 3 },
+            new object[] { "pair", 2, 2 }, new object[] { "single", 1, 1 },
+        };
+        List<ICard> pool = new List<ICard>(hand);
+        List<List<ICard>> groups = new List<List<ICard>>();
+        // 与 Swift 等价的优化：牌池不变时不重复生成组合（Swift 每阶段
+        // 都重新 genCombos，同一牌池结果相同）；提取一组后才重新生成。
+        List<Cand> combos = GenCombosI(pool, level, new Dictionary<int, int>());
+        foreach (object[] stage in stages)
+        {
+            string stageType = (string)stage[0];
+            int stageMin = (int)stage[1];
+            int stageMax = (int)stage[2];
+            while (pool.Count > 0)
+            {
+                List<ICard> best = null;
+                int bestWilds = 0;
+                int bestScore = -1;
+                foreach (Cand entry in combos)
+                {
+                    List<ICard> cs = entry.Cards;
+                    ComboInfo info = entry.Info;
+                    if (info.Type != stageType || cs.Count < stageMin || cs.Count > stageMax)
+                        continue;
+                    int wilds = 0;
+                    foreach (ICard c in cs) if (IsWildI(c, level)) wilds++;
+                    int score = GroupScore(cs, info);
+                    if (best != null)
+                    {
+                        if (score < bestScore) continue;
+                        if (score == bestScore && wilds >= bestWilds) continue;
+                    }
+                    best = cs;
+                    bestWilds = wilds;
+                    bestScore = score;
+                }
+                if (best == null) break;
+                groups.Add(OrderedI(best, level));
+                HashSet<int> ids = new HashSet<int>();
+                foreach (ICard c in best) ids.Add(c.Id);
+                pool = pool.FindAll(c => !ids.Contains(c.Id));
+                if (pool.Count > 0)
+                    combos = GenCombosI(pool, level, new Dictionary<int, int>());
+            }
+        }
+        foreach (ICard c in pool) groups.Add(new List<ICard> { c });
+        // 成列排序：评分降序（稳定，强组合在左）
+        List<KeyValuePair<List<ICard>, int>> scored =
+            new List<KeyValuePair<List<ICard>, int>>();
+        foreach (List<ICard> g in groups)
+            scored.Add(new KeyValuePair<List<ICard>, int>(g, GroupScore(g, ClassifyI(g, level))));
+        scored = StableSorted(scored, (a, b) => a.Value > b.Value);
+        List<List<ICard>> outList = new List<List<ICard>>();
+        foreach (KeyValuePair<List<ICard>, int> x in scored) outList.Add(x.Key);
+        return outList;
+    }
+
+    // ---------------------------------------------------------------- 代价评估
+
+    private static int BreakTier(string type, int count)
+    {
+        switch (type)
+        {
+            case "jokerBomb": return 6000;
+            case "sflush": return 5500;
+            case "bomb": return 4500 + count * 100;
+            case "trioSeq": return 3500;
+            case "pairSeq": return 3000;
+            case "straight": return 2500;
+            case "full": return 2000;
+            case "trio": return 1000;
+            case "pair": return 600;
+            default: return 0;
+        }
+    }
+
+    // 理牌分组的拆损档位（带缓存）
+    private static GroupedTiers GroupedTiersOf(List<ICard> hand, int level)
+    {
+        List<string> sigs = new List<string>();
+        foreach (ICard c in hand)
+            sigs.Add(c.Id + ":" + c.Rank + ":" + c.Suit + ":" + c.Joker);
+        sigs.Sort(StringComparer.Ordinal);
+        string key = level + "|" + string.Join(",", sigs);
+        lock (GroupCacheLock)
+        {
+            GroupedTiers hit;
+            if (GroupCache.TryGetValue(key, out hit)) return hit;
+        }
+        List<GroupTier> groups = new List<GroupTier>();
+        Dictionary<int, int> byId = new Dictionary<int, int>();
+        foreach (List<ICard> g in GroupCardsI(hand, level))
+        {
+            ComboInfo info = ClassifyI(g, level);
+            HashSet<int> ids = new HashSet<int>();
+            foreach (ICard c in g)
+            {
+                ids.Add(c.Id);
+                byId[c.Id] = groups.Count;
+            }
+            groups.Add(new GroupTier
+            {
+                Ids = ids,
+                Count = g.Count,
+                Tier = BreakTier(info == null ? "" : info.Type, g.Count),
+                Type = info == null ? "" : info.Type,
+            });
+        }
+        GroupedTiers outTiers = new GroupedTiers { Groups = groups, ById = byId };
+        lock (GroupCacheLock)
+        {
+            if (GroupCache.Count > 64) GroupCache.Clear();
+            GroupCache[key] = outTiers;
+        }
+        return outTiers;
+    }
+
+    /// <summary>拆牌代价（v2.0.32）：候选部分动了某个成型组合列就按组合价值罚分；
+    /// 整组出/整组拼组/散牌不罚。逢人配另计小价；三带二带王对计大价。</summary>
+    private static int BreakPenalty(List<ICard> cards, GroupedTiers grouped,
+        ComboInfo info, int level)
+    {
+        Dictionary<int, int> taken = new Dictionary<int, int>();
+        foreach (ICard c in cards)
+        {
+            int gi = grouped.ById.ContainsKey(c.Id) ? grouped.ById[c.Id] : -1;
+            if (gi >= 0) taken[gi] = (taken.ContainsKey(gi) ? taken[gi] : 0) + 1;
+        }
+        int penalty = 0;
+        foreach (KeyValuePair<int, int> kv in taken)
+        {
+            GroupTier g = grouped.Groups[kv.Key];
+            if (g.Count > 1 && kv.Value < g.Count) penalty += g.Tier;
+        }
+        int wildUsed = 0;
+        int jokerUsed = 0;
+        foreach (ICard c in cards)
+        {
+            if (IsWildI(c, level)) wildUsed++;
+            if (c.Joker != 0) jokerUsed++;
+        }
+        bool structured = info.Type == "full" || info.Type == "straight"
+            || info.Type == "pairSeq" || info.Type == "trioSeq" || info.Type == "sflush";
+        penalty += wildUsed * (structured ? 40 : 120);
+        if (info.Type == "full") penalty += jokerUsed * 3000;
+        return penalty;
+    }
+
+    private static int FollowCost(List<ICard> cards, GroupedTiers grouped,
+        ComboInfo info, int level)
+    {
+        if (info.IsBomb)
+            return 100000 + (int)(info.Power * 1000.0) + info.MainRank;
+        return info.MainRank * 20 + cards.Count * 2
+            + BreakPenalty(cards, grouped, info, level);
+    }
+
+    private static int LeadScore(List<ICard> cards, GroupedTiers grouped,
+        ComboInfo info, int level)
+    {
+        if (info.IsBomb)
+            return 100000 + (int)(info.Power * 1000.0) + info.MainRank;
+        int pref = 5;
+        switch (info.Type)
+        {
+            case "full":
+            case "pairSeq":
+            case "trioSeq": pref = 0; break;
+            case "straight": pref = 1; break;
+            case "trio": pref = 2; break;
+            case "pair": pref = 3; break;
+            case "single": pref = 4; break;
+        }
+        return pref * 10000 + info.MainRank * 20 - cards.Count * 15
+            + BreakPenalty(cards, grouped, info, level) * 3;
+    }
+
+    // 候选组合 + 理牌分组
+    private static Candidates CandidatesOf(List<ICard> hand, int level)
+    {
+        GroupedTiers grouped = GroupedTiersOf(hand, level);
+        Dictionary<int, int> prefer = new Dictionary<int, int>();
+        foreach (GroupTier g in grouped.Groups)
+            foreach (int id in g.Ids)
+                prefer[id] = g.Tier;
+        return new Candidates { Cands = GenCombosI(hand, level, prefer), Grouped = grouped };
+    }
+
+    private static Cand BestByCost(List<Cand> cands, GroupedTiers grouped, int level,
+        bool lead)
+    {
+        Cand best = null;
+        int bestCost = 0;
+        foreach (Cand c in cands)
+        {
+            int cost = lead
+                ? LeadScore(c.Cards, grouped, c.Info, level)
+                : FollowCost(c.Cards, grouped, c.Info, level);
+            if (best == null || cost < bestCost)
+            {
+                best = c;
+                bestCost = cost;
+            }
+        }
+        return best;
+    }
+
+    private static List<List<ICard>> DedupSorted(List<Cand> cands, GroupedTiers grouped,
+        int level, bool lead, Func<Cand, int> extra = null)
+    {
+        List<KeyValuePair<Cand, int>> scored = new List<KeyValuePair<Cand, int>>();
+        foreach (Cand c in cands)
+        {
+            int score = lead
+                ? LeadScore(c.Cards, grouped, c.Info, level)
+                : FollowCost(c.Cards, grouped, c.Info, level);
+            if (extra != null) score += extra(c);
+            scored.Add(new KeyValuePair<Cand, int>(c, score));
+        }
+        scored = StableSorted(scored, (a, b) => a.Value < b.Value);
+        List<List<ICard>> outList = new List<List<ICard>>();
+        HashSet<string> seen = new HashSet<string>();
+        foreach (KeyValuePair<Cand, int> s in scored)
+        {
+            ComboInfo info = s.Key.Info;
+            string sig = info.Type + "|" + info.MainRank + "|" + info.Count
+                + "|" + info.Power.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (seen.Contains(sig)) continue;
+            seen.Add(sig);
+            outList.Add(s.Key.Cards);
+            if (outList.Count >= 40) break;
+        }
+        return outList;
+    }
+
+    // ---------------------------------------------------------------- 局势上下文
+
+    // context 归一化。支持 Seat/LastSeat/RemainingCounts/Finished 推导。
+    private static Ctx ParseContext(AiContext context)
+    {
+        if (context == null) context = new AiContext();
+        bool partnerWinning = context.PartnerWinning;
+        int partnerRemaining = context.PartnerRemaining;
+        int opponentMin = context.OpponentMinRemaining;
+        if (context.Seat.HasValue && context.RemainingCounts != null)
+        {
+            int seat = context.Seat.Value;
+            List<int> counts = context.RemainingCounts;
+            List<int> finished = context.Finished ?? new List<int>();
+            if (counts.Count == 4)
+            {
+                int partner = (seat + 2) % 4;
+                partnerRemaining = finished.Contains(partner) ? 0 : counts[partner];
+                List<int> opp = new List<int>();
+                foreach (int s in new[] { (seat + 1) % 4, (seat + 3) % 4 })
+                    if (!finished.Contains(s)) opp.Add(counts[s]);
+                opponentMin = opp.Count > 0 ? MinOf(opp) : 27;
+            }
+            if (context.LastSeat.HasValue)
+                partnerWinning = context.LastSeat.Value == (seat + 2) % 4;
+        }
+        return new Ctx
+        {
+            PartnerWinning = partnerWinning,
+            PartnerRemaining = partnerRemaining,
+            OpponentMin = opponentMin,
+            ThinkMs = context.ThinkMs,
+        };
+    }
+
+    private static int MinOf(List<int> xs)
+    {
+        int m = xs[0];
+        foreach (int x in xs) if (x < m) m = x;
+        return m;
+    }
+
+    // ---------------------------------------------------------------- 领出/跟牌
+
+    private static List<ICard> FindLeadI(List<ICard> hand, int level, int partnerRemaining)
+    {
+        Candidates res = CandidatesOf(hand, level);
+        if (res.Cands.Count == 0)
+            return hand.Count > 0
+                ? new List<ICard> { hand[0] }
+                : new List<ICard>();
+        return LeadFrom(res.Cands, res.Grouped, hand.Count, level, partnerRemaining);
+    }
+
+    private static List<ICard> LeadFrom(List<Cand> cands, GroupedTiers grouped,
+        int handSize, int level, int partnerRemaining)
+    {
+        List<Cand> finishing = cands.FindAll(c => c.Cards.Count == handSize);
+        if (finishing.Count > 0)
+            return BestByCost(finishing, grouped, level, false).Cards;
+        if (partnerRemaining > 0 && partnerRemaining <= 2)
+        {
+            List<Cand> singles = cands.FindAll(c => c.Info.Type == "single");
+            if (singles.Count > 0)
+                return BestByCost(singles, grouped, level, false).Cards;
+        }
+        List<Cand> nonBomb = cands.FindAll(c => !c.Info.IsBomb);
+        List<Cand> pool = nonBomb.Count > 0 ? nonBomb : cands;
+        return BestByCost(pool, grouped, level, true).Cards;
+    }
+
+    /// <summary>AI 领出（Swift AI.findLead）：一手走完优先；队友剩 ≤2 张出最小
+    /// 单张送队友；否则成型组合优先、少拆炸弹，不轻易领炸弹。</summary>
+    public static List<Card> FindLead(IList<Card> hand, object levelRank,
+        int partnerRemaining = 27)
+    {
+        int level = LevelToInt(levelRank);
+        return Origs(OrderedI(FindLeadI(ToInternal(hand), level, partnerRemaining), level));
+    }
+
+    private static List<ICard> FindFollowI(List<ICard> hand, ComboInfo last, int level,
+        bool partnerWinning, int partnerRemaining, int opponentMin)
+    {
+        Candidates res = CandidatesOf(hand, level);
+        return FollowFrom(res.Cands, res.Grouped, hand.Count, last, level,
+            partnerWinning, partnerRemaining, opponentMin);
+    }
+
+    private static List<ICard> FollowFrom(List<Cand> allCands, GroupedTiers grouped,
+        int handSize, ComboInfo last, int level, bool partnerWinning,
+        int partnerRemaining, int opponentMin)
+    {
+        List<Cand> cands = allCands.FindAll(c => CanBeatI(c.Info, last));
+        if (cands.Count == 0) return new List<ICard>();
+        List<Cand> finishing = cands.FindAll(c => c.Cards.Count == handSize);
+        if (finishing.Count > 0)
+            return BestByCost(finishing, grouped, level, false).Cards;
+        if (partnerWinning)
+        {
+            if (partnerRemaining <= 10) return new List<ICard>();
+            if (handSize > 6) return new List<ICard>();
+            List<Cand> cheap = cands.FindAll(c => !c.Info.IsBomb);
+            if (cheap.Count == 0) return new List<ICard>();
+            return BestByCost(cheap, grouped, level, false).Cards;
+        }
+        List<Cand> nonBomb = cands.FindAll(c => !c.Info.IsBomb);
+        if (nonBomb.Count > 0)
+        {
+            Cand best = BestByCost(nonBomb, grouped, level, false);
+            // 桌面不大却只能甩级牌/王、自己手牌还多、对手不告急：忍住
+            if (best.Info.MainRank >= 90 && last.MainRank < 60
+                && handSize > 10 && opponentMin > 5)
+                return new List<ICard>();
+            return best.Cards;
+        }
+        // 只有炸弹能压：值得才炸
+        bool worth = opponentMin <= 2 || handSize <= 6
+            || (last.IsBomb && opponentMin <= 4);
+        if (!worth) return new List<ICard>();
+        return BestByCost(cands, grouped, level, false).Cards;
+    }
+
+    /// <summary>AI 跟牌（Swift AI.findFollow）：空数组 = 不出。队友正赢且牌不多
+    /// 不压队友；有非炸弹用最小的压；只有炸弹能压时残局/手牌少才炸。</summary>
+    public static List<Card> FindFollow(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo last = PrevInfo(prev, level);
+        if (last == null)
+            return FindLead(hand, levelRank, ParseContext(context).PartnerRemaining);
+        Ctx ctx = ParseContext(context);
+        List<ICard> picked = FindFollowI(ToInternal(hand), last, level,
+            ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
+        return picked.Count > 0 ? Origs(OrderedI(picked, level)) : new List<Card>();
+    }
+
+    // ---------------------------------------------------------------- 提示
+
+    private static List<List<ICard>> HintI(List<ICard> hand, ComboInfo last, int level)
+    {
+        Candidates res = CandidatesOf(hand, level);
+        List<Cand> cands = res.Cands;
+        if (last != null)
+            cands = cands.FindAll(c => CanBeatI(c.Info, last));
+        if (cands.Count == 0) return new List<List<ICard>>();
+        return DedupSorted(cands, res.Grouped, level, last == null);
+    }
+
+    /// <summary>可出组合列表由小到大（Swift AI.hint）：prev 空为领出建议，
+    /// 否则只列能压过 prev 的（炸弹类垫底）。每组已排序。</summary>
+    public static List<List<Card>> HintList(IList<Card> hand, object prev, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<List<Card>> outList = new List<List<Card>>();
+        foreach (List<ICard> cs in HintI(ToInternal(hand), PrevInfo(prev, level), level))
+            outList.Add(Origs(OrderedI(cs, level)));
+        return outList;
+    }
+
+    private static HintAdvice HintAdviceI(List<ICard> hand, ComboInfo last, int level,
+        bool partnerWinning, int partnerRemaining, int opponentMin)
+    {
+        // Combos 先存内部牌，公开 HintAdvice 再换回原 Card（见下方包装）
+        List<List<ICard>> combosI = new List<List<ICard>>();
+        string passAdvice = "";
+        string note = "";
+        Candidates res = CandidatesOf(hand, level);
+        List<Cand> allCands = res.Cands;
+        GroupedTiers grouped = res.Grouped;
+        if (allCands.Count == 0)
+            return MakeAdvice(combosI, passAdvice, note, level);
+        List<Cand> finishing = allCands.FindAll(c =>
+            c.Cards.Count == hand.Count
+            && (last == null || CanBeatI(c.Info, last)));
+
+        if (last != null)
+        {
+            List<Cand> beatable = allCands.FindAll(c => CanBeatI(c.Info, last));
+            if (beatable.Count == 0)
+            {
+                passAdvice = "没有能管住的牌，建议点「不出」";
+                return MakeAdvice(combosI, passAdvice, note, level);
+            }
+            if (finishing.Count == 0 && partnerWinning
+                && partnerRemaining <= 10 && partnerRemaining > 0)
+            {
+                passAdvice = "队友正赢，建议点「不出」让队友走";
+                return MakeAdvice(combosI, passAdvice, note, level);
+            }
+            List<Cand> nonBomb = beatable.FindAll(c => !c.Info.IsBomb);
+            bool bombNecessary = nonBomb.Count == 0 || opponentMin <= 2
+                || hand.Count <= 6
+                || (last.IsBomb && opponentMin <= 4);
+            List<Cand> pool = bombNecessary ? beatable : nonBomb;
+            combosI = DedupSorted(pool, grouped, level, false);
+            if (opponentMin <= 2 && combosI.Count > 0)
+                note = "对手只剩 " + opponentMin + " 张，封堵！";
+        }
+        else
+        {
+            if (finishing.Count > 0)
+            {
+                combosI = DedupSorted(finishing, grouped, level, false);
+                note = "可以一手出完！";
+                return MakeAdvice(combosI, passAdvice, note, level);
+            }
+            if (partnerRemaining > 0 && partnerRemaining <= 2 && opponentMin != 1)
+            {
+                List<Cand> singles = allCands.FindAll(c => c.Info.Type == "single");
+                List<Cand> rest = allCands.FindAll(c =>
+                    c.Info.Type != "single" && !c.Info.IsBomb);
+                combosI = DedupSorted(singles, grouped, level, false);
+                combosI.AddRange(DedupSorted(rest, grouped, level, true));
+                note = "队友只剩 " + partnerRemaining + " 张，出小牌送队友";
+                return MakeAdvice(combosI, passAdvice, note, level);
+            }
+            List<Cand> nonBomb = allCands.FindAll(c => !c.Info.IsBomb);
+            List<Cand> pool = nonBomb.Count > 0 ? nonBomb : allCands;
+            combosI = DedupSorted(pool, grouped, level, true, (c) =>
+            {
+                int extra = 0;
+                if (opponentMin == 1)
+                {
+                    if (c.Info.Type == "single") extra += 50000;
+                    if (c.Info.Type == "pair") extra -= 5000;
+                }
+                if (opponentMin == 2 && c.Info.Type == "pair") extra += 3000;
+                return extra;
+            });
+            if (opponentMin == 1)
+                note = "对手只剩 1 张，不出单张封堵他";
+        }
+        // 一手走完插到最前（跟牌时）
+        if (finishing.Count > 0)
+        {
+            Cand f = BestByCost(finishing, grouped, level, false);
+            HashSet<int> fIds = new HashSet<int>();
+            foreach (ICard c in f.Cards) fIds.Add(c.Id);
+            List<List<ICard>> combos = combosI.FindAll(cs =>
+            {
+                if (cs.Count != fIds.Count) return true;
+                foreach (ICard c in cs)
+                    if (!fIds.Contains(c.Id)) return true;
+                return false;
+            });
+            combos.Insert(0, f.Cards);
+            combosI = combos;
+            if (string.IsNullOrEmpty(note)) note = "可以一手出完！";
+        }
+        return MakeAdvice(combosI, passAdvice, note, level);
+    }
+
+    private static HintAdvice MakeAdvice(List<List<ICard>> combosI, string passAdvice,
+        string note, int level)
+    {
+        HintAdvice advice = new HintAdvice { PassAdvice = passAdvice, Note = note };
+        foreach (List<ICard> cs in combosI)
+            advice.Combos.Add(Origs(OrderedI(cs, level)));
+        return advice;
+    }
+
+    /// <summary>
+    /// 智能提示（Swift AI.hintAdvice）：Combos 由小到大、PassAdvice（无组合时
+    /// 建议文案）、Note。跟牌最小管牌、连点轮换、不轻易拆炸弹/同花顺
+    /// （散牌先行）、队友正赢建议不出、对手残局封堵、队友剩少牌送小牌、
+    /// 一手走完优先。
+    /// </summary>
+    public static HintAdvice HintAdvice(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        int level = LevelToInt(levelRank);
+        Ctx ctx = ParseContext(context);
+        return HintAdviceI(ToInternal(hand), PrevInfo(prev, level), level,
+            ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
+    }
+
+    /// <summary>提示第 hintStep 组（连点轮换，超出取模）；无可提示返回空数组。</summary>
+    public static List<Card> FindHint(IList<Card> hand, object prev, object levelRank,
+        int hintStep = 0, AiContext context = null)
+    {
+        List<List<Card>> combos = HintAdvice(hand, prev, levelRank, context).Combos;
+        if (combos.Count == 0) return new List<Card>();
+        int idx = ((hintStep % combos.Count) + combos.Count) % combos.Count;
+        return combos[idx];
+    }
+
+    // ---------------------------------------------------------------- AI 决策
+
+    /// <summary>
+    /// AI 真实思考决策（Swift AI.decide 移植）：战略门槛由 FindLead/
+    /// FindFollow 把关，前瞻只在同类战略池内选优（出掉后剩余手牌的
+    /// 理牌结构：组数/单张数/保留炸弹类）。返回 Cards（空=不出）、
+    /// Evaluated 候选数、Passes 采样轮次、ElapsedMs。
+    /// 与 Swift 的差异：Swift 必须烧满调用方给的思考预算（1.2–2.5 秒，
+    /// 后台线程）；这里默认 ThinkMs=0 只做一轮前瞻立即返回（不阻塞
+    /// 主线程，UI 层自行延迟呈现思考节奏）。context 给 ThinkMs>0 时
+    /// 按 Swift 做未来局面采样迭代加深直到截止——会阻塞调用线程，
+    /// 调用方应放后台线程或接受阻塞。
+    /// </summary>
+    public static DecideResult Decide(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        int level = LevelToInt(levelRank);
+        List<ICard> handI = ToInternal(hand);
+        ComboInfo last = PrevInfo(prev, level);
+        Ctx ctx = ParseContext(context);
+        int thinkMs = ctx.ThinkMs;
+
+        Candidates res = CandidatesOf(handI, level);
+        List<Cand> allCands = res.Cands;
+        GroupedTiers grouped = res.Grouped;
+        List<ICard> baseCards;
+        if (last != null)
+        {
+            baseCards = FollowFrom(allCands, grouped, handI.Count, last, level,
+                ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
+        }
+        else if (allCands.Count == 0)
+        {
+            baseCards = handI.Count > 0
+                ? new List<ICard> { handI[0] }
+                : new List<ICard>();
+        }
+        else
+        {
+            baseCards = LeadFrom(allCands, grouped, handI.Count, level,
+                ctx.PartnerRemaining);
+        }
+
+        Func<Cand, int> baseCost = (c) =>
+        {
+            if (last != null) return FollowCost(c.Cards, grouped, c.Info, level);
+            return LeadScore(c.Cards, grouped, c.Info, level);
+        };
+
+        // 决定不出 / 一手走完 / 无候选 / 送队友小单张：直接定案
+        // （送队友是 findLead 的战略门槛，前瞻池按领出评分会选成型组合
+        // 覆盖它，这里保留门槛结论；ThinkMs>0 时评估做满思考时间）
+        bool partnerFeed = last == null && baseCards.Count == 1
+            && handI.Count > 1
+            && ctx.PartnerRemaining >= 1
+            && ctx.PartnerRemaining <= 2;
+        if (baseCards.Count == 0 || allCands.Count == 0
+            || baseCards.Count >= handI.Count || partnerFeed)
+        {
+            int passes0 = 0;
+            while (thinkMs > 0 && sw.ElapsedMilliseconds < thinkMs)
+            {
+                passes0++;
+                int best = 2147483647;
+                foreach (Cand c in allCands)
+                    best = Math.Min(best, baseCost(c));
+                if (best == 2147483647) break;
+            }
+            return new DecideResult
+            {
+                Cards = baseCards.Count > 0
+                    ? Origs(OrderedI(baseCards, level))
+                    : new List<Card>(),
+                Evaluated = allCands.Count,
+                Passes = passes0,
+                ElapsedMs = sw.ElapsedMilliseconds,
+            };
+        }
+
+        // 战略池：与门槛结论同类（炸弹/非炸弹），跟牌只看能管上的
+        ComboInfo baseInfo = ClassifyI(baseCards, level);
+        bool baseIsBomb = baseInfo != null && baseInfo.IsBomb;
+        List<Cand> pool = allCands.FindAll(c =>
+        {
+            if (c.Info.IsBomb != baseIsBomb) return false;
+            return last == null || CanBeatI(c.Info, last);
+        });
+        if (pool.Count == 0) pool = allCands;
+        // 对手剩 1 张领出不送单张封堵（与 hintAdvice 一致；有其他
+        // 非单张可选时才排除单张）
+        if (last == null && ctx.OpponentMin == 1)
+        {
+            List<Cand> noSingle = pool.FindAll(c => c.Info.Type != "single");
+            if (noSingle.Count > 0) pool = noSingle;
+        }
+
+        // 同牌型/同 main/同张数只留代价最低，取靠前 16
+        List<KeyValuePair<Cand, int>> scoredPool =
+            new List<KeyValuePair<Cand, int>>();
+        foreach (Cand c in pool)
+            scoredPool.Add(new KeyValuePair<Cand, int>(c, baseCost(c)));
+        scoredPool = StableSorted(scoredPool, (a, b) => a.Value < b.Value);
+        HashSet<string> seen = new HashSet<string>();
+        List<Cand> shortlist = new List<Cand>();
+        foreach (KeyValuePair<Cand, int> entry in scoredPool)
+        {
+            Cand c = entry.Key;
+            ComboInfo info = c.Info;
+            string sig = info.Type + "|" + info.MainRank + "|" + info.Count
+                + "|" + info.Power.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (seen.Contains(sig)) continue;
+            seen.Add(sig);
+            shortlist.Add(c);
+            if (shortlist.Count >= 16) break;
+        }
+
+        // 前瞻：剩余手牌结构
+        List<double> totals = new List<double>();
+        foreach (Cand c in shortlist)
+        {
+            HashSet<int> ids = new HashSet<int>();
+            foreach (ICard card in c.Cards) ids.Add(card.Id);
+            List<ICard> remaining = handI.FindAll(card => !ids.Contains(card.Id));
+            int look = 0;
+            if (remaining.Count > 0)
+            {
+                List<GroupTier> groups = GroupedTiersOf(remaining, level).Groups;
+                int singles = 0;
+                int preserved = 0;
+                foreach (GroupTier g in groups)
+                {
+                    if (g.Count == 1) singles++;
+                    if (g.Type == "bomb" || g.Type == "sflush" || g.Type == "jokerBomb")
+                        preserved++;
+                }
+                look = groups.Count * 110 + singles * 170 - preserved * 260;
+            }
+            totals.Add(baseCost(c) + look);
+        }
+
+        // 未来局面采样迭代加深（仅 ThinkMs>0，与 Swift 相同口径）
+        int[] sampleMains = { 5, 7, 9, 11, 13, 14 };
+        List<double> futureSum = new List<double>();
+        List<int> futureN = new List<int>();
+        for (int i = 0; i < shortlist.Count; i++)
+        {
+            futureSum.Add(0.0);
+            futureN.Add(0);
+        }
+        int passes = 0;
+        while (thinkMs > 0 && sw.ElapsedMilliseconds < thinkMs)
+        {
+            passes++;
+            for (int i = 0; i < shortlist.Count; i++)
+            {
+                HashSet<int> ids = new HashSet<int>();
+                foreach (ICard card in shortlist[i].Cards) ids.Add(card.Id);
+                List<ICard> remaining = handI.FindAll(card => !ids.Contains(card.Id));
+                if (remaining.Count == 0) continue;
+                int mainRank = sampleMains[(passes + i) % sampleMains.Length];
+                ComboInfo fakeLast;
+                switch ((passes / sampleMains.Length + i) % 4)
+                {
+                    case 0: fakeLast = Info("single", mainRank, 1, 0.0); break;
+                    case 1: fakeLast = Info("pair", mainRank, 2, 0.0); break;
+                    case 2: fakeLast = Info("full", mainRank, 5, 0.0); break;
+                    default: fakeLast = Info("straight", mainRank, 5, 0.0); break;
+                }
+                Candidates remRes = CandidatesOf(remaining, level);
+                GroupedTiers remGrouped = remRes.Grouped;
+                List<Cand> follows = remRes.Cands.FindAll(c =>
+                    CanBeatI(c.Info, fakeLast) && !c.Info.IsBomb);
+                if (follows.Count > 0)
+                {
+                    Cand best = BestByCost(follows, remGrouped, level, false);
+                    futureSum[i] = futureSum[i]
+                        + FollowCost(best.Cards, remGrouped, best.Info, level) / 20.0;
+                }
+                else
+                {
+                    futureSum[i] = futureSum[i] + 90.0;
+                }
+                futureN[i] = futureN[i] + 1;
+            }
+        }
+
+        int bestIdx = 0;
+        double bestTotal = double.PositiveInfinity;
+        for (int i = 0; i < shortlist.Count; i++)
+        {
+            double future = futureN[i] > 0 ? futureSum[i] / futureN[i] : 0.0;
+            double total = totals[i] + future;
+            if (total < bestTotal)
+            {
+                bestTotal = total;
+                bestIdx = i;
+            }
+        }
+        return new DecideResult
+        {
+            Cards = Origs(OrderedI(shortlist[bestIdx].Cards, level)),
+            Evaluated = allCands.Count,
+            Passes = passes,
+            ElapsedMs = sw.ElapsedMilliseconds,
+        };
+    }
+
+    /// <summary>AI 出牌：空数组 = 不出，prev 空 = 领出。见 Decide。</summary>
+    public static List<Card> ChooseMove(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        return Decide(hand, prev, levelRank, context).Cards;
+    }
+
+    // ---------------------------------------------------------------- 花色同花顺
+
+    /// <summary>
+    /// 某花色的全部同花顺组（Swift GameState.findSuitFlushes）：逢人配可补
+    /// 缺口，红桃时逢人配也可作本点牌；按 main 升序。suit 接受
+    /// "♠"/"♥"/"♣"/"♦" 或 int 0..3。组内顺序与 Swift 一致（序列面值序，
+    /// 补缺口的逢人配在末尾；作本点时在该点位置）。
+    /// </summary>
+    public static List<List<Card>> FindSuitSflushes(IList<Card> hand, object suit,
+        object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        int suitI = (suit is int || suit is long || suit is float || suit is double)
+            ? (int)Convert.ToDouble(suit)
+            : Array.IndexOf(Suits, suit == null ? "" : suit.ToString());
+        if (suitI < 0 || suitI > 3) return new List<List<Card>>();
+        Dictionary<int, List<ICard>> byRank = new Dictionary<int, List<ICard>>();
+        List<ICard> wilds = new List<ICard>();
+        foreach (ICard c in ToInternal(hand))
+        {
+            if (c.Joker != 0) continue;
+            if (IsWildI(c, level)) wilds.Add(c);
+            else if (c.Suit == suitI)
+            {
+                if (!byRank.ContainsKey(c.Rank)) byRank[c.Rank] = new List<ICard>();
+                byRank[c.Rank].Add(c);
+            }
+        }
+        List<KeyValuePair<List<ICard>, int>> groups =
+            new List<KeyValuePair<List<ICard>, int>>();
+        HashSet<string> seen = new HashSet<string>();
+        for (int s = 1; s < 11; s++)
+        {
+            List<int> faces = new List<int>();
+            for (int i = 0; i < 5; i++) faces.Add(FaceOfVal(s + i));
+            List<ICard> pick = new List<ICard>();
+            int missing = 0;
+            bool wildAsSelf = false;
+            foreach (int f in faces)
+            {
+                List<ICard> cs = byRank.ContainsKey(f) ? byRank[f] : new List<ICard>();
+                if (cs.Count > 0) pick.Add(cs[0]);
+                else if (suitI == 1 && f == level && wilds.Count > 0)
+                {
+                    pick.Add(wilds[0]);
+                    wildAsSelf = true;
+                }
+                else missing++;
+            }
+            if (missing > wilds.Count - (wildAsSelf ? 1 : 0)) continue;
+            List<ICard> combo = new List<ICard>(pick);
+            int wi = wildAsSelf ? 1 : 0;
+            for (int k = 0; k < missing; k++) combo.Add(wilds[wi++]);
+            if (combo.Count != 5) continue;
+            ComboInfo info = ClassifyI(combo, level);
+            if (info == null || info.Type != "sflush") continue;
+            string sig = string.Join(",", faces) + "|w" + missing
+                + (wildAsSelf ? "s" : "");
+            if (seen.Contains(sig)) continue;
+            seen.Add(sig);
+            groups.Add(new KeyValuePair<List<ICard>, int>(combo, info.MainRank));
+        }
+        groups = StableSorted(groups, (a, b) => a.Value < b.Value);
+        List<List<Card>> outList = new List<List<Card>>();
+        foreach (KeyValuePair<List<ICard>, int> g in groups)
+            outList.Add(Origs(g.Key));
+        return outList;
+    }
+
+    /// <summary>某花色同花顺第 step 组（重复点同花色轮换）；没有返回空数组。</summary>
+    public static List<Card> FindSuitSflush(IList<Card> hand, object suit,
+        object levelRank, int step = 0)
+    {
+        List<List<Card>> groups = FindSuitSflushes(hand, suit, levelRank);
+        if (groups.Count == 0) return new List<Card>();
+        int idx = ((step % groups.Count) + groups.Count) % groups.Count;
+        return groups[idx];
+    }
+
+    /// <summary>该花色当前能否组成同花顺（含逢人配补位）——花色按钮彩色/灰色判定。</summary>
+    public static bool SuitSflushAvailable(IList<Card> hand, object suit, object levelRank)
+    {
+        return FindSuitSflushes(hand, suit, levelRank).Count > 0;
+    }
+
+    // ---------------------------------------------------------------- 进贡/还贡/抗贡
+
+    /// <summary>贡牌：最大牌（逢人配除外，按 strength；同大取手牌中先出现者，
+    /// 与 Swift giftCard 一致）。无可选返回 null。</summary>
+    public static Card GiftCard(IList<Card> hand, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        ICard best = null;
+        int bestStrength = -1;
+        foreach (ICard c in ToInternal(hand))
+        {
+            if (IsWildI(c, level)) continue;
+            int s = StrengthI(c, level);
+            if (best == null || s > bestStrength)
+            {
+                best = c;
+                bestStrength = s;
+            }
+        }
+        return best != null ? best.Orig : null;
+    }
+
+    /// <summary>还贡牌：≤10 的最小牌（非王非逢人配，按 strength 取最小）；无 ≤10
+    /// 时兜底最小的非王非逢人配牌。无可选返回 null。
+    /// 注意在收到贡牌之前选（不会把刚收到的牌还回去），见 TributePlan。</summary>
+    public static Card BackCard(IList<Card> hand, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<ICard> handI = ToInternal(hand);
+        foreach (int limit in new[] { 10, 99 })
+        {
+            ICard best = null;
+            int bestStrength = 0;
+            foreach (ICard c in handI)
+            {
+                if (c.Joker != 0 || IsWildI(c, level)) continue;
+                if (c.Rank > limit) continue;
+                int s = StrengthI(c, level);
+                if (best == null || s < bestStrength)
+                {
+                    best = c;
+                    bestStrength = s;
+                }
+            }
+            if (best != null) return best.Orig;
+        }
+        return null;
+    }
+
+    /// <summary>进贡者座位（末游在前）：单贡 [末游]，双下 [末游, 三游]。</summary>
+    public static List<int> TributeGivers(IList<int> lastFinish)
+    {
+        if (lastFinish == null || lastFinish.Count != 4) return new List<int>();
+        bool doubleDown = lastFinish[1] % 2 == lastFinish[0] % 2;
+        return doubleDown
+            ? new List<int> { lastFinish[3], lastFinish[2] }
+            : new List<int> { lastFinish[3] };
+    }
+
+    /// <summary>抗贡判定：单贡进贡者 ≥2 张大王；双下两名输家合计 ≥2 张大王。</summary>
+    public static bool IsAntiTribute(IList<int> lastFinish, List<List<Card>> hands)
+    {
+        int big = 0;
+        foreach (int seat in TributeGivers(lastFinish))
+        {
+            foreach (Card c in hands[seat])
+                if (c != null && c.Rank == "大王") big++;
+        }
+        return big >= 2;
+    }
+
+    private class PlannedGift
+    {
+        public int Giver;
+        public Card Gift;
+    }
+
+    /// <summary>
+    /// 进贡计划（纯逻辑，不改 hands；Swift GameState.doTribute）：
+    /// 单贡末游→头游、末游先出；双下大牌给头游小牌给二游（同大末游的
+    /// 给头游）、进大牌者先出；抗贡无人进贡、头游先出。
+    /// lastFinish 非 4 人名次时 Valid=false、Leader=红桃 3 所在座位。
+    /// </summary>
+    public static TributePlan TributePlan(IList<int> lastFinish,
+        List<List<Card>> hands, object levelRank)
+    {
+        if (lastFinish == null || lastFinish.Count != 4
+            || hands == null || hands.Count != 4)
+        {
+            return new TributePlan
+            {
+                Valid = false, DoubleDown = false, AntiTribute = false,
+                Givers = new List<int>(),
+                Leader = FirstLeaderHearts3(hands),
+                Transfers = new List<TributeTransfer>(),
+            };
+        }
+        bool doubleDown = lastFinish[1] % 2 == lastFinish[0] % 2;
+        List<int> givers = TributeGivers(lastFinish);
+        if (IsAntiTribute(lastFinish, hands))
+        {
+            return new TributePlan
+            {
+                Valid = true, DoubleDown = doubleDown, AntiTribute = true,
+                Givers = givers, Leader = lastFinish[0],
+                Transfers = new List<TributeTransfer>(),
+            };
+        }
+        List<PlannedGift> planned = new List<PlannedGift>(); // 末游在前
+        foreach (int giver in givers)
+        {
+            Card gift = GiftCard(hands[giver], levelRank);
+            if (gift != null)
+                planned.Add(new PlannedGift { Giver = giver, Gift = gift });
+        }
+        if (planned.Count == 2)
+        {
+            int s0 = Strength(planned[0].Gift, levelRank);
+            int s1 = Strength(planned[1].Gift, levelRank);
+            if (s1 > s0)
+            {
+                PlannedGift tmp = planned[0];
+                planned[0] = planned[1];
+                planned[1] = tmp;
+            }
+        }
+        List<int> receivers = doubleDown
+            ? new List<int> { lastFinish[0], lastFinish[1] }
+            : new List<int> { lastFinish[0] };
+        List<TributeTransfer> transfers = new List<TributeTransfer>();
+        int leader = lastFinish[0];
+        for (int idx = 0; idx < planned.Count; idx++)
+        {
+            int giver = planned[idx].Giver;
+            int recv = receivers[Math.Min(idx, receivers.Count - 1)];
+            // 还贡在收到贡牌之前从接收者原手牌选
+            Card back = BackCard(hands[recv], levelRank);
+            transfers.Add(new TributeTransfer
+            {
+                Giver = giver, Receiver = recv,
+                Gift = planned[idx].Gift, Back = back,
+            });
+            if (idx == 0) leader = giver;
+        }
+        return new TributePlan
+        {
+            Valid = true, DoubleDown = doubleDown, AntiTribute = false,
+            Givers = givers, Leader = leader, Transfers = transfers,
+        };
+    }
+
+    /// <summary>执行进贡：返回新四家手牌（已排序，不改入参）、Leader、
+    /// AntiTribute、DoubleDown、Transfers。按 id 移除/加入牌；
+    /// 无 id 的牌按 rank+suit 匹配移除一张。</summary>
+    public static ApplyTributeResult ApplyTribute(List<List<Card>> hands,
+        IList<int> lastFinish, object levelRank)
+    {
+        TributePlan plan = TributePlan(lastFinish, hands, levelRank);
+        List<List<Card>> newHands = new List<List<Card>>();
+        foreach (List<Card> h in hands) newHands.Add(new List<Card>(h));
+        foreach (TributeTransfer t in plan.Transfers)
+        {
+            RemoveOne(newHands[t.Giver], t.Gift);
+            if (t.Back != null)
+            {
+                RemoveOne(newHands[t.Receiver], t.Back);
+                newHands[t.Giver].Add(t.Back);
+            }
+            newHands[t.Receiver].Add(t.Gift);
+        }
+        for (int s = 0; s < newHands.Count; s++)
+            newHands[s] = SortHand(newHands[s], levelRank);
+        return new ApplyTributeResult
+        {
+            Hands = newHands, Leader = plan.Leader,
+            AntiTribute = plan.AntiTribute, DoubleDown = plan.DoubleDown,
+            Transfers = plan.Transfers,
+        };
+    }
+
+    private static void RemoveOne(List<Card> hand, Card card)
+    {
+        if (card != null && card.Id.HasValue)
+        {
+            for (int i = 0; i < hand.Count; i++)
+            {
+                int hid = hand[i] != null && hand[i].Id.HasValue
+                    ? hand[i].Id.Value : -999999;
+                if (hid == card.Id.Value)
+                {
+                    hand.RemoveAt(i);
+                    return;
+                }
+            }
+        }
+        for (int i = 0; i < hand.Count; i++)
+        {
+            string hr = hand[i] == null || hand[i].Rank == null ? "" : hand[i].Rank;
+            string hs = hand[i] == null || hand[i].Suit == null ? "" : hand[i].Suit;
+            string cr = card == null || card.Rank == null ? "" : card.Rank;
+            string cs = card == null || card.Suit == null ? "" : card.Suit;
+            if (hr == cr && hs == cs)
+            {
+                hand.RemoveAt(i);
+                return;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 升级结算
+
+    /// <summary>队友名次 -> 升级数：第 2 名升 3、第 3 名升 2、第 4 名升 1。</summary>
+    public static int UpgradeForPartnerRank(int partnerRank)
+    {
+        return partnerRank == 2 ? 3 : (partnerRank == 3 ? 2 : 1);
+    }
+
+    /// <summary>
+    /// 一局结算（Swift GameState.settle）：finishOrder 为四人名次座位，
+    /// teamLevelIdx 为两队当前级别下标（Levels 下标，0=打 2，12=打 A），
+    /// bombCount 为本局炸弹类个数（倍数 min(32, 2^bombCount)）。
+    /// 打 A 时队友非末游整场获胜（Up 保留名次对应值但级别不再升），
+    /// 队友末游 Up=0 保级；其余情况级别封顶 A。
+    /// </summary>
+    public static SettleResult SettleRound(IList<int> finishOrder,
+        IList<int> teamLevelIdx, int bombCount = 0)
+    {
+        List<int> f = finishOrder == null
+            ? new List<int>() : new List<int>(finishOrder);
+        int winTeam = f.Count >= 1 ? f[0] % 2 : 0;
+        int partnerRank = 4;
+        if (f.Count == 4)
+            partnerRank = f.IndexOf((f[0] + 2) % 4) + 1;
+        int up = UpgradeForPartnerRank(partnerRank);
+        int[] idx = (teamLevelIdx != null && teamLevelIdx.Count == 2)
+            ? new[] { teamLevelIdx[0], teamLevelIdx[1] }
+            : new[] { 0, 0 };
+        bool matchWin = false;
+        if (idx[winTeam] >= Levels.Length - 1)
+        {
+            if (partnerRank != 4) matchWin = true;
+            else up = 0;
+        }
+        if (!matchWin)
+            idx[winTeam] = Math.Min(Levels.Length - 1, idx[winTeam] + up);
+        int roundLevel = Levels[idx[winTeam]];
+        return new SettleResult
+        {
+            WinTeam = winTeam,
+            PartnerRank = partnerRank,
+            Up = up,
+            DoubleDown = partnerRank == 2,
+            MatchWin = matchWin,
+            TeamLevelIdx = idx,
+            RoundLevel = roundLevel,
+            RoundLevelRank = RankText(roundLevel),
+            Multiplier = Math.Min(32, (int)Math.Pow(2.0, bombCount)),
+        };
+    }
+
+    // ---------------------------------------------------------------- 流程辅助
+
+    /// <summary>对家座位。</summary>
+    public static int PartnerSeat(int seat)
+    {
+        return (seat + 2) % 4;
+    }
+
+    /// <summary>下家座位（逆时针出牌，下家在右手边）：座位 -1 mod 4。</summary>
+    public static int NextSeat(int seat)
+    {
+        return (seat + 3) % 4;
+    }
+
+    /// <summary>上家座位（左手边）：座位 +1 mod 4。</summary>
+    public static int PrevSeat(int seat)
+    {
+        return (seat + 1) % 4;
+    }
+
+    public static List<int> AliveSeats(IList<int> finished)
+    {
+        List<int> outList = new List<int>();
+        for (int s = 0; s < 4; s++)
+            if (finished == null || !finished.Contains(s)) outList.Add(s);
+        return outList;
+    }
+
+    /// <summary>逆时针下一个未走完的座位。</summary>
+    public static int NextAlive(int seat, IList<int> finished)
+    {
+        int n = seat;
+        // GDScript 为无限循环（四人全走完时不会被调用）；此处加一圈上限兜底，
+        // 正常输入（至少一人未走完）结果与 GDScript 完全一致。
+        for (int i = 0; i < 4; i++)
+        {
+            n = (n + 3) % 4;
+            if (finished == null || !finished.Contains(n)) return n;
+        }
+        return n;
+    }
+
+    /// <summary>首局先出：红桃 3 所在座位（两张取座位号小者），找不到返回 0。</summary>
+    public static int FirstLeaderHearts3(List<List<Card>> hands)
+    {
+        if (hands == null) return 0;
+        for (int seat = 0; seat < hands.Count; seat++)
+        {
+            foreach (Card c in hands[seat])
+                if (c != null && c.Rank == "3" && c.Suit == "♥")
+                    return seat;
+        }
+        return 0;
+    }
+
+    /// <summary>本轮全不出后谁领出（接风，v2.1.7）：赢家未走完自己领出；赢家已
+    /// 走完由其对家接风领出；对家也走完才取逆时针下家。</summary>
+    public static RoundLeaderResult RoundLeader(int lastSeat, IList<int> finished)
+    {
+        if (finished != null && finished.Contains(lastSeat))
+        {
+            int partner = (lastSeat + 2) % 4;
+            if (!finished.Contains(partner))
+                return new RoundLeaderResult { Leader = partner, IsJiefeng = true };
+            return new RoundLeaderResult
+            {
+                Leader = NextAlive(lastSeat, finished), IsJiefeng = false
+            };
+        }
+        return new RoundLeaderResult { Leader = lastSeat, IsJiefeng = false };
+    }
+
+    /// <summary>本轮结束所需不出次数：赢家已走完需其余全不出，否则除赢家外全不出。</summary>
+    public static int PassesNeeded(int lastSeat, IList<int> finished)
+    {
+        int active = AliveSeats(finished).Count;
+        return (finished != null && finished.Contains(lastSeat)) ? active : active - 1;
+    }
+
+    /// <summary>一局是否结束（Swift checkRoundEnd）：3 人走完补末游；一队两人
+    /// 先走完（双下）立即结算，剩余名次按座位顺序补齐。
+    /// 未结束时 FinishOrder 为入参原样（副本）。</summary>
+    public static CheckRoundEndResult CheckRoundEnd(IList<int> finished)
+    {
+        List<int> f = finished == null
+            ? new List<int>() : new List<int>(finished);
+        if (f.Count >= 3)
+        {
+            List<int> rest = AliveSeats(f);
+            if (rest.Count > 0) f.Add(rest[0]);
+            return new CheckRoundEndResult { Ended = true, FinishOrder = f };
+        }
+        if (f.Count == 2 && f[0] % 2 == f[1] % 2)
+        {
+            f.AddRange(AliveSeats(f));
+            return new CheckRoundEndResult { Ended = true, FinishOrder = f };
+        }
+        return new CheckRoundEndResult { Ended = false, FinishOrder = f };
+    }
+
+    /// <summary>领出超时自动出最小一手（Swift onCountdownTimeout，v2.1.7）：
+    /// 不拆炸弹类整组、不甩炸弹（非炸弹类优先），main 最小、张数少优先；
+    /// 手里只剩炸弹类时整组出。</summary>
+    public static List<Card> TimeoutLead(IList<Card> hand, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<ICard> handI = ToInternal(hand);
+        List<List<ICard>> hints = HintI(handI, null, level);
+        if (hints.Count == 0) return new List<Card>();
+        List<HashSet<int>> bombGroups = new List<HashSet<int>>();
+        foreach (List<ICard> g in GroupCardsI(handI, level))
+        {
+            ComboInfo info = ClassifyI(g, level);
+            if (info != null && info.IsBomb)
+            {
+                HashSet<int> ids = new HashSet<int>();
+                foreach (ICard c in g) ids.Add(c.Id);
+                bombGroups.Add(ids);
+            }
+        }
+        List<List<ICard>> safe = hints.FindAll(cs =>
+        {
+            HashSet<int> ids = new HashSet<int>();
+            foreach (ICard c in cs) ids.Add(c.Id);
+            foreach (HashSet<int> group in bombGroups)
+            {
+                int taken = 0;
+                foreach (int id in group)
+                    if (ids.Contains(id)) taken++;
+                if (taken != 0 && taken != group.Count) return false;
+            }
+            return true;
+        });
+        List<List<ICard>> nonBomb = safe.FindAll(cs =>
+        {
+            ComboInfo info = ClassifyI(cs, level);
+            return info == null || !info.IsBomb;
+        });
+        List<List<ICard>> pool = nonBomb.Count > 0
+            ? nonBomb
+            : (safe.Count > 0 ? safe : hints);
+        List<ICard> best = null;
+        int bestMain = 0;
+        foreach (List<ICard> cs in pool)
+        {
+            ComboInfo info = ClassifyI(cs, level);
+            int mainRank = info == null ? 0 : info.MainRank;
+            if (best == null || mainRank < bestMain
+                || (mainRank == bestMain && cs.Count < best.Count))
+            {
+                best = cs;
+                bestMain = mainRank;
+            }
+        }
+        return Origs(OrderedI(best, level));
+    }
+}

@@ -39,16 +39,37 @@ jobs:
             adb shell input tap 1200 877
             sleep 3
             adb exec-out screencap -p > screenshot-2-home.png
-            adb shell input tap 1923 923
+            adb shell input tap 2040 55
+            sleep 1
+            adb shell input tap 2040 55
+            sleep 1
+            adb shell input tap 2040 55
+            sleep 3
+            adb exec-out screencap -p > screenshot-6-changelog.png
+            adb shell input keyevent 4
+            sleep 2
+            adb shell input tap 1920 923
+            sleep 1
+            adb shell input tap 1850 923
+            sleep 1
+            adb shell input tap 1920 923
             sleep 3
             adb exec-out screencap -p > screenshot-3-settings.png
             adb shell input keyevent 4
             sleep 2
+            adb shell input tap 1650 800
+            sleep 1
             adb shell input tap 1764 800
+            sleep 1
+            adb shell input tap 1650 800
             sleep 4
             adb exec-out screencap -p > screenshot-4-lan.png
             adb shell input keyevent 4
             sleep 2
+            adb shell input tap 1764 435
+            sleep 1
+            adb shell input tap 1764 435
+            sleep 1
             adb shell input tap 1764 435
             sleep 10
             adb exec-out screencap -p > screenshot-5-table.png

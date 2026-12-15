@@ -795,7 +795,7 @@ public partial class Main
     private bool updateManual;
     private int updateAttempt;
     private int updateGen;      // 轮次号：新一轮/已判定后旧回调作废
-    private int updatePending;  // 本轮还没回来的源数
+    private int updatePendingSources;  // 本轮还没回来的源数
     private readonly List<UnityWebRequest> updateActiveReqs =
         new List<UnityWebRequest>();
     private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
@@ -944,7 +944,7 @@ public partial class Main
         updateGen++;
         int gen = updateGen;
         updateBestData = null;
-        updatePending = UpdateSources.Length;
+        updatePendingSources = UpdateSources.Length;
         updateInflight = true;
         string stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             .ToString();
@@ -1014,8 +1014,8 @@ public partial class Main
                 CompareVersions(tag, ParseUpdateTag(updateBestData)) > 0)
                 updateBestData = data;
         }
-        updatePending--;
-        if (updatePending > 0) yield break;
+        updatePendingSources--;
+        if (updatePendingSources > 0) yield break;
         // 本轮全部回来
         updateInflight = false;
         if (updateBestData != null)

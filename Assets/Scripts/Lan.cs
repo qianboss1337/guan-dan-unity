@@ -737,6 +737,9 @@ public class GuandanLan : MonoBehaviour
     public bool DiscoveryActive { get; private set; }
     UdpClient _discoverUdp;   // 加入页监听/扫描
     UdpClient _advertiseUdp;  // 房主应答查询 + 广播房间
+#if UNITY_ANDROID && !UNITY_EDITOR
+    AndroidJavaObject _multicastLock; // 安卓广播接收多播锁
+#endif
     string _roomId = "";
     long _nextSweepMs;
     long _nextAdvertiseMs;
@@ -1873,6 +1876,7 @@ public class GuandanLan : MonoBehaviour
         NearbyRooms.Clear();
         _nearbySignature = "";
         DiscoveryActive = true;
+        UpdateAndroidMulticastLock();
         SweepDiscovery();
         _nextSweepMs = Conn.NowMs() + 2000;
     }
@@ -1885,6 +1889,7 @@ public class GuandanLan : MonoBehaviour
             try { _discoverUdp.Close(); } catch (Exception) { }
             _discoverUdp = null;
         }
+        UpdateAndroidMulticastLock();
         NearbyRooms.Clear();
         _nearbySignature = "";
     }
@@ -1906,6 +1911,7 @@ public class GuandanLan : MonoBehaviour
         if (_advertiseUdp != null || !IsHost()
             || (InGame && Settings.Spectate == "off")) return;
         _advertiseUdp = MakeUdp(true);
+        UpdateAndroidMulticastLock();
         AdvertiseNow();
         _nextAdvertiseMs = Conn.NowMs() + 1000;
     }
@@ -1917,6 +1923,54 @@ public class GuandanLan : MonoBehaviour
             try { _advertiseUdp.Close(); } catch (Exception) { }
             _advertiseUdp = null;
         }
+        UpdateAndroidMulticastLock();
+    }
+
+    // 安卓默认过滤广播/组播包，接收附近房间广播须持有
+    // WifiManager.MulticastLock（需 CHANGE_WIFI_MULTICAST_STATE
+    // 权限，清单由 AndroidPostProcess 注入）。发现扫描或房主
+    // 广播任一活跃时持有，两者都停才释放；子网单播扫描不依赖
+    // 它，获取失败静默降级。iOS/WebGL 为空操作
+    void UpdateAndroidMulticastLock()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        bool want = DiscoveryActive || _advertiseUdp != null;
+        try
+        {
+            if (want && _multicastLock == null)
+            {
+                using (var unityPlayer = new AndroidJavaClass(
+                           "com.unity3d.player.UnityPlayer"))
+                using (var activity = unityPlayer
+                           .GetStatic<AndroidJavaObject>("currentActivity"))
+                using (var wifi = activity.Call<AndroidJavaObject>(
+                           "getSystemService", "wifi"))
+                {
+                    if (wifi == null) return;
+                    _multicastLock = wifi.Call<AndroidJavaObject>(
+                        "createMulticastLock", "YiQiLaiGuanDanLan");
+                    _multicastLock.Call("setReferenceCounted", false);
+                    _multicastLock.Call("acquire");
+                }
+            }
+            else if (!want && _multicastLock != null)
+            {
+                if (_multicastLock.Call<bool>("isHeld"))
+                    _multicastLock.Call("release");
+                _multicastLock.Dispose();
+                _multicastLock = null;
+            }
+        }
+        catch (Exception)
+        {
+            // 锁获取/释放失败不影响单播扫描与手动输 IP
+            if (_multicastLock != null)
+            {
+                try { _multicastLock.Dispose(); } catch (Exception) { }
+                _multicastLock = null;
+            }
+        }
+#endif
     }
 
     Dictionary<string, object> RoomPayload()

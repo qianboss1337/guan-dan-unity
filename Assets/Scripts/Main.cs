@@ -99,6 +99,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private string state = "home"; // home / table
     private string overlay = "";   // "" / settings / rules
+    private float lastBackAt = -10f; // 安卓首页双击返回退出计时
     private int homeBgIdx;         // 冷启动随机一张，同一次运行不变
     private float time;
 
@@ -5367,10 +5368,46 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // ------------------------------------------------------------ 每帧更新
+    // 安卓返回键（KeyCode.Escape）：逐层关闭，不直接退出。
+    // 公告须点「知道了」确认已读，返回键忽略；更新弹窗/浮层
+    // 走各自关闭逻辑（联机大厅关闭=离开房间、返回房间确认窗
+    // 关闭=取消，均为现有按钮同款行为）；联机对局中弹返回房间
+    // 确认窗；单机对局回首页；首页双击才退出。iOS/WebGL 空操作
+    private void HandleAndroidBack()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (!Input.GetKeyDown(KeyCode.Escape)) return;
+        if (!launchDone || announceShow) return;
+        if (updateShow) { CloseUpdatePrompt(); return; }
+        if (overlay == "changelog" || overlay == "licenses")
+        {
+            CloseExtrasPage();
+            return;
+        }
+        if (overlay != "") { CloseOverlay(); return; }
+        if (state == "table")
+        {
+            if (netRole != "none" && lan != null && lan.InGame)
+                LanReturnToRoomButton();
+            else
+                GoHome();
+            return;
+        }
+        if (time - lastBackAt < 2f)
+            Application.Quit();
+        else
+        {
+            lastBackAt = time;
+            ShowToast("再按一次返回键退出游戏");
+        }
+#endif
+    }
+
     private void Update()
     {
         float dt = Time.deltaTime;
         time += dt;
+        HandleAndroidBack();
         LanUpdate(dt);
         UpdateOverlayAnim(dt);
         InputUpdate();

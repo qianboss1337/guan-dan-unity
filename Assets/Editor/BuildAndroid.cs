@@ -42,7 +42,7 @@ public static class BuildAndroid
                 "GUANDAN_ANDROID_ARCH") == "x86_64")
             arch |= AndroidArchitecture.X86_64;
         PlayerSettings.Android.targetArchitectures = arch;
-        // 输入模式必须 Both：游戏全用旧版 Input（触摸/鼠标/返回键），
+        // 输入模式必须旧版(0)：游戏全用旧版 Input（触摸/鼠标/返回键），工程未装新版输入包，Both(2)启动即被杀，
         // CI 桩 ProjectSettings 缺省为新版 Input System，旧 Input
         // 每帧抛异常导致 Update 中断、卡在首页背景（模拟器实测）
         var psAssets = AssetDatabase.LoadAllAssetsAtPath(
@@ -53,7 +53,7 @@ public static class BuildAndroid
             var inputProp = psObj.FindProperty("activeInputHandler");
             if (inputProp != null)
             {
-                inputProp.intValue = 2; // 2 = Both
+                inputProp.intValue = 0; // 0 = Input Manager (Old)
                 psObj.ApplyModifiedProperties();
             }
         }

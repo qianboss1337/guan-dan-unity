@@ -13,6 +13,12 @@ jobs:
             rm "$f"
           done
           ls -lh Assets/Resources/
+      - name: Stub ProjectSettings for Android SDK check
+        run: |
+          if [ ! -f ProjectSettings/ProjectSettings.asset ]; then
+            printf '%s\n' '%YAML 1.1' '%TAG !u! tag:unity3d.com,2011:' '--- !u!129 &1' 'PlayerSettings:' '  m_ObjectHideFlags: 0' '  serializedVersion: 26' '  productGUID: 0123456789abcdef0123456789abcdef' '  companyName: qianboss1337' '  productName: YiQiLaiGuanDan' '  AndroidMinSdkVersion: 26' '  AndroidTargetSdkVersion: 0' '  AndroidBundleVersionCode: 130' > ProjectSettings/ProjectSettings.asset
+          fi
+          cat ProjectSettings/ProjectSettings.asset
       - uses: buildalon/unity-setup@v3
         with:
           build-targets: Android

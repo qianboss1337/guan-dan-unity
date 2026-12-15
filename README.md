@@ -19,6 +19,7 @@
   <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-orange" alt="许可证 GPL-3.0">
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone-purple" alt="平台 iPhone">
   <a href="https://t.me/qianboss1337"><img src="https://img.shields.io/badge/Telegram-%40qianboss1337-26A5E4?logo=telegram&logoColor=white" alt="Telegram @qianboss1337"></a>
+  <a href="https://discord.com/users/690141142372581427"><img src="https://img.shields.io/badge/Discord-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">

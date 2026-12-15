@@ -8,7 +8,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: 49545027953
+          run-id: 49553672226
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: List APK
         run: ls -lh

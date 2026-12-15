@@ -35,8 +35,13 @@ public static class BuildAndroid
         // 系统要求只列 ARMv7/ARM64，模拟器靠 ARM 转译运行（待实测）
         PlayerSettings.SetScriptingBackend(
             NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
-        PlayerSettings.Android.targetArchitectures =
-            AndroidArchitecture.ARM64 | AndroidArchitecture.ARMv7;
+        var arch = AndroidArchitecture.ARM64 | AndroidArchitecture.ARMv7;
+        // 仅云端模拟器测试：GUANDAN_ANDROID_ARCH=x86_64 时加 x86_64
+        // 原生架构（正式包不设此变量，仍为 ARM64+ARMv7）
+        if (System.Environment.GetEnvironmentVariable(
+                "GUANDAN_ANDROID_ARCH") == "x86_64")
+            arch |= AndroidArchitecture.X86_64;
+        PlayerSettings.Android.targetArchitectures = arch;
         EditorUserBuildSettings.buildAppBundle = false; // 出 APK 非 AAB
 
         // 横屏双向自由翻：AutoRotation + 只开左右横屏、关竖屏（同 iOS）

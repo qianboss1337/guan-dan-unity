@@ -1674,7 +1674,17 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.2", Current = true,
+            Version = "V1.3", Current = true,
+            Items = new[]
+            {
+                new[] { "🔊", "新增音量自定义调节" },
+                new[] { "🚪", "联机对局内现在可返回房间" },
+                new[] { "♠️", "优化花色选牌逻辑" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.2", Current = false,
             Items = new[] { new[] { "📶", "局域网新增附近房间与房间设置，支持观战和实时语音" } },
         },
         new ChangelogSection

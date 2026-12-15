@@ -41,13 +41,13 @@ public interface IGuandanNetGame
     void NetSetTrustee(int seat, bool on);
     void NetSeatDisconnected(int seat);
     void NetSeatReconnected(int seat);
-    /// <summary>实时语音帧（seat 为说话座位，data 为 int16 PCM base64）。</summary>
-    void NetVoice(int seat, string data, int rate);
     /// <summary>按收件人生成快照（只含该座位可见信息）。</summary>
     Dictionary<string, object> NetMakeSnapshot(int seat, List<int> onlineSeats);
     void NetApplySnapshot(Dictionary<string, object> snap);
     /// <summary>客人侧房间结束回首页。</summary>
     void NetRoomEnded(string text);
+    /// <summary>房主结束本局、全员返回房间大厅（房间不解散）。</summary>
+    void NetReturnToRoom(string text);
     /// <summary>大厅状态变化，刷新 UI。</summary>
     void NetLobbyChanged();
     /// <summary>播报栏文案（断线重连/操作被拒提示写这里）。</summary>
@@ -135,7 +135,6 @@ public class RoomSettings
     public string DealType = "random";   // random/noshuffle/balanced
     public bool Tribute = true;          // 进还贡
     public bool AllowAi = true;          // 添加人机
-    public bool Voice = false;           // 实时语音
 
     public RoomSettings Clone() { return (RoomSettings)MemberwiseClone(); }
 
@@ -148,7 +147,6 @@ public class RoomSettings
             { "spectate", Spectate }, { "arrange", Arrange },
             { "turnSeconds", TurnSeconds }, { "dealType", DealType },
             { "tribute", Tribute }, { "allowAi", AllowAi },
-            { "voice", Voice },
         };
     }
 
@@ -166,7 +164,6 @@ public class RoomSettings
         r.DealType = GuandanJson.GetString(d, "dealType", r.DealType);
         r.Tribute = GuandanJson.GetBool(d, "tribute", r.Tribute);
         r.AllowAi = GuandanJson.GetBool(d, "allowAi", r.AllowAi);
-        r.Voice = GuandanJson.GetBool(d, "voice", r.Voice);
         r.Sanitize();
         return r;
     }
@@ -198,8 +195,7 @@ public class RoomSettings
             + (Arrange ? "一键理牌" : "不理牌") + " · "
             + (TurnSeconds == 0 ? "无托管" : TurnSeconds + "秒") + " · "
             + deal + " · " + (Tribute ? "进还贡" : "无进还贡") + " · "
-            + (AllowAi ? "可加人机" : "禁人机") + " · "
-            + (Voice ? "实时语音开" : "实时语音关");
+            + (AllowAi ? "可加人机" : "禁人机");
     }
 }
 
@@ -1005,27 +1001,6 @@ public class GuandanLan : MonoBehaviour
         }
     }
 
-    /// <summary>发送实时语音帧（房主直发全房，客人发房主转发）。</summary>
-    public void SendVoice(string data, int rate)
-    {
-        if (!Settings.Voice || string.IsNullOrEmpty(data)) return;
-        var msg = new Dictionary<string, object>
-        {
-            { "type", "voice" }, { "data", data }, { "rate", rate },
-            { "seat", IsHost() ? 0 : MySeat },
-        };
-        if (IsHost()) RelayVoice(msg, null);
-        else if (_guestConn != null && !IsSpectator) _guestConn.SendMsg(msg);
-    }
-
-    void RelayVoice(Dictionary<string, object> msg, Conn except)
-    {
-        foreach (var kv in _hostConns)
-            if (kv.Value != except) kv.Value.SendMsg(msg);
-        foreach (var kv in _spectatorConns)
-            if (kv.Value != except) kv.Value.SendMsg(msg);
-    }
-
     /// <summary>开关邀请观战（第一视角观战者跟随邀请者视角）。</summary>
     public void SetInviteSpectator(bool on)
     {
@@ -1087,6 +1062,36 @@ public class GuandanLan : MonoBehaviour
             kv.Value.SendMsg(new Dictionary<string, object>
                 { { "type", "hostClosed" } });
         TeardownHost();
+    }
+
+    /// <summary>房主局内返回房间：结束本局但保留房间与在线座位，
+    /// 全员回大厅等待（客人取消准备，观战者保留）；掉线座位释放，
+    /// 方便空座重新加入或添加 AI。客人收到 returnToRoom 后回大厅，
+    /// 随后 lobby 广播 started=false 同步座位/准备状态。</summary>
+    public bool HostReturnToRoom()
+    {
+        if (!IsHost() || !InGame) return false;
+        InGame = false;
+        // 释放掉线座位（在线客人/观战者保留）
+        foreach (int seat in new List<int>(_seatNames.Keys))
+        {
+            if (seat == 0 || _hostConns.ContainsKey(seat)) continue;
+            _seatTokens.Remove(seat);
+            _seatNames.Remove(seat);
+            _seatAvatars.Remove(seat);
+            _seatReady.Remove(seat);
+        }
+        // 准备状态重置：房主/AI 视为已准备，客人需重新准备
+        foreach (int seat in new List<int>(_seatReady.Keys))
+            _seatReady[seat] = seat == 0;
+        ErrorText = "";
+        var msg = new Dictionary<string, object>
+            { { "type", "returnToRoom" } };
+        foreach (var kv in _hostConns) kv.Value.SendMsg(msg);
+        foreach (var kv in _spectatorConns) kv.Value.SendMsg(msg);
+        StartAdvertiser(); // 禁止观战时开局停过广播，回房间恢复
+        PublishLobby();
+        return true;
     }
 
     void TeardownHost()
@@ -1210,17 +1215,6 @@ public class GuandanLan : MonoBehaviour
                 if (c.Seat >= 0 && Game != null)
                     Game.NetSetTrustee(c.Seat,
                         GuandanJson.GetBool(msg, "on", false));
-                break;
-            case "voice":
-                if (Settings.Voice && c.Seat >= 0)
-                {
-                    msg["seat"] = c.Seat;
-                    RelayVoice(msg, c);
-                    if (Game != null)
-                        Game.NetVoice(c.Seat,
-                            GuandanJson.GetString(msg, "data", ""),
-                            GuandanJson.GetInt(msg, "rate", 16000));
-                }
                 break;
             case "inviteSpectator":
                 if (c.Seat >= 0)
@@ -1564,8 +1558,9 @@ public class GuandanLan : MonoBehaviour
                     Seats = NormalizeWireSeats(seatsObj as List<object>);
                 if (msg.ContainsKey("mode"))
                     Mode = GuandanJson.GetString(msg, "mode", Mode);
-                if (GuandanJson.GetBool(msg, "started", false) && !InGame)
-                    InGame = true;
+                bool wasInGame = InGame;
+                if (msg.ContainsKey("started"))
+                    InGame = GuandanJson.GetBool(msg, "started", false);
                 object setObj2;
                 if (msg.TryGetValue("settings", out setObj2))
                     Settings = RoomSettings.FromDict(
@@ -1573,7 +1568,17 @@ public class GuandanLan : MonoBehaviour
                 SpectatorCount = GuandanJson.GetInt(msg, "spectators", 0);
                 foreach (var s in Seats)
                     if (s.Seat == MySeat) MyReady = s.Ready;
-                LobbyChanged();
+                if (wasInGame && !InGame && Game != null)
+                {
+                    // 房主已结束本局回房间（returnToRoom 未达时靠
+                    // started=false 兜底，避免客人卡在牌桌）
+                    MyReady = false;
+                    StatusText = IsSpectator
+                        ? "房主已返回房间，等待下一局"
+                        : "房主已返回房间，点准备等房主开始";
+                    Game.NetReturnToRoom("房主已返回房间，本局结束");
+                }
+                else LobbyChanged();
                 break;
             }
             case "snapshot":
@@ -1604,11 +1609,14 @@ public class GuandanLan : MonoBehaviour
                 }
                 LobbyChanged();
                 break;
-            case "voice":
-                if (Settings.Voice && Game != null)
-                    Game.NetVoice(GuandanJson.GetInt(msg, "seat", -1),
-                        GuandanJson.GetString(msg, "data", ""),
-                        GuandanJson.GetInt(msg, "rate", 16000));
+            case "returnToRoom":
+                InGame = false;
+                MyReady = false;
+                StatusText = IsSpectator
+                    ? "房主已返回房间，等待下一局"
+                    : "房主已返回房间，点准备等房主开始";
+                if (Game != null)
+                    Game.NetReturnToRoom("房主已返回房间，本局结束");
                 break;
             case "hostClosed":
                 GuestRoomEnded("房主已结束房间");

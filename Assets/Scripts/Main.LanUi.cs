@@ -9,7 +9,7 @@
 //    开始、联机自测、状态/错误一行。等待中关大厅 = 离开房间。
 //  · 房主权威：本文件实现 IGuandanNetGame 全部回调（NetHostStart /
 //    NetRemotePlay / NetRemotePass / NetSetTrustee / 断线重连 /
-//    NetMakeSnapshot / NetApplySnapshot / NetRoomEnded /
+//    NetMakeSnapshot / NetApplySnapshot / NetRoomEnded / NetReturnToRoom /
 //    NetLobbyChanged / Broadcast / HandCounts / 自测三件套），
 //    传输与房间状态走 Lan.cs 的 GuandanLan，协议字段与 Godot
 //    _net_make_snapshot 逐项一致，可与正式版/Godot 版同房混打。
@@ -43,17 +43,6 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
-
-#if UNITY_WEBGL
-// WebGL 无 UnityEngine.Microphone：桩类返回无设备，语音自动禁用（可听不可说）
-public static class Microphone
-{
-    public static string[] devices => new string[0];
-    public static AudioClip Start(string deviceName, bool loop, int lengthSec, int frequency) => null;
-    public static void End(string deviceName) { }
-    public static int GetPosition(string deviceName) => 0;
-}
-#endif
 
 public partial class Main : IGuandanNetGame
 {
@@ -106,20 +95,12 @@ public partial class Main : IGuandanNetGame
     private InputField lanCustomInput;
     private string lanCustomText = "";
     private bool lanInviteOn;
+    private bool lanLobbyPinnedInGame; // 客人/观战局内打开大厅时保持，不被快照关掉
     // 对局规则运行态（房主权威，客人随快照同步显示）
     private int lanRoundsPlayed;
     private float lanMatchStartAt = -1f;
     private readonly int[] lanFlipFails = { 0, 0 };
     private string lanMatchEndNote = "";
-    // 实时语音
-    private bool lanMicOn;
-    private AudioClip lanMicClip;
-    private int lanMicPos;
-    private float lanMicTimer;
-    private AudioSource lanVoiceSource;
-    private readonly Queue<AudioClip> lanVoiceQueue =
-        new Queue<AudioClip>();
-
     private RoomSettings RoomCfg
     {
         get
@@ -178,6 +159,8 @@ public partial class Main : IGuandanNetGame
         lanSound.SetBgm(setBgm);
         lanSound.SetSfx(setSfx);
         lanSound.SetVib(setVib);
+        lanSound.SetVolumes(setVolBgm / 100f, setVolSfx / 100f,
+            setVolVoice / 100f);
     }
 
     private void LanClick()
@@ -205,7 +188,7 @@ public partial class Main : IGuandanNetGame
 
     private void LanResetNet()
     {
-        LanStopMic();
+        lanLobbyPinnedInGame = false;
         lanInviteOn = false;
         lanSettingsOpen = false;
         netSelftestFast = false;
@@ -265,109 +248,6 @@ public partial class Main : IGuandanNetGame
             case "female4": return "AvatarFemale4";
             default: return "AvatarMale1";
         }
-    }
-
-
-    // ------------------------------------------------------------ 实时语音
-    // 麦克风 16kHz 单声道，0.2 秒一帧 int16 PCM base64 经房主转发；
-    // 接收端排队播放。观战者只听不说。
-    public void NetVoice(int seat, string data, int rate)
-    {
-        if (string.IsNullOrEmpty(data)) return;
-        try
-        {
-            byte[] bytes = Convert.FromBase64String(data);
-            int n = bytes.Length / 2;
-            if (n <= 0) return;
-            var samples = new float[n];
-            for (int i = 0; i < n; i++)
-            {
-                short v = (short)(bytes[i * 2] | (bytes[i * 2 + 1] << 8));
-                samples[i] = v / 32768f;
-            }
-            var clip = AudioClip.Create("lanvoice", n, 1,
-                rate > 0 ? rate : 16000, false);
-            clip.SetData(samples, 0);
-            lanVoiceQueue.Enqueue(clip);
-        }
-        catch (Exception) { }
-    }
-
-    private void LanToggleMic()
-    {
-        LanClick();
-        if (lanMicOn) { LanStopMic(); RefreshStatic(); return; }
-        if (Microphone.devices.Length == 0)
-        {
-            ShowToast("没有可用麦克风");
-            return;
-        }
-        StartCoroutine(LanStartMicRoutine());
-    }
-
-    private System.Collections.IEnumerator LanStartMicRoutine()
-    {
-        if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
-            yield return Application.RequestUserAuthorization(
-                UserAuthorization.Microphone);
-        if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
-        {
-            ShowToast("请允许麦克风权限后再开语音");
-            yield break;
-        }
-        lanMicClip = Microphone.Start(null, true, 2, 16000);
-        lanMicPos = 0;
-        lanMicTimer = 0f;
-        lanMicOn = lanMicClip != null;
-        RefreshStatic();
-    }
-
-    private void LanStopMic()
-    {
-        lanMicOn = false;
-        try { Microphone.End(null); } catch (Exception) { }
-        lanMicClip = null;
-    }
-
-    private void LanVoiceUpdate(float dt)
-    {
-        if (lanVoiceSource == null)
-        {
-            lanVoiceSource = gameObject.AddComponent<AudioSource>();
-            lanVoiceSource.playOnAwake = false;
-        }
-        if (!lanVoiceSource.isPlaying && lanVoiceQueue.Count > 0)
-        {
-            var clip = lanVoiceQueue.Dequeue();
-            lanVoiceSource.clip = clip;
-            lanVoiceSource.Play();
-        }
-        if (!lanMicOn || lanMicClip == null || lan == null) return;
-        if (!RoomCfg.Voice || netRole == "none" || IsSpectatorView)
-        {
-            LanStopMic();
-            return;
-        }
-        lanMicTimer += dt;
-        if (lanMicTimer < 0.2f) return;
-        lanMicTimer = 0f;
-        int pos = Microphone.GetPosition(null);
-        int total = lanMicClip.samples;
-        int count = pos >= lanMicPos ? pos - lanMicPos
-            : total - lanMicPos + pos;
-        if (count <= 0) return;
-        var samples = new float[count];
-        lanMicClip.GetData(samples, lanMicPos);
-        lanMicPos = pos;
-        var bytes = new byte[count * 2];
-        for (int i = 0; i < count; i++)
-        {
-            short v = (short)Mathf.Clamp(samples[i] * 32767f,
-                -32768f, 32767f);
-            bytes[i * 2] = (byte)(v & 0xFF);
-            bytes[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
-        }
-        lan.SendVoice(Convert.ToBase64String(bytes), 16000);
     }
 
 
@@ -503,9 +383,11 @@ public partial class Main : IGuandanNetGame
         if (state == "table") { RefreshAction(); RefreshClock(); }
     }
 
-    // 关大厅：等待中关大厅 = 离开房间（照正式版/Godot _close_overlay）
+    // 关大厅：等待中关大厅 = 离开房间（照正式版/Godot _close_overlay）；
+    // 对局中关大厅 = 回牌桌（客人/观战查看大厅、房主确认后已回房间）
     private void LanCloseLobby()
     {
+        lanLobbyPinnedInGame = false;
         LanCaptureInputs();
         if (lan != null) lan.StopDiscovery();
         lanRefreshIcon = null;
@@ -529,7 +411,12 @@ public partial class Main : IGuandanNetGame
                 return;
             }
         }
-        if (state == "table") { RefreshAction(); RefreshClock(); }
+        if (state == "table")
+        {
+            RefreshAction();
+            RefreshClock();
+            LanAfterCloseOverlay(); // 大厅盖住时挂起的结算在此弹出
+        }
     }
 
     private void LanAfterCloseOverlay()
@@ -767,8 +654,18 @@ public partial class Main : IGuandanNetGame
         }
         if (lan.InGame)
         {
-            Label(overlayLayer, "对局进行中，关闭大厅回牌桌", 14,
-                GoldLight, cx, by, 400, 20);
+            string inGameNote = lan.IsHost()
+                ? "对局进行中，关闭大厅回牌桌"
+                : lan.IsSpectator
+                    ? "观战继续，关闭大厅回牌桌"
+                    : "对局继续进行，关闭大厅回牌桌";
+            bool canLeave = !lan.IsHost();
+            Label(overlayLayer, inGameNote, 14, GoldLight,
+                canLeave ? cx - 75f : cx, by, 400, 20);
+            if (canLeave)
+                NavyBtn(overlayLayer, "离开房间", cx + 305f, by,
+                    130f, 44f, false, 14,
+                    () => LanActivate("lan_leave"));
         }
 
         // 状态/错误/自测日志（底部一行，不压按钮；自测行 12.5）
@@ -1079,10 +976,6 @@ public partial class Main : IGuandanNetGame
         LanSettingRow(55f, 272f, "添加人机",
             new[] { "禁止", "允许" }, d.AllowAi ? 1 : 0,
             i => { d.AllowAi = i == 1; BuildLanLobby(); },
-            ink, subBlue, goldBtn);
-        LanSettingRow(55f, 320f, "实时语音",
-            new[] { "关", "开" }, d.Voice ? 1 : 0,
-            i => { d.Voice = i == 1; BuildLanLobby(); },
             ink, subBlue, goldBtn);
 
         LabelLeft(overlayLayer, d.Summary(), 14,
@@ -1483,19 +1376,11 @@ public partial class Main : IGuandanNetGame
 
     // 座位卡（照 main.gd _draw_lan_seat_card 6101 起，主机坐标）
 
-    // 牌桌右下额外按钮：实时语音开关 / 观战切视角（返回占用宽度）
+    // 牌桌右下额外按钮：观战切视角（返回占用宽度）
     private float LanExtraTableButtons(float rightEdge, float barCy)
     {
         if (netRole == "none" || lan == null) return 0f;
         float used = 0f;
-        if (RoomCfg.Voice && !IsSpectatorView)
-        {
-            string label = lanMicOn ? "语音开" : "语音";
-            float w = MeasureText(label, 14.5f) + 30f;
-            Btn(tableStaticLayer, label, rightEdge - w / 2f, barCy,
-                w, 36f, lanMicOn, 14.5f, () => LanToggleMic());
-            used += w + 8f;
-        }
         if (IsSpectatorView && RoomCfg.Spectate == "allow")
         {
             string label = "切视角";
@@ -2019,6 +1904,127 @@ public partial class Main : IGuandanNetGame
         LanResetNet();
         GoHome();
         broadcast = text;
+        if (!string.IsNullOrEmpty(text)) ShowToast(text);
+    }
+
+    // ------------------------------------------------------------ 返回房间
+    // 局内「返回」按钮（联机时占原「首页」位）：所有人先统一弹确认窗，
+    // 点「确定」后房主结束本局、全员回房间大厅等待（房间不解散，
+    // 可重新准备/开始）；客人/观战只打开大厅查看，对局继续，
+    // 关闭大厅回牌桌，也可在大厅里离开房间。
+    private void LanReturnToRoomButton()
+    {
+        if (netRole == "none" || lan == null || !lan.InGame) return;
+        LanClick();
+        overlay = "lanReturn";
+        LanBuildReturnConfirm();
+        RefreshAction();
+        RefreshClock();
+    }
+
+    // 返回房间确认（防误触；房主/客人/观战统一）
+    // 面板直接复用双风格 InfoPanelAt（与设置按钮风格同一套参数：
+    // 国风金渐变边/玉绿芯/内细金线/四角环，电竞霓虹切角边/
+    // 深色芯/accent/发光），按钮走 Btn()，不另自创参数。
+    private void LanBuildReturnConfirm()
+    {
+        Clear(overlayLayer);
+        overlayDim = MakePopupDim(overlayLayer, LanCancelReturnToRoom);
+        overlayDim.color = new Color(0.01f, 0.03f, 0.08f, 0.55f);
+        bool esport = btnStyle == "esport";
+        float pw = Mathf.Min(500f, W - 48f);
+        float ph = 250f;
+        float cx = W / 2f;
+        float cy = SafeH / 2f;
+        InfoPanelAt(overlayLayer, cx, cy, pw, ph);
+        Label(overlayLayer, "当前正在对局中", 32,
+            esport ? Color.white : new Color(1.0f, 0.93f, 0.78f),
+            cx, cy - 62f, pw - 48f, 44);
+        Label(overlayLayer, "确定退出到房间吗？", 25, StyleFg(),
+            cx, cy - 8f, pw - 48f, 36);
+        float bw = 176f;
+        Btn(overlayLayer, "取消", cx - 106f, cy + 72f, bw, 54f,
+            false, 21, LanCancelReturnToRoom);
+        Btn(overlayLayer, "确定", cx + 106f, cy + 72f, bw, 54f,
+            true, 21, LanConfirmReturnToRoom);
+    }
+
+    private void LanCancelReturnToRoom()
+    {
+        LanClick();
+        overlay = "";
+        Clear(overlayLayer);
+        if (state == "table") { RefreshAction(); RefreshClock(); }
+        LanAfterCloseOverlay();
+    }
+
+    private void LanConfirmReturnToRoom()
+    {
+        if (netRole == "none" || lan == null || !lan.InGame)
+        {
+            // 确认窗开着时对局已结束/已离开：只关窗，不卡在确认窗
+            overlay = "";
+            Clear(overlayLayer);
+            if (state == "table") { RefreshAction(); RefreshClock(); }
+            LanAfterCloseOverlay();
+            return;
+        }
+        LanClick();
+        if (netRole == "host")
+        {
+            if (lan.HostReturnToRoom())
+                LanEnterRoomLobby("已返回房间，本局结束");
+        }
+        else
+        {
+            lanLobbyPinnedInGame = true;
+            overlay = "lan";
+            BuildLanLobby();
+            RefreshAction();
+            RefreshClock();
+            ShowToast(IsSpectatorView
+                ? "已返回房间查看，观战继续"
+                : "已返回房间查看，对局继续");
+        }
+    }
+
+    // 房主已结束本局：客人/观战收到 returnToRoom 后同样回大厅
+    public void NetReturnToRoom(string text)
+    {
+        LanEnterRoomLobby(text);
+    }
+
+    private void LanEnterRoomLobby(string text)
+    {
+        lanLobbyPinnedInGame = false;
+        gameToken++; // 作废旧对局 AI 待出牌/计时
+        trustee = false;
+        phase = "idle";
+        aiThinkingSeat = -1;
+        aiHasPending = false;
+        aiPendingCards = null;
+        noBeat = false;
+        selectedIds.Clear();
+        pendingGuestSnapshot = null;
+        lanGuestDealWait = false;
+        settlementInfo = null;
+        lanSettlementShown = false;
+        lanSettlementPending = false;
+        lastNetEvent = null;
+        recentNetVoices.Clear();
+        netTrusteeSeats.Clear();
+        guestAlarmSeats.Clear();
+        lanAlarmSeats.Clear();
+        fxT = -1f;
+        fxRoot = null;
+        fxParts.Clear();
+        Clear(fxLayer);
+        Clear(dealLayer);
+        dealBacks.Clear();
+        // netRole 保留（房主/客人身份不变），回首页底图 + 房间大厅
+        BuildHome();
+        overlay = "lan";
+        BuildLanLobby();
         if (!string.IsNullOrEmpty(text)) ShowToast(text);
     }
 
@@ -2960,8 +2966,12 @@ public partial class Main : IGuandanNetGame
         homeLayer.gameObject.SetActive(false);
         tableLayer.gameObject.SetActive(true);
         if (!wasTable) RefreshTableBg();
-        if (overlay == "lan")
+        // 新一局发牌自动拉回牌桌（局内查看大厅到此结束）
+        if (overlay == "lan"
+            && (!lanLobbyPinnedInGame
+                || (snapPhase == "dealing" && newDeal)))
         {
+            lanLobbyPinnedInGame = false;
             overlay = "";
             Clear(overlayLayer);
             lanNickInput = null;
@@ -3076,7 +3086,9 @@ public partial class Main : IGuandanNetGame
         if (snapPhase == "settlement" && settleDict != null
             && !lanSettlementShown)
         {
-            if (overlay == "settings" || overlay == "rules")
+            if (overlay == "settings" || overlay == "rules"
+                || overlay == "lanReturn"
+                || (overlay == "lan" && lanLobbyPinnedInGame))
             {
                 lanSettlementPending = true;
                 RefreshTable();
@@ -3144,7 +3156,6 @@ public partial class Main : IGuandanNetGame
     // ------------------------------------------------------------ 每帧驱动
     private void LanUpdate(float dt)
     {
-        LanVoiceUpdate(dt);
         // 离开联机页就停发现扫描（防其他关浮层路径漏停）
         if (overlay != "lan" && lan != null && lan.DiscoveryActive)
             lan.StopDiscovery();

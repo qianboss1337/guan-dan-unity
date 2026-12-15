@@ -12,9 +12,8 @@ public static class BuildiOS
         PlayerSettings.productName = "YiQiLaiGuanDan";
         PlayerSettings.iOS.applicationDisplayName = "一起来掼蛋"; // 主屏显示名（对齐 Godot config/name）
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.qianboss1337.yiqilaiguandan.unity");
-        PlayerSettings.bundleVersion = "1.2";
-        PlayerSettings.iOS.microphoneUsageDescription = "用于局域网对局实时语音聊天";
-        PlayerSettings.iOS.buildNumber = "120";
+        PlayerSettings.bundleVersion = "1.3";
+        PlayerSettings.iOS.buildNumber = "130";
         PlayerSettings.iOS.targetOSVersionString = "16.0";
 
         // 横屏双向自由翻：AutoRotation + 只开左右横屏、关竖屏

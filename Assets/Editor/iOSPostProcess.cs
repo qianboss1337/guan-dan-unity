@@ -24,8 +24,6 @@ public class iOSPostProcess : IPostprocessBuildWithReport
         PlistElementDict root = plist.root;
 
         // 局域网联机权限说明（与 Godot 版逐字一致）
-        root.SetString("NSMicrophoneUsageDescription",
-            "局域网联机实时语音需要使用麦克风，才能和同桌朋友说话。");
         root.SetString("NSLocalNetworkUsageDescription",
             "局域网联机需要访问本地网络，才能发现同一 WiFi 下朋友创建的房间并加入对局。");
         // 解锁 iPhone 高刷新率（ProMotion 120Hz 的 plist 前提，对齐 Godot 版）

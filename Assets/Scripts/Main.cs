@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.2";
+    private const string AppVersion = "V1.3";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -110,6 +110,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private float setScale = 100f; // 操作组/闹钟大小 70–130
     private int setBg;             // 牌桌背景 0–7（TableBgOval1-8）
     private string btnStyle = "guofeng"; // guofeng / esport
+    // 三项音量 0–100（默认 100 保持原听感，滑杆 5 一档）
+    private float setVolBgm = 100f;
+    private float setVolSfx = 100f;
+    private float setVolVoice = 100f;
 
     // 首页漂浮牌（只初始化一次：回首页/重建保留位置角度，不重新洗牌）
     private readonly List<RectTransform> floatCards = new List<RectTransform>();
@@ -312,6 +316,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         setBg = Mathf.Clamp(PlayerPrefs.GetInt("set_bg", 0), 0, 7);
         btnStyle = PlayerPrefs.GetString("set_btn_style", "guofeng");
         if (btnStyle != "guofeng" && btnStyle != "esport") btnStyle = "guofeng";
+        setVolBgm = Mathf.Clamp(PlayerPrefs.GetFloat("set_vol_bgm", 100f), 0f, 100f);
+        setVolSfx = Mathf.Clamp(PlayerPrefs.GetFloat("set_vol_sfx", 100f), 0f, 100f);
+        setVolVoice = Mathf.Clamp(PlayerPrefs.GetFloat("set_vol_voice", 100f), 0f, 100f);
     }
 
     private void SaveSettings()
@@ -323,6 +330,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         PlayerPrefs.SetFloat("set_scale", setScale);
         PlayerPrefs.SetInt("set_bg", setBg);
         PlayerPrefs.SetString("set_btn_style", btnStyle);
+        PlayerPrefs.SetFloat("set_vol_bgm", setVolBgm);
+        PlayerPrefs.SetFloat("set_vol_sfx", setVolSfx);
+        PlayerPrefs.SetFloat("set_vol_voice", setVolVoice);
         PlayerPrefs.Save();
     }
 
@@ -1348,6 +1358,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 roofR.transform.localRotation = Quaternion.Euler(0, 0, 38f);
                 PanelIn(t, 0, size * 0.16f, size * 0.58f, size * 0.52f, color, false);
                 break;
+            case "back":
+                // 房门 + 右箭头：左侧门框，箭头从门内指向右侧
+                IconFrame(t, -size * 0.18f, 0, size * 0.52f,
+                    size * 0.78f, 3f * u, color);
+                IconBar(t, -size * 0.05f, 0, size * 0.40f, 0,
+                    3f * u, color);
+                IconBar(t, size * 0.40f, 0, size * 0.20f,
+                    -size * 0.22f, 3f * u, color);
+                IconBar(t, size * 0.40f, 0, size * 0.20f,
+                    size * 0.22f, 3f * u, color);
+                break;
             case "restart":
             {
                 float v = size / 16f;
@@ -2205,16 +2226,31 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     bx + 30f, btop + 9f + lh * i + lh / 2f);
         }
 
-        // 右上：规则/设置/首页/重开（圆钮直径40 图标 + 下方小字10.5）
-        string[] topLabels = { "规则", "设置", "首页", "重开" };
-        string[] topIcons = { "book", "gear", "home", "restart" };
-        Action[] topActions =
-        {
-            () => { ClickHaptic(); OpenOverlay("rules"); },
-            () => { ClickHaptic(); OpenOverlay("settings"); },
-            () => { ClickHaptic(); GoHome(); },
-            () => { ClickHaptic(); RestartRound(); },
-        };
+        // 右上：规则/设置/首页/重开（圆钮直径40 图标 + 下方小字10.5）；
+        // 联机对局中「首页」换成「返回」回房间（不加第五钮，位置不变；
+        // 房主确认后结束本局回大厅，客人/观战查看大厅），单机不变
+        bool inLanGame = netRole != "none" && lan != null && lan.InGame;
+        string[] topLabels = inLanGame
+            ? new[] { "规则", "设置", "返回", "重开" }
+            : new[] { "规则", "设置", "首页", "重开" };
+        string[] topIcons = inLanGame
+            ? new[] { "book", "gear", "back", "restart" }
+            : new[] { "book", "gear", "home", "restart" };
+        Action[] topActions = inLanGame
+            ? new Action[]
+            {
+                () => { ClickHaptic(); OpenOverlay("rules"); },
+                () => { ClickHaptic(); OpenOverlay("settings"); },
+                () => { ClickHaptic(); LanReturnToRoomButton(); },
+                () => { ClickHaptic(); RestartRound(); },
+            }
+            : new Action[]
+            {
+                () => { ClickHaptic(); OpenOverlay("rules"); },
+                () => { ClickHaptic(); OpenOverlay("settings"); },
+                () => { ClickHaptic(); GoHome(); },
+                () => { ClickHaptic(); RestartRound(); },
+            };
         Color topRing = btnStyle == "esport" ? Neon : Gold;
         Color topCore = btnStyle == "esport"
             ? new Color(0.05f, 0.07f, 0.16f, 0.97f)
@@ -2223,9 +2259,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             ? new Color(0.75f, 0.95f, 1.0f)
             : new Color(0.98f, 0.88f, 0.62f);
         float cell = 48f;
-        float totalW = cell * 4f + 6f * 3f;
+        float totalW = cell * topLabels.Length
+            + 6f * (topLabels.Length - 1);
         float tx = W - safeM - 12f - totalW;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < topLabels.Length; i++)
         {
             float ccx = tx + cell / 2f + i * (cell + 6f);
             int idx = i;
@@ -4343,18 +4380,38 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 .ToArray()));
         }
         string sig = string.Join(";", sigParts.ToArray());
+        // 跟牌时先落在能管住上家的那组上；都管不住也选中第一组，
+        // 但播报要明说管不住，不能假装点「出牌」就能打出。
+        object prev = (lastPlaySeat >= 0 && lastPlaySeat != 0)
+            ? (object)lastPlayInfo : null;
+        int firstBeatable = -1;
+        if (prev != null)
+        {
+            for (int i = 0; i < groups.Count; i++)
+            {
+                if (GuandanEngine.CanBeat(groups[i], prev, roundLevel))
+                {
+                    firstBeatable = i;
+                    break;
+                }
+            }
+        }
         if (sfCycleSuit == suit && sfCycleSig == sig)
             sfCycleIdx = (sfCycleIdx + 1) % groups.Count;
         else
         {
             sfCycleSuit = suit;
-            sfCycleIdx = 0;
+            sfCycleIdx = firstBeatable >= 0 ? firstBeatable : 0;
             sfCycleSig = sig;
         }
         SelectCards(groups[sfCycleIdx]);
         hintStep = 0;
+        bool canPlay = prev == null
+            || GuandanEngine.CanBeat(groups[sfCycleIdx], prev, roundLevel);
         broadcast = "已选中 " + suit + " 同花顺（第 " + (sfCycleIdx + 1) +
-            "/" + groups.Count + " 组），点「出牌」即可打出" +
+            "/" + groups.Count + " 组），" +
+            (canPlay ? "点「出牌」即可打出"
+                : "这组管不住上家的" + lastPlayInfo.Name) +
             (groups.Count > 1 ? "；再点一次 " + suit + " 换下一组" : "");
         RefreshStatic();
         RefreshHand();
@@ -4464,6 +4521,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void CloseOverlay()
     {
         if (overlay == "lan") { LanCloseLobby(); return; }
+        if (overlay == "lanReturn") { LanCancelReturnToRoom(); return; }
         if ((overlay == "settings" || overlay == "rules") &&
             !overlayClosing)
         {
@@ -4579,6 +4637,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             ApplyOverlayAnim();
             return;
         }
+        if (overlay == "lanReturn") { LanBuildReturnConfirm(); return; }
         // 变暗遮罩（吃点击，防点穿到牌桌；联机页重建时同款）
         overlayDim = MakePopupDim(overlayLayer);
         if (overlay == "lan") BuildLanLobby();
@@ -4635,7 +4694,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float gridH = cellH * 2f + 8f;
         float bgH = 12f + 32f + 8f + gridH + 12f;
         float contentH = 4f + 114f + 10f + 52f + 10f + 52f + 10f +
-            (IsWebExtras() ? 0f : 62f) + bgH + 10f;
+            (IsWebExtras() ? 186f : 186f + 62f) + bgH + 10f;
         float viewTop = panelTop + 54f;
         float viewH = ph - 120f;
         // 毛玻璃视口底（照 Godot frost 深蓝渐变压暗后的
@@ -4672,6 +4731,35 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             y + 26f, toggleColW, "音效与人物语音", "出牌与台词", "speaker",
             setSfx, v => { setSfx = v; SaveSettings(); LanSyncSound(); });
         y += 62f;
+
+        // 三项音量滑杆（背景音乐/音效/人物语音，0–100）。
+        // 样式复用操作组大小滑杆行。
+        string[] volTitles = { "背景音乐音量", "音效音量", "人物语音音量" };
+        string[] volIcons = { "music", "speaker", "speaker" };
+        float[] volVals = { setVolBgm, setVolSfx, setVolVoice };
+        for (int vi = 0; vi < volTitles.Length; vi++)
+        {
+            int idx = vi;
+            GlassRow(content, W / 2f, y + 26f, iw, 52f);
+            SettingsIcon(content, ix + 30f, y + 26f, volIcons[idx]);
+            LabelLeft(content, volTitles[idx], 16f, Cream, ix + 56f, y + 26f);
+            var volLabel = Label(content, Mathf.RoundToInt(volVals[idx]) + "%",
+                17f, GoldLight, ix + iw - 42f, y + 26f, 70, 24);
+            float vTrackLeft = panelLeft + 330f;
+            float vTrackW = pw - 440f;
+            BuildSlider(content, vTrackLeft + vTrackW / 2f, y + 26f, vTrackW,
+                0f, 100f, volVals[idx], v =>
+                {
+                    float nv = Mathf.Clamp(Mathf.Round(v / 5f) * 5f, 0f, 100f);
+                    if (idx == 0) setVolBgm = nv;
+                    else if (idx == 1) setVolSfx = nv;
+                    else setVolVoice = nv;
+                    volLabel.text = Mathf.RoundToInt(nv) + "%";
+                    SaveSettings();
+                    LanSyncSound(); // 立即生效（含正在播的）
+                });
+            y += 62f;
+        }
         SettingToggle(content, ix + toggleColW / 2f, y + 26f, toggleColW,
             "显示帧率", "左上角帧数", "speed", setFps, v =>
             {
@@ -5124,7 +5212,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         };
         if (!IsWebExtras())
             sections.Add(new RuleSection("局域网联机", "wifi",
-                "和朋友连同一个 WiFi，一人点「局域网联机」再点「创建房间」，选好房间设置（过几/局数/对局时间、观战、理牌、出牌时间、发牌、进还贡、人机、实时语音）后开房，设置全房同步生效。",
+                "和朋友连同一个 WiFi，一人点「局域网联机」再点「创建房间」，选好房间设置（过几/局数/对局时间、观战、理牌、出牌时间、发牌、进还贡、人机）后开房，设置全房同步生效。",
                 "朋友点「局域网联机」，在「附近房间」里点「加入」即可同桌；找不到时也可手动输入房间地址（IP:端口）。第一次联机时记得允许「本地网络」权限。",
                 "空座位旁点「+ AI」可手动添加 AI 陪打，不想要了点「移除」；真人进房后点「准备」。",
                 "四个座位都满了，房主点「开始游戏」开打。满座或对局中时，房主允许观战的房间可点「观战」加入；第一视角观战跟随邀请者视角。",
@@ -5407,7 +5495,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             case "settling":
                 settleDelay -= dt;
                 if (settleDelay <= 0f &&
-                    (overlay == "settings" || overlay == "rules"))
+                    (overlay == "settings" || overlay == "rules"
+                     || overlay == "lanReturn"))
                     settleDelay = 0.05f; // 等浮层关闭再弹结算
                 else if (settleDelay <= 0f)
                 {

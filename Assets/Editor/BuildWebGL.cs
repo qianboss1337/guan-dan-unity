@@ -11,7 +11,7 @@ public static class BuildWebGL
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS 版一致
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "一起来掼蛋";
-        PlayerSettings.bundleVersion = "1.1";
+        PlayerSettings.bundleVersion = "1.3";
 
         PlayerSettings.WebGL.template = "PROJECT:YiQiLaiGuanDan";
         PlayerSettings.WebGL.compressionFormat =

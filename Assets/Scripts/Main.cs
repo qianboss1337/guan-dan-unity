@@ -149,7 +149,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private bool dealHandShown;
     private float tributeT = -1f;
     private float settleDelay = -1f;
-    private float countdown = EffectiveTurnSeconds;
+    private float countdown = TurnSeconds;
     private float aiTimer;
     private int aiThinkingSeat = -1;
     private List<Card> aiPendingCards;

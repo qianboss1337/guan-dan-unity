@@ -1685,7 +1685,7 @@ public partial class Main
         new ChangelogSection
         {
             Version = "V1.2", Current = false,
-            Items = new[] { new[] { "📶", "局域网新增附近房间与房间设置，支持观战和实时语音" } },
+            Items = new[] { new[] { "📶", "局域网新增附近房间与房间设置，支持观战" } },
         },
         new ChangelogSection
         {

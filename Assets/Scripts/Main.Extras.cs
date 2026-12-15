@@ -38,6 +38,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
+using System.Runtime.InteropServices;
 
 public partial class Main
 {
@@ -63,6 +64,26 @@ public partial class Main
     private static bool IsWebExtras()
     {
         return Application.platform == RuntimePlatform.WebGLPlayer;
+    }
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+    // Assets/Plugins/WebGL/OpenUrl.jslib：先试新标签，被弹窗拦截
+    // 就同页跳转。Application.OpenURL 在 WebGL 里会被 Safari 等
+    // 按弹窗拦截（点击不在浏览器手势调用栈内），点了没反应。
+    [DllImport("__Internal")]
+    private static extern void YiQiLaiGuanDanOpenUrl(string url);
+#endif
+
+    // 打开外链统一入口：网页版走 JS 插件防弹窗拦截，其余平台
+    // 照旧 Application.OpenURL。下载 App、更新下载、许可链接共用。
+    private static void OpenExternalUrl(string url)
+    {
+        if (string.IsNullOrEmpty(url)) return;
+#if UNITY_WEBGL && !UNITY_EDITOR
+        YiQiLaiGuanDanOpenUrl(url);
+#else
+        Application.OpenURL(url);
+#endif
     }
 
     // 两风格按钮直接走核心 Btn（照 Godot _game_btn_preview：圆角 10、
@@ -1037,7 +1058,7 @@ public partial class Main
         {
             updatePending = false;
             if (updateShow) CloseUpdatePrompt();
-            Application.OpenURL(updateUrl != "" ? updateUrl
+            OpenExternalUrl(updateUrl != "" ? updateUrl
                                                 : UpdateFallbackUrl);
         }
         else if (!updateInflight && updateRetryWait < 0f)
@@ -1223,7 +1244,7 @@ public partial class Main
                 string url = updateUrl != "" ? updateUrl
                                              : UpdateFallbackUrl;
                 CloseUpdatePrompt();
-                Application.OpenURL(url);
+                OpenExternalUrl(url);
             });
         ApplyUpdatePromptAnim();
     }
@@ -1613,7 +1634,12 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.1", Current = true,
+            Version = "V1.2", Current = true,
+            Items = new[] { new[] { "📶", "局域网新增附近房间与房间设置，支持观战和实时语音" } },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.1", Current = false,
             Items = new[] { new[] { "🛠️", "修正了一些错误并改善了一些交互体验" } },
         },
         new ChangelogSection

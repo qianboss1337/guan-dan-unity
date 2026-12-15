@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>一起来掼蛋</title>
+<style>
+  html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden;
+    background:#0d1c3b; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+  #unity-container { position:fixed; inset:0; }
+  #unity-canvas { width:100%; height:100%; display:block; background:#0d1c3b; }
+  #loading { position:fixed; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:18px; color:#f3d98b;
+    background:radial-gradient(ellipse at center, #16305f 0%, #0d1c3b 70%); z-index:10; }
+  #loading .title { font-size:44px; font-weight:700; letter-spacing:4px;
+    text-shadow:0 2px 12px rgba(0,0,0,.6); }
+  #loading .sub { font-size:14px; color:rgba(255,244,214,.85); letter-spacing:2px; }
+  #bar-wrap { width:min(420px,72vw); height:10px; border:1px solid rgba(243,217,139,.7);
+    border-radius:6px; overflow:hidden; background:rgba(0,0,0,.35); }
+  #bar { height:100%; width:0%; border-radius:6px;
+    background:linear-gradient(90deg,#c9a13b,#f3d98b); transition:width .2s; }
+  #pct { font-size:13px; color:rgba(255,244,214,.8); }
+  #rotate { position:fixed; inset:0; display:none; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px; z-index:20;
+    background:#0d1c3b; color:#f3d98b; text-align:center; padding:24px; }
+  #rotate .phone { font-size:56px; animation:tilt 1.6s ease-in-out infinite; }
+  @keyframes tilt { 0%,100% { transform:rotate(0deg); } 50% { transform:rotate(90deg); } }
+  #rotate .tip { font-size:18px; letter-spacing:2px; }
+  #rotate .tip2 { font-size:13px; color:rgba(255,244,214,.75); }
+</style>
+</head>
+<body>
+<div id="unity-container">
+  <canvas id="unity-canvas" tabindex="-1"></canvas>
+</div>
+<div id="loading">
+  <div class="title">一起来掼蛋</div>
+  <div class="sub">◆ 两副牌 · 逢人配 · 升级打 A ◆</div>
+  <div id="bar-wrap"><div id="bar"></div></div>
+  <div id="pct">加载中… 0%</div>
+</div>
+<div id="rotate">
+  <div class="phone">📱</div>
+  <div class="tip">请旋转手机，横屏游玩</div>
+  <div class="tip2">横屏体验最佳</div>
+</div>
+<script>
+  var rotateEl = document.getElementById('rotate');
+  function checkRotate() {
+    var portrait = window.innerHeight > window.innerWidth;
+    rotateEl.style.display = portrait ? 'flex' : 'none';
+  }
+  window.addEventListener('resize', checkRotate);
+  window.addEventListener('orientationchange', checkRotate);
+  checkRotate();
+
+  var canvas = document.getElementById('unity-canvas');
+  var bar = document.getElementById('bar');
+  var pct = document.getElementById('pct');
+  var loading = document.getElementById('loading');
+
+  var config = {
+    dataUrl: "Build/{{{ DATA_FILENAME }}}",
+    frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+    codeUrl: "Build/{{{ CODE_FILENAME }}}",
+    streamingAssetsUrl: "StreamingAssets",
+    companyName: "qianboss1337",
+    productName: "一起来掼蛋",
+    productVersion: "V1.1"
+  };
+  var script = document.createElement('script');
+  script.src = "Build/{{{ LOADER_FILENAME }}}";
+  script.onload = function () {
+    createUnityInstance(canvas, config, function (progress) {
+      var p = Math.round(progress * 100);
+      bar.style.width = p + '%';
+      pct.textContent = '加载中… ' + p + '%';
+    }).then(function () {
+      loading.style.display = 'none';
+      canvas.focus();
+    }).catch(function (message) {
+      pct.textContent = '加载失败，请刷新重试';
+      console.error(message);
+    });
+  };
+  script.onerror = function () {
+    pct.textContent = '加载失败，请刷新重试';
+  };
+  document.body.appendChild(script);
+</script>
+</body>
+</html>

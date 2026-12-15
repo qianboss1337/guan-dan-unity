@@ -55,7 +55,7 @@ jobs:
         name: Build Android APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-         GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
+          GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:

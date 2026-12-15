@@ -1,0 +1,55 @@
+name: build-android
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode binary assets
+        run: |
+          for f in Assets/Resources/*.b64; do
+            base64 -D -i "$f" -o "${f%.b64}"
+            rm "$f"
+          done
+          ls -lh Assets/Resources/
+      - uses: buildalon/unity-setup@v3
+        with:
+          build-targets: Android
+      - uses: buildalon/activate-unity-license@v3
+        with:
+          license: 'personal'
+          username: ${{ secrets.UNITY_EMAIL }}
+          password: ${{ secrets.UNITY_PASSWORD }}
+      - name: Decrypt Android keystore (optional)
+        env:
+          ANDROID_KEYSTORE_PASSPHRASE: ${{ secrets.ANDROID_KEYSTORE_PASSPHRASE }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_PASSPHRASE" ]; then
+            openssl enc -d -aes-256-cbc -md sha256 -base64 \
+              -in ci/android-keystore.enc.b64 \
+              -out "$RUNNER_TEMP/yiqilaiguandan.keystore" \
+              -pass env:ANDROID_KEYSTORE_PASSPHRASE
+            chmod 600 "$RUNNER_TEMP/yiqilaiguandan.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/yiqilaiguandan.keystore" \
+              >> "$GITHUB_ENV"
+            echo "已解密自定义 keystore（内容不打印）"
+          else
+            echo "未配置 ANDROID_KEYSTORE_PASSPHRASE，本次 debug 签名"
+          fi
+      - uses: buildalon/unity-action@v4
+        name: Build Android APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        with:
+          build-target: Android
+          log-name: Android-Build
+          args: -quit -batchmode -nographics -executeMethod BuildAndroid.Build
+      - name: List APK
+        run: ls -lh build/Android/YiQiLaiGuanDan.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YiQiLaiGuanDan-apk
+          path: build/Android/YiQiLaiGuanDan.apk

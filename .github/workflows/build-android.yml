@@ -1,6 +1,14 @@
 name: build-android
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: '架构（arm=正式包，x86_64=模拟器测试包）'
+        type: choice
+        options:
+          - arm
+          - x86_64
+        default: arm
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,6 +55,7 @@ jobs:
         name: Build Android APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+         GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:

@@ -44,6 +44,17 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
+#if UNITY_WEBGL
+// WebGL 无 UnityEngine.Microphone：桩类返回无设备，语音自动禁用（可听不可说）
+public static class Microphone
+{
+    public static string[] devices => new string[0];
+    public static AudioClip Start(string deviceName, bool loop, int lengthSec, int frequency) => null;
+    public static void End(string deviceName) { }
+    public static int GetPosition(string deviceName) => 0;
+}
+#endif
+
 public partial class Main : IGuandanNetGame
 {
     // ------------------------------------------------------------ 联机状态

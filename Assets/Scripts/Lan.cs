@@ -2,7 +2,8 @@
 // （1047 行）。协议与正式版/Godot 版完全相同（TCP + 每行一个 JSON，
 // 端口 39127 起顺延 50 个），Unity 版可与正式版/Godot 版同房混打：
 //  · 房主权威、客人发意图、按收件人快照、5 秒心跳 20 秒判死、
-//    token 重连；一期手动输 IP:端口加入，自动发现不做。
+//    token 重连；附近房间自动发现（UDP 39177：加入页子网单播扫描
+//   + 广播，房主应答房间名/人数，点加入直连），手动输 IP 保留。
 //  · 建房后 4 个空座（房主占 0 号座），不自动 AI 补位：每座旁手动
 //    「+ AI」添加/移除，座位满才能开始；真人可点准备（房主不强制
 //    全员准备）。联机固定完整对局（升级打 A），mode 恒 "full"。
@@ -40,6 +41,8 @@ public interface IGuandanNetGame
     void NetSetTrustee(int seat, bool on);
     void NetSeatDisconnected(int seat);
     void NetSeatReconnected(int seat);
+    /// <summary>实时语音帧（seat 为说话座位，data 为 int16 PCM base64）。</summary>
+    void NetVoice(int seat, string data, int rate);
     /// <summary>按收件人生成快照（只含该座位可见信息）。</summary>
     Dictionary<string, object> NetMakeSnapshot(int seat, List<int> onlineSeats);
     void NetApplySnapshot(Dictionary<string, object> snap);
@@ -99,6 +102,104 @@ public class NetSeatInfo
     public static NetSeatInfo Empty(int seat)
     {
         return new NetSeatInfo { Seat = seat, Kind = "empty" };
+    }
+}
+
+/// <summary>附近房间（自动发现结果）。</summary>
+public class LanRoomInfo
+{
+    public string Host = "";      // 房主 IP（以 UDP 来源地址为准）
+    public int Port;
+    public string Name = "";      // 房主昵称，房间名 = Name + "的房间"
+    public int Players;           // 已占座位 0-4（含 AI）
+    public bool Started;          // 对局已开始
+    public string Spectate = "allow"; // off/allow/first
+    public long LastSeenMs;
+    public bool Full { get { return Players >= 4; } }
+    public string Key { get { return Host + ":" + Port; } }
+}
+
+
+/// <summary>房间设置（房主建房时定，广播给全房，真正生效）。
+/// RuleMode: pass=过几 / rounds=局数 / time=对局时间；
+/// Spectate: off=禁止 / allow=允许 / first=第一视角（邀请者视角）。</summary>
+public class RoomSettings
+{
+    public string RuleMode = "pass";
+    public string PassTarget = "A";      // 8 / 10 / A / flip(翻山)
+    public int Rounds = 3;
+    public int Minutes = 30;
+    public string Spectate = "allow";
+    public bool Arrange = true;          // 一键理牌
+    public int TurnSeconds = 15;         // 0=无托管不限时
+    public string DealType = "random";   // random/noshuffle/balanced
+    public bool Tribute = true;          // 进还贡
+    public bool AllowAi = true;          // 添加人机
+    public bool Voice = false;           // 实时语音
+
+    public RoomSettings Clone() { return (RoomSettings)MemberwiseClone(); }
+
+    public Dictionary<string, object> ToDict()
+    {
+        return new Dictionary<string, object>
+        {
+            { "ruleMode", RuleMode }, { "passTarget", PassTarget },
+            { "rounds", Rounds }, { "minutes", Minutes },
+            { "spectate", Spectate }, { "arrange", Arrange },
+            { "turnSeconds", TurnSeconds }, { "dealType", DealType },
+            { "tribute", Tribute }, { "allowAi", AllowAi },
+            { "voice", Voice },
+        };
+    }
+
+    public static RoomSettings FromDict(Dictionary<string, object> d)
+    {
+        var r = new RoomSettings();
+        if (d == null) return r;
+        r.RuleMode = GuandanJson.GetString(d, "ruleMode", r.RuleMode);
+        r.PassTarget = GuandanJson.GetString(d, "passTarget", r.PassTarget);
+        r.Rounds = GuandanJson.GetInt(d, "rounds", r.Rounds);
+        r.Minutes = GuandanJson.GetInt(d, "minutes", r.Minutes);
+        r.Spectate = GuandanJson.GetString(d, "spectate", r.Spectate);
+        r.Arrange = GuandanJson.GetBool(d, "arrange", r.Arrange);
+        r.TurnSeconds = GuandanJson.GetInt(d, "turnSeconds", r.TurnSeconds);
+        r.DealType = GuandanJson.GetString(d, "dealType", r.DealType);
+        r.Tribute = GuandanJson.GetBool(d, "tribute", r.Tribute);
+        r.AllowAi = GuandanJson.GetBool(d, "allowAi", r.AllowAi);
+        r.Voice = GuandanJson.GetBool(d, "voice", r.Voice);
+        r.Sanitize();
+        return r;
+    }
+
+    public void Sanitize()
+    {
+        if (RuleMode != "rounds" && RuleMode != "time") RuleMode = "pass";
+        if (PassTarget != "8" && PassTarget != "10" && PassTarget != "flip")
+            PassTarget = "A";
+        Rounds = Math.Max(1, Math.Min(99, Rounds));
+        Minutes = Math.Max(1, Math.Min(600, Minutes));
+        if (Spectate != "off" && Spectate != "first") Spectate = "allow";
+        if (TurnSeconds != 0 && TurnSeconds != 30 && TurnSeconds != 60)
+            TurnSeconds = 15;
+        if (DealType != "noshuffle" && DealType != "balanced")
+            DealType = "random";
+    }
+
+    public string Summary()
+    {
+        string rule = RuleMode == "rounds" ? Rounds + "局"
+            : RuleMode == "time" ? Minutes + "分钟"
+            : PassTarget == "flip" ? "翻山" : "过" + PassTarget;
+        string spec = Spectate == "off" ? "禁止观战"
+            : Spectate == "first" ? "第一视角观战" : "允许观战";
+        string deal = DealType == "noshuffle" ? "不洗牌"
+            : DealType == "balanced" ? "牌力均衡" : "随机发牌";
+        return rule + " · " + spec + " · "
+            + (Arrange ? "一键理牌" : "不理牌") + " · "
+            + (TurnSeconds == 0 ? "无托管" : TurnSeconds + "秒") + " · "
+            + deal + " · " + (Tribute ? "进还贡" : "无进还贡") + " · "
+            + (AllowAi ? "可加人机" : "禁人机") + " · "
+            + (Voice ? "实时语音开" : "实时语音关");
     }
 }
 
@@ -349,6 +450,7 @@ public static class GuandanJson
 public class GuandanLan : MonoBehaviour
 {
     public const int BasePort = 39127;
+    public const int DiscoveryPort = 39177; // 附近房间 UDP 发现端口
     public const float HeartbeatSec = 5.0f;
     public const float DeadSec = 20.0f;
     public const int MaxLineBytes = 1024 * 1024;
@@ -603,6 +705,10 @@ public class GuandanLan : MonoBehaviour
     public List<string> HostCandidates = new List<string>();
     public List<NetSeatInfo> Seats = new List<NetSeatInfo>(); // 主机坐标，恒 4 张
     public bool SelftestRunning;
+    public RoomSettings Settings = new RoomSettings();
+    public bool IsSpectator;            // 客人侧：观战中（MySeat=-2）
+    public int SpectatorPerspective;    // 观战视角座位（主机坐标）
+    public int SpectatorCount;          // 房内观战人数（广播同步）
     public List<string> SelftestLines = new List<string>();
 
     string _token = "";
@@ -616,6 +722,11 @@ public class GuandanLan : MonoBehaviour
     readonly Dictionary<int, bool> _seatReady = new Dictionary<int, bool>();
     readonly Dictionary<int, NetSeatInfo> _seatAi =
         new Dictionary<int, NetSeatInfo>(); // 房主手动添加的 AI
+    readonly Dictionary<string, Conn> _spectatorConns =
+        new Dictionary<string, Conn>(); // token -> 观战连接
+    readonly Dictionary<string, int> _spectatorView =
+        new Dictionary<string, int>();  // token -> 视角座位
+    readonly HashSet<int> _inviteSeats = new HashSet<int>(); // 开了邀请观战的座位
     Conn _guestConn;
     string _guestHost = "";
     int _guestPort;
@@ -624,6 +735,16 @@ public class GuandanLan : MonoBehaviour
     long _heartbeatAtMs;
     bool _selftestTempNick;
     SelftestState _selftest;
+
+    // ---------- 附近房间发现（UDP） ----------
+    public readonly List<LanRoomInfo> NearbyRooms = new List<LanRoomInfo>();
+    public bool DiscoveryActive { get; private set; }
+    UdpClient _discoverUdp;   // 加入页监听/扫描
+    UdpClient _advertiseUdp;  // 房主应答查询 + 广播房间
+    string _roomId = "";
+    long _nextSweepMs;
+    long _nextAdvertiseMs;
+    string _nearbySignature = "";
 
     public void Setup(IGuandanNetGame game)
     {
@@ -678,8 +799,11 @@ public class GuandanLan : MonoBehaviour
 
     // ---------- 建房（房主） ----------
 
-    public bool CreateRoom()
+    public bool CreateRoom() { return CreateRoom(null); }
+
+    public bool CreateRoom(RoomSettings settings)
     {
+        if (settings != null) { Settings = settings.Clone(); Settings.Sanitize(); }
         if (State != "idle") return false;
         Mode = "full"; // 联机固定完整对局
         ErrorText = "";
@@ -721,6 +845,8 @@ public class GuandanLan : MonoBehaviour
         _seatAvatars.Clear(); _seatAvatars[0] = "AvatarSelf";
         _seatReady.Clear(); _seatReady[0] = true;
         _seatAi.Clear();
+        _spectatorConns.Clear(); _spectatorView.Clear();
+        _inviteSeats.Clear(); SpectatorCount = 0;
         _hostConns.Clear();
         _pending.Clear();
         HostCandidates = new List<string>();
@@ -730,7 +856,10 @@ public class GuandanLan : MonoBehaviour
             ? HostCandidates[0] : "本机IP:" + _port;
         StatusText = "房间已创建：还差 3 个座位，等朋友加入或点「添加 AI」";
         _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
+        _roomId = MakeUuid();
+        StopDiscovery();
         PublishLobby();
+        if (!SelftestRunning) StartAdvertiser();
         return true;
     }
 
@@ -767,6 +896,12 @@ public class GuandanLan : MonoBehaviour
     {
         if (!IsHost() || InGame || seat < 1 || seat > 3
             || SeatKind(seat) != "empty") return false;
+        if (!Settings.AllowAi)
+        {
+            ErrorText = "房主设置了禁止添加人机";
+            PublishLobby();
+            return false;
+        }
         _seatAi[seat] = new NetSeatInfo
         {
             Seat = seat,
@@ -835,6 +970,9 @@ public class GuandanLan : MonoBehaviour
         }
         ErrorText = "";
         InGame = true;
+        // 允许观战时开局后仍出现在附近房间（显示对局中·可观战）
+        if (Settings.Spectate == "off") StopAdvertiser();
+        else AdvertiseNow();
         PublishLobby();
         var names = new Dictionary<int, string>(_seatNames);
         var avatars = new Dictionary<int, string>(_seatAvatars);
@@ -854,6 +992,70 @@ public class GuandanLan : MonoBehaviour
         if (!IsHost() || !InGame || Game == null) return;
         foreach (var seat in new List<int>(_hostConns.Keys))
             SendSnapshotTo(seat);
+        foreach (var kv in new List<KeyValuePair<string, Conn>>(_spectatorConns))
+        {
+            int view;
+            if (!_spectatorView.TryGetValue(kv.Key, out view)) view = 0;
+            var snap = Game.NetMakeSnapshot(view, OnlineSeats());
+            snap["spectator"] = true;
+            kv.Value.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "snapshot" }, { "snapshot", snap },
+            });
+        }
+    }
+
+    /// <summary>发送实时语音帧（房主直发全房，客人发房主转发）。</summary>
+    public void SendVoice(string data, int rate)
+    {
+        if (!Settings.Voice || string.IsNullOrEmpty(data)) return;
+        var msg = new Dictionary<string, object>
+        {
+            { "type", "voice" }, { "data", data }, { "rate", rate },
+            { "seat", IsHost() ? 0 : MySeat },
+        };
+        if (IsHost()) RelayVoice(msg, null);
+        else if (_guestConn != null && !IsSpectator) _guestConn.SendMsg(msg);
+    }
+
+    void RelayVoice(Dictionary<string, object> msg, Conn except)
+    {
+        foreach (var kv in _hostConns)
+            if (kv.Value != except) kv.Value.SendMsg(msg);
+        foreach (var kv in _spectatorConns)
+            if (kv.Value != except) kv.Value.SendMsg(msg);
+    }
+
+    /// <summary>开关邀请观战（第一视角观战者跟随邀请者视角）。</summary>
+    public void SetInviteSpectator(bool on)
+    {
+        if (IsHost())
+        {
+            if (on) _inviteSeats.Add(0); else _inviteSeats.Remove(0);
+            PublishLobby();
+        }
+        else if (_guestConn != null && !IsSpectator)
+        {
+            _guestConn.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "inviteSpectator" }, { "on", on },
+            });
+        }
+    }
+
+    public bool InviteSpectatorOn(int seat)
+    {
+        return _inviteSeats.Contains(seat);
+    }
+
+    /// <summary>允许观战时切换视角座位（第一视角锁定不可切）。</summary>
+    public void SetSpectatorView(int seat)
+    {
+        if (!IsSpectator || _guestConn == null) return;
+        _guestConn.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "spectateView" }, { "seat", seat },
+        });
     }
 
     void SendSnapshotTo(int seat)
@@ -881,19 +1083,26 @@ public class GuandanLan : MonoBehaviour
         foreach (var kv in _hostConns)
             kv.Value.SendMsg(new Dictionary<string, object>
                 { { "type", "hostClosed" } });
+        foreach (var kv in _spectatorConns)
+            kv.Value.SendMsg(new Dictionary<string, object>
+                { { "type", "hostClosed" } });
         TeardownHost();
     }
 
     void TeardownHost()
     {
+        StopAdvertiser();
         if (_server != null)
         {
             try { _server.Stop(); } catch (Exception) { }
             _server = null;
         }
         foreach (var kv in _hostConns) kv.Value.Close();
+        foreach (var kv in _spectatorConns) kv.Value.Close();
         foreach (var c in _pending) c.Close();
         _hostConns.Clear();
+        _spectatorConns.Clear(); _spectatorView.Clear();
+        _inviteSeats.Clear(); SpectatorCount = 0;
         _pending.Clear();
         _seatTokens.Clear();
         _seatNames.Clear();
@@ -950,12 +1159,17 @@ public class GuandanLan : MonoBehaviour
                 ? "座位已满，房主可以开始游戏"
                 : "还差 " + EmptyCount()
                   + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
+        SpectatorCount = _spectatorConns.Count;
         var msg = new Dictionary<string, object>
         {
             { "type", "lobby" }, { "seats", wire },
             { "mode", Mode }, { "started", InGame },
+            { "settings", Settings.ToDict() },
+            { "spectators", SpectatorCount },
         };
         foreach (var kv in _hostConns) kv.Value.SendMsg(msg);
+        foreach (var kv in _spectatorConns) kv.Value.SendMsg(msg);
+        AdvertiseNow(); // 人数变化立刻广播，附近列表不用等下一秒
         LobbyChanged();
     }
 
@@ -996,6 +1210,40 @@ public class GuandanLan : MonoBehaviour
                 if (c.Seat >= 0 && Game != null)
                     Game.NetSetTrustee(c.Seat,
                         GuandanJson.GetBool(msg, "on", false));
+                break;
+            case "voice":
+                if (Settings.Voice && c.Seat >= 0)
+                {
+                    msg["seat"] = c.Seat;
+                    RelayVoice(msg, c);
+                    if (Game != null)
+                        Game.NetVoice(c.Seat,
+                            GuandanJson.GetString(msg, "data", ""),
+                            GuandanJson.GetInt(msg, "rate", 16000));
+                }
+                break;
+            case "inviteSpectator":
+                if (c.Seat >= 0)
+                {
+                    if (GuandanJson.GetBool(msg, "on", false))
+                        _inviteSeats.Add(c.Seat);
+                    else _inviteSeats.Remove(c.Seat);
+                    PublishLobby();
+                }
+                break;
+            case "spectateView":
+                if (Settings.Spectate == "allow")
+                {
+                    foreach (var kv in _spectatorConns)
+                        if (kv.Value == c)
+                        {
+                            int v = GuandanJson.GetInt(msg, "seat", 0);
+                            _spectatorView[kv.Key] =
+                                Math.Max(0, Math.Min(3, v));
+                            if (InGame) BroadcastSnapshot();
+                            break;
+                        }
+                }
                 break;
             case "leave":
                 HostConnClosed(c);
@@ -1044,6 +1292,7 @@ public class GuandanLan : MonoBehaviour
                 c.SendMsg(new Dictionary<string, object>
                 {
                     { "type", "welcome" }, { "seat", s }, { "proto", 1 },
+                    { "settings", Settings.ToDict() },
                 });
                 PublishLobby();
                 if (InGame && Game != null)
@@ -1056,9 +1305,12 @@ public class GuandanLan : MonoBehaviour
         }
         if (InGame)
         {
+            if (TryJoinSpectator(c, msg, token)) return;
             c.SendMsg(new Dictionary<string, object>
             {
-                { "type", "error" }, { "error", "对局已开始，无法加入" },
+                { "type", "error" },
+                { "error", Settings.Spectate == "off"
+                    ? "对局已开始，房主禁止观战" : "对局已开始，无法加入" },
             });
             c.Close();
             return;
@@ -1068,10 +1320,13 @@ public class GuandanLan : MonoBehaviour
             if (SeatKind(s) == "empty") { seat = s; break; }
         if (seat < 0)
         {
+            if (TryJoinSpectator(c, msg, token)) return;
             c.SendMsg(new Dictionary<string, object>
             {
                 { "type", "error" },
-                { "error", "座位已满，请房主移除一个 AI 后再加入" },
+                { "error", Settings.Spectate == "off"
+                    ? "座位已满，房主禁止观战"
+                    : "座位已满，请房主移除一个 AI 后再加入" },
             });
             c.Close();
             return;
@@ -1087,8 +1342,44 @@ public class GuandanLan : MonoBehaviour
         c.SendMsg(new Dictionary<string, object>
         {
             { "type", "welcome" }, { "seat", seat }, { "proto", 1 },
+            { "settings", Settings.ToDict() },
         });
         PublishLobby();
+    }
+
+    // 观战加入：满座/对局中且房主允许观战时接纳。
+    // 第一视角 = 邀请者视角（开了邀请观战的座位，无则房主），锁定；
+    // 允许观战 = 默认房主视角，可用 spectateView 切换。
+    bool TryJoinSpectator(Conn c, Dictionary<string, object> msg,
+        string token)
+    {
+        if (Settings.Spectate == "off") return false;
+        int view = 0;
+        if (Settings.Spectate == "first")
+        {
+            foreach (int seat in _inviteSeats)
+                if (_seatNames.ContainsKey(seat)) { view = seat; break; }
+        }
+        else
+        {
+            int want = GuandanJson.GetInt(msg, "spectateSeat", 0);
+            view = Math.Max(0, Math.Min(3, want));
+        }
+        Conn old;
+        if (_spectatorConns.TryGetValue(token, out old)) old.Close();
+        _spectatorConns[token] = c;
+        _spectatorView[token] = view;
+        c.Seat = -2;
+        _pending.Remove(c);
+        c.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "welcome" }, { "seat", -2 }, { "proto", 1 },
+            { "spectator", true }, { "perspective", view },
+            { "settings", Settings.ToDict() },
+        });
+        PublishLobby();
+        if (InGame && Game != null) BroadcastSnapshot();
+        return true;
     }
 
     static string GuestAvatar(int seat, string requested)
@@ -1105,6 +1396,14 @@ public class GuandanLan : MonoBehaviour
     void HostConnClosed(Conn c)
     {
         _pending.Remove(c);
+        foreach (var kv in new List<KeyValuePair<string, Conn>>(_spectatorConns))
+            if (kv.Value == c)
+            {
+                _spectatorConns.Remove(kv.Key);
+                _spectatorView.Remove(kv.Key);
+                PublishLobby();
+                return;
+            }
         Conn current;
         if (c.Seat < 0 || !_hostConns.TryGetValue(c.Seat, out current)
             || current != c) return;
@@ -1156,6 +1455,7 @@ public class GuandanLan : MonoBehaviour
         }
         Nickname = name;
         SaveIdentity();
+        StopDiscovery();
         _guestHost = host;
         _guestPort = port;
         _reconnectTries = 0;
@@ -1240,12 +1540,23 @@ public class GuandanLan : MonoBehaviour
         switch (GuandanJson.GetString(msg, "type", ""))
         {
             case "welcome":
+            {
                 MySeat = GuandanJson.GetInt(msg, "seat", -1);
+                IsSpectator = GuandanJson.GetBool(msg, "spectator", false)
+                    || MySeat == -2;
+                SpectatorPerspective = GuandanJson.GetInt(
+                    msg, "perspective", 0);
+                object setObj;
+                if (msg.TryGetValue("settings", out setObj))
+                    Settings = RoomSettings.FromDict(
+                        setObj as Dictionary<string, object>);
                 State = "guest";
                 _reconnectTries = 0;
-                StatusText = InGame ? "已重连回对局" : "已加入房间，点准备等房主开始";
+                StatusText = IsSpectator ? "观战中"
+                    : InGame ? "已重连回对局" : "已加入房间，点准备等房主开始";
                 LobbyChanged();
                 break;
+            }
             case "lobby":
             {
                 object seatsObj;
@@ -1255,6 +1566,11 @@ public class GuandanLan : MonoBehaviour
                     Mode = GuandanJson.GetString(msg, "mode", Mode);
                 if (GuandanJson.GetBool(msg, "started", false) && !InGame)
                     InGame = true;
+                object setObj2;
+                if (msg.TryGetValue("settings", out setObj2))
+                    Settings = RoomSettings.FromDict(
+                        setObj2 as Dictionary<string, object>);
+                SpectatorCount = GuandanJson.GetInt(msg, "spectators", 0);
                 foreach (var s in Seats)
                     if (s.Seat == MySeat) MyReady = s.Ready;
                 LobbyChanged();
@@ -1287,6 +1603,12 @@ public class GuandanLan : MonoBehaviour
                     RefreshSeatsPreview();
                 }
                 LobbyChanged();
+                break;
+            case "voice":
+                if (Settings.Voice && Game != null)
+                    Game.NetVoice(GuandanJson.GetInt(msg, "seat", -1),
+                        GuandanJson.GetString(msg, "data", ""),
+                        GuandanJson.GetInt(msg, "rate", 16000));
                 break;
             case "hostClosed":
                 GuestRoomEnded("房主已结束房间");
@@ -1366,6 +1688,7 @@ public class GuandanLan : MonoBehaviour
         State = "idle";
         MySeat = -1;
         MyReady = false;
+        IsSpectator = false;
         InGame = false;
         StatusText = text;
         RefreshSeatsPreview();
@@ -1378,6 +1701,7 @@ public class GuandanLan : MonoBehaviour
     void Update()
     {
         long now = Conn.NowMs();
+        PollDiscovery(now);
         if (IsHost() && _server != null)
         {
             try
@@ -1405,6 +1729,13 @@ public class GuandanLan : MonoBehaviour
                 if (!_hostConns.TryGetValue(seat, out conn)) continue;
                 foreach (var msg in conn.PollMsgs()) HostHandle(conn, msg);
                 if (conn.Closed) HostConnClosed(conn);
+            }
+            foreach (var kv in new List<KeyValuePair<string, Conn>>(
+                         _spectatorConns))
+            {
+                foreach (var msg in kv.Value.PollMsgs())
+                    HostHandle(kv.Value, msg);
+                if (kv.Value.Closed) HostConnClosed(kv.Value);
             }
         }
         if (_guestConn != null)
@@ -1446,6 +1777,18 @@ public class GuandanLan : MonoBehaviour
                         HostConnClosed(conn);
                     }
                 }
+                foreach (var kv in new List<KeyValuePair<string, Conn>>(
+                             _spectatorConns))
+                {
+                    kv.Value.SendMsg(new Dictionary<string, object>
+                        { { "type", "ping" } });
+                    if (now - kv.Value.LastSeenMs
+                        > (long)(DeadSec * 1000))
+                    {
+                        kv.Value.Close();
+                        HostConnClosed(kv.Value);
+                    }
+                }
             }
             else if (State == "guest" && _guestConn != null)
             {
@@ -1473,11 +1816,355 @@ public class GuandanLan : MonoBehaviour
 
     void OnDestroy()
     {
+        StopDiscovery();
+        StopAdvertiser();
         // 场景销毁时关连接，避免端口占用
         if (IsHost()) EndRoomAsHost();
         if (_guestConn != null) { _guestConn.Close(); _guestConn = null; }
         if (_selftest != null)
             foreach (var vc in _selftest.Clients) vc.Conn.Close();
+    }
+
+
+    // ---------- 附近房间发现实现 ----------
+    // iOS 对广播/组播有限制（需特殊 entitlement），所以主通道是
+    // 子网单播扫描：加入页向本机 /24 内每个地址发 UDP 查询，
+    // 房主单播应答；广播（255.255.255.255 + 定向广播）作辅通道，
+    // 能通的平台更快出结果。房间 5 秒无应答过期移除。
+
+    static UdpClient MakeUdp(bool bindDiscoveryPort)
+    {
+        var udp = new UdpClient();
+        try
+        {
+            udp.ExclusiveAddressUse = false;
+            udp.Client.SetSocketOption(SocketOptionLevel.Socket,
+                SocketOptionName.ReuseAddress, true);
+            if (bindDiscoveryPort)
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, DiscoveryPort));
+            udp.EnableBroadcast = true;
+        }
+        catch (Exception)
+        {
+            if (bindDiscoveryPort)
+            {
+                // 端口被占：退回临时端口（扫描应答走来源端口，仍可用；
+                // 房主则只能广播、收不到查询）
+                try { udp.Close(); } catch (Exception) { }
+                udp = new UdpClient();
+                try { udp.EnableBroadcast = true; } catch (Exception) { }
+            }
+        }
+        return udp;
+    }
+
+    public void StartDiscovery()
+    {
+        if (DiscoveryActive || State != "idle") return;
+        _discoverUdp = MakeUdp(true);
+        NearbyRooms.Clear();
+        _nearbySignature = "";
+        DiscoveryActive = true;
+        SweepDiscovery();
+        _nextSweepMs = Conn.NowMs() + 2000;
+    }
+
+    public void StopDiscovery()
+    {
+        DiscoveryActive = false;
+        if (_discoverUdp != null)
+        {
+            try { _discoverUdp.Close(); } catch (Exception) { }
+            _discoverUdp = null;
+        }
+        NearbyRooms.Clear();
+        _nearbySignature = "";
+    }
+
+    /// <summary>刷新按钮：清空列表立刻重扫。</summary>
+    public void RefreshDiscovery()
+    {
+        if (State != "idle") return;
+        if (!DiscoveryActive) { StartDiscovery(); return; }
+        NearbyRooms.Clear();
+        _nearbySignature = "";
+        SweepDiscovery();
+        _nextSweepMs = Conn.NowMs() + 2000;
+        LobbyChanged();
+    }
+
+    void StartAdvertiser()
+    {
+        if (_advertiseUdp != null || !IsHost()
+            || (InGame && Settings.Spectate == "off")) return;
+        _advertiseUdp = MakeUdp(true);
+        AdvertiseNow();
+        _nextAdvertiseMs = Conn.NowMs() + 1000;
+    }
+
+    void StopAdvertiser()
+    {
+        if (_advertiseUdp != null)
+        {
+            try { _advertiseUdp.Close(); } catch (Exception) { }
+            _advertiseUdp = null;
+        }
+    }
+
+    Dictionary<string, object> RoomPayload()
+    {
+        return new Dictionary<string, object>
+        {
+            { "type", "guandan_room" }, { "v", 1 },
+            { "name", Nickname }, { "port", _port },
+            { "players", OccupiedCount() }, { "started", InGame },
+            { "spectate", Settings.Spectate },
+            { "roomId", _roomId },
+        };
+    }
+
+    void AdvertiseNow()
+    {
+        if (_advertiseUdp == null || !IsHost()
+            || (InGame && Settings.Spectate == "off")) return;
+        byte[] data = Encoding.UTF8.GetBytes(
+            GuandanJson.Stringify(RoomPayload()));
+        foreach (var addr in BroadcastAddresses())
+        {
+            try
+            {
+                _advertiseUdp.Send(data, data.Length,
+                    new IPEndPoint(addr, DiscoveryPort));
+            }
+            catch (Exception) { /* 广播被系统拦时靠单播查询应答 */ }
+        }
+    }
+
+    void SweepDiscovery()
+    {
+        if (_discoverUdp == null) return;
+        byte[] data = Encoding.UTF8.GetBytes(GuandanJson.Stringify(
+            new Dictionary<string, object>
+            {
+                { "type", "guandan_query" }, { "v", 1 },
+            }));
+        var targets = new HashSet<string>();
+        foreach (var addr in BroadcastAddresses())
+            targets.Add(addr.ToString());
+        foreach (var subnet in LocalSubnets())
+        {
+            // 只扫自己所在的 /24（掩码更大也只扫这一段，够同 WiFi 用）
+            string[] parts = subnet.Split('.');
+            if (parts.Length != 4) continue;
+            string prefix = parts[0] + "." + parts[1] + "." + parts[2] + ".";
+            for (int i = 1; i <= 254; i++)
+            {
+                string ip = prefix + i;
+                if (ip != subnet) targets.Add(ip);
+            }
+        }
+        foreach (var ip in targets)
+        {
+            IPAddress addr;
+            if (!IPAddress.TryParse(ip, out addr)) continue;
+            try
+            {
+                _discoverUdp.Send(data, data.Length,
+                    new IPEndPoint(addr, DiscoveryPort));
+            }
+            catch (Exception) { /* 无本地网络权限时逐个失败，静默 */ }
+        }
+    }
+
+    // 本机私有 IPv4（WiFi/以太网优先），供子网扫描定段
+    static List<string> LocalSubnets()
+    {
+        var preferred = new List<string>();
+        var fallback = new List<string>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    continue;
+                IPInterfaceProperties props;
+                try { props = ni.GetIPProperties(); }
+                catch (Exception) { continue; }
+                foreach (var unicast in props.UnicastAddresses)
+                {
+                    var addr = unicast.Address;
+                    if (addr == null || addr.AddressFamily
+                        != AddressFamily.InterNetwork) continue;
+                    string a = addr.ToString();
+                    if (!IsPrivateIpv4(a)) continue;
+                    bool lan = ni.NetworkInterfaceType
+                        == NetworkInterfaceType.Wireless80211
+                        || ni.NetworkInterfaceType
+                        == NetworkInterfaceType.Ethernet;
+                    var list = lan ? preferred : fallback;
+                    if (!list.Contains(a)) list.Add(a);
+                }
+            }
+        }
+        catch (Exception) { }
+        if (preferred.Count > 0) return preferred;
+        if (fallback.Count > 0) return fallback;
+        var res = new List<string>();
+        foreach (var ip in LocalIpv4Candidates())
+            if (IsPrivateIpv4(ip)) res.Add(ip);
+        return res;
+    }
+
+    static bool IsPrivateIpv4(string a)
+    {
+        if (a.StartsWith("192.168.") || a.StartsWith("10.")) return true;
+        if (a.StartsWith("172."))
+        {
+            var parts = a.Split('.');
+            int second;
+            return parts.Length == 4
+                && int.TryParse(parts[1], out second)
+                && second >= 16 && second <= 31;
+        }
+        return false;
+    }
+
+    static List<IPAddress> BroadcastAddresses()
+    {
+        var res = new List<IPAddress> { IPAddress.Broadcast };
+        foreach (var ip in LocalSubnets())
+        {
+            var parts = ip.Split('.');
+            if (parts.Length != 4) continue;
+            IPAddress addr;
+            if (IPAddress.TryParse(
+                parts[0] + "." + parts[1] + "." + parts[2] + ".255",
+                out addr) && !res.Contains(addr))
+                res.Add(addr);
+        }
+        return res;
+    }
+
+    void PollDiscovery(long now)
+    {
+        // 房主侧：应答查询 + 每秒广播
+        if (_advertiseUdp != null)
+        {
+            if (!IsHost() || (InGame && Settings.Spectate == "off"))
+                StopAdvertiser();
+            else
+            {
+                try
+                {
+                    while (_advertiseUdp.Available > 0)
+                    {
+                        var from = new IPEndPoint(IPAddress.Any, 0);
+                        byte[] data = _advertiseUdp.Receive(ref from);
+                        var msg = GuandanJson.Parse(
+                            Encoding.UTF8.GetString(data))
+                            as Dictionary<string, object>;
+                        if (msg != null && GuandanJson.GetString(
+                                msg, "type", "") == "guandan_query")
+                        {
+                            byte[] reply = Encoding.UTF8.GetBytes(
+                                GuandanJson.Stringify(RoomPayload()));
+                            try
+                            {
+                                _advertiseUdp.Send(reply, reply.Length, from);
+                            }
+                            catch (Exception) { }
+                        }
+                    }
+                }
+                catch (Exception) { }
+                if (now >= _nextAdvertiseMs)
+                {
+                    _nextAdvertiseMs = now + 1000;
+                    AdvertiseNow();
+                }
+            }
+        }
+        // 加入页侧：收应答/广播、过期清理、周期重扫
+        if (!DiscoveryActive || _discoverUdp == null) return;
+        if (State != "idle") { StopDiscovery(); return; }
+        bool changed = false;
+        try
+        {
+            while (_discoverUdp.Available > 0)
+            {
+                var from = new IPEndPoint(IPAddress.Any, 0);
+                byte[] data = _discoverUdp.Receive(ref from);
+                var msg = GuandanJson.Parse(Encoding.UTF8.GetString(data))
+                    as Dictionary<string, object>;
+                if (msg == null || GuandanJson.GetString(
+                        msg, "type", "") != "guandan_room") continue;
+                int port = GuandanJson.GetInt(msg, "port", 0);
+                if (port <= 0 || port > 65535) continue;
+                string host = from.Address.ToString();
+                string name = GuandanJson.GetString(msg, "name", "玩家")
+                    .Trim();
+                if (name.Length == 0) name = "玩家";
+                if (name.Length > 24) name = name.Substring(0, 24);
+                int players = Mathf.Clamp(
+                    GuandanJson.GetInt(msg, "players", 1), 0, 4);
+                bool started = GuandanJson.GetBool(msg, "started", false);
+                string spectate = GuandanJson.GetString(
+                    msg, "spectate", "allow");
+                LanRoomInfo room = null;
+                foreach (var r in NearbyRooms)
+                    if (r.Host == host && r.Port == port) room = r;
+                if (room == null)
+                {
+                    room = new LanRoomInfo { Host = host, Port = port };
+                    NearbyRooms.Add(room);
+                }
+                if (room.Name != name || room.Players != players
+                    || room.Started != started
+                    || room.Spectate != spectate) changed = true;
+                room.Name = name;
+                room.Players = players;
+                room.Started = started;
+                room.Spectate = spectate;
+                room.LastSeenMs = now;
+            }
+        }
+        catch (Exception) { }
+        for (int i = NearbyRooms.Count - 1; i >= 0; i--)
+            if (now - NearbyRooms[i].LastSeenMs > 5000)
+            {
+                NearbyRooms.RemoveAt(i);
+                changed = true;
+            }
+        if (now >= _nextSweepMs)
+        {
+            _nextSweepMs = now + 2000;
+            SweepDiscovery();
+        }
+        if (changed)
+        {
+            NearbyRooms.Sort((x, y) =>
+            {
+                int byFull = x.Full.CompareTo(y.Full);
+                if (byFull != 0) return byFull;
+                int byPlayers = y.Players.CompareTo(x.Players);
+                return byPlayers != 0 ? byPlayers
+                    : string.Compare(x.Key, y.Key,
+                        StringComparison.Ordinal);
+            });
+            var sb = new StringBuilder();
+            foreach (var r in NearbyRooms)
+                sb.Append(r.Key).Append('|').Append(r.Name).Append('|')
+                    .Append(r.Players).Append('|').Append(r.Started)
+                    .Append('|').Append(r.Spectate)
+                    .Append(';');
+            string signature = sb.ToString();
+            if (signature != _nearbySignature)
+            {
+                _nearbySignature = signature;
+                LobbyChanged();
+            }
+        }
     }
 
     // ---------- 联机自测：3 虚拟客户端回环打一局 ----------

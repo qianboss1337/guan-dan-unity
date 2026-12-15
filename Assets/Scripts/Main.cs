@@ -149,7 +149,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private bool dealHandShown;
     private float tributeT = -1f;
     private float settleDelay = -1f;
-    private float countdown = TurnSeconds;
+    private float countdown = EffectiveTurnSeconds;
     private float aiTimer;
     private int aiThinkingSeat = -1;
     private List<Card> aiPendingCards;
@@ -231,7 +231,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
     private bool IsMyTurn
     {
-        get { return state == "table" && phase == "my" && currentSeat == 0 && !trustee; }
+        get { return state == "table" && phase == "my" && currentSeat == 0 && !trustee && !IsSpectatorView; }
     }
 
     // ------------------------------------------------------------ 启动
@@ -2491,11 +2491,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float tw1 = MeasureText(trusteeLabel, 14.5f) + 30f;
         float tw2 = MeasureText(sortLabel, 14.5f) + 30f;
         float rightEdge = W - safeM - 12f;
+        rightEdge -= LanExtraTableButtons(rightEdge, barCy);
         Btn(tableStaticLayer, trusteeLabel,
             rightEdge - tw2 - 8f - tw1 / 2f, barCy, tw1, 36f, trustee,
             14.5f, () => SetTrustee(!trustee));
         Btn(tableStaticLayer, sortLabel,
-            rightEdge - tw2 / 2f, barCy, tw2, 36f, false, 14.5f, SortToggle);
+            rightEdge - tw2 / 2f, barCy, tw2, 36f, false, 14.5f, SortToggle,
+            RoomCfg.Arrange, null, !RoomCfg.Arrange);
     }
 
     // ------------------------------------------------------------ 手牌
@@ -2840,10 +2842,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         if (clockRoot == null || clockFill == null || clockText == null) return;
         float v = Mathf.Max(0f, countdown);
-        bool urgent = v <= 5f;
-        clockFill.fillAmount = Mathf.Clamp01(v / TurnSeconds);
+        bool noLimit = EffectiveTurnSeconds <= 0f;
+        bool urgent = !noLimit && v <= 5f;
+        clockFill.fillAmount = noLimit ? 1f
+            : Mathf.Clamp01(v / EffectiveTurnSeconds);
         clockFill.color = urgent ? Color.red : Gold;
-        clockText.text = Mathf.CeilToInt(v).ToString();
+        clockText.text = noLimit ? "∞" : Mathf.CeilToInt(v).ToString();
         clockText.color = urgent ? new Color(1f, 0.45f, 0.42f) : Cream;
         if (clockGlow != null)
             clockGlow.color = urgent
@@ -3356,6 +3360,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void StartGame(string m)
     {
         LanPrepareSingleGame();
+        LanResetMatchRules();
         mode = m;
         teamLevelIdx[0] = 0;
         teamLevelIdx[1] = 0;
@@ -3398,6 +3403,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             lastFinish = new List<int>();
             matchOver = false;
             trustee = false;
+            LanResetMatchRules();
             RandomizeAi();
             StartRound(true);
             return;
@@ -3460,7 +3466,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void StartRound(bool first)
     {
         gameToken++;
-        hands = GuandanEngine.Deal(roundLevel);
+        hands = LanDealHands(roundLevel);
         finished = new List<int>();
         for (int seat = 0; seat < 4; seat++)
         {
@@ -3486,7 +3492,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         aiHasPending = false;
         settleDelay = -1f;
         tributeT = -1f;
-        countdown = TurnSeconds;
+        countdown = EffectiveTurnSeconds;
         tributeNote = "";
 
         int leader;
@@ -3495,6 +3501,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             leader = GuandanEngine.FirstLeaderHearts3(hands);
             note = "红桃 3 先出";
+        }
+        else if (!RoomCfg.Tribute)
+        {
+            leader = lastFinish[0];
+            note = "无进还贡，头游先出";
+            tributeNote = "";
         }
         else
         {
@@ -3935,7 +3947,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void BeginTurn(int seat)
     {
         currentSeat = seat;
-        countdown = TurnSeconds;
+        countdown = EffectiveTurnSeconds;
         aiThinkingSeat = -1;
         aiHasPending = false;
         noBeat = false;
@@ -4223,11 +4235,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         aiHasPending = false;
         if (finished.Count != 4) return;
         lastFinish = new List<int>(finished);
+        var prevIdx = new[] { teamLevelIdx[0], teamLevelIdx[1] };
         var res = GuandanEngine.SettleRound(finished, teamLevelIdx, bombCount);
-        matchOver = res.MatchWin;
         teamLevelIdx[0] = res.TeamLevelIdx[0];
         teamLevelIdx[1] = res.TeamLevelIdx[1];
         roundLevel = res.RoundLevel;
+        string matchNote;
+        matchOver = LanApplyMatchRules(res, prevIdx, out matchNote);
         string[] rankNames = { "头游", "二游", "三游", "末游" };
         string rankLine = "";
         for (int i = 0; i < 4; i++)
@@ -4239,15 +4253,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         string winName = res.WinTeam == 0 ? "我方" : "对方";
         if (matchOver)
         {
-            settlementTitle = "🏆 " + winName + " 赢下整场！";
-            settlementText = "打 A 成功，全场结束。点击下一局重新从打 2 开始。";
+            settlementTitle = matchNote != ""
+                && (RoomCfg.RuleMode == "rounds"
+                    || RoomCfg.RuleMode == "time")
+                ? "🏆 整场结束" : "🏆 " + winName + " 赢下整场！";
+            settlementText = (matchNote != "" ? matchNote
+                : "打 A 成功，全场结束。")
+                + "点击下一局重新从打 2 开始。";
         }
         else
         {
             settlementTitle = winName + "获胜";
             settlementText = winName + "头游，队友第 " + res.PartnerRank +
                 " 名，升 " + res.Up + " 级。下一局打 " +
-                GuandanEngine.RankText(roundLevel) + "。";
+                GuandanEngine.RankText(roundLevel) + "。"
+                + (matchNote != "" ? matchNote : "");
         }
         settlementText += " 本局倍数 ×" + res.Multiplier +
             "（炸弹 " + bombCount + " 个）。\n" + rankLine;
@@ -4344,6 +4364,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void SortToggle()
     {
         if (state != "table" || phase == "dealing") return;
+        if (!RoomCfg.Arrange)
+        {
+            broadcast = "房主关闭了一键理牌";
+            RefreshStatic();
+            return;
+        }
         SndClick();
         grouped = !grouped;
         if (grouped)
@@ -4364,6 +4390,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void SetTrustee(bool on)
     {
+        if (IsSpectatorView) return;
         if (phase == "dealing") return; // 发牌期不可托管
         if (LanInterceptSetTrustee(on)) return;
         if (state != "table") return;
@@ -4385,7 +4412,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 aiThinkingSeat = -1;
                 aiHasPending = false;
                 phase = "my";
-                countdown = TurnSeconds;
+                countdown = EffectiveTurnSeconds;
                 CheckNoBeat();
             }
             broadcast = "已取消托管，恢复手动出牌";
@@ -5097,10 +5124,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         };
         if (!IsWebExtras())
             sections.Add(new RuleSection("局域网联机", "wifi",
-                "和朋友连同一个 WiFi，一人点「创建房间」，把页面上的房间地址（IP:端口）告诉朋友。",
-                "朋友点「局域网联机」，输入房间地址即可加入；第一次联机时记得允许「本地网络」权限。",
+                "和朋友连同一个 WiFi，一人点「局域网联机」再点「创建房间」，选好房间设置（过几/局数/对局时间、观战、理牌、出牌时间、发牌、进还贡、人机、实时语音）后开房，设置全房同步生效。",
+                "朋友点「局域网联机」，在「附近房间」里点「加入」即可同桌；找不到时也可手动输入房间地址（IP:端口）。第一次联机时记得允许「本地网络」权限。",
                 "空座位旁点「+ AI」可手动添加 AI 陪打，不想要了点「移除」；真人进房后点「准备」。",
-                "四个座位都满了，房主点「开始游戏」开打；联机固定完整对局，升级打 A。",
+                "四个座位都满了，房主点「开始游戏」开打。满座或对局中时，房主允许观战的房间可点「观战」加入；第一视角观战跟随邀请者视角。",
                 "中途掉线不用慌，会自动托管代打，重新进房就能回到自己的座位。"));
         return sections;
     }
@@ -5356,12 +5383,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 break;
             case "my":
-                countdown -= dt;
+                if (EffectiveTurnSeconds > 0f) countdown -= dt;
                 UpdateClockVisual();
-                if (countdown <= 0f) OnTimeout();
+                if (EffectiveTurnSeconds > 0f && countdown <= 0f)
+                    OnTimeout();
                 break;
             case "ai":
-                countdown = Mathf.Max(0f, countdown - dt);
+                if (EffectiveTurnSeconds > 0f)
+                    countdown = Mathf.Max(0f, countdown - dt);
                 UpdateClockVisual();
                 aiTimer -= dt;
                 if (aiTimer <= 0f && aiHasPending)

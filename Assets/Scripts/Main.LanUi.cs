@@ -1,10 +1,12 @@
 // 「一起来掼蛋」Unity 局域网联机 UI + 快照驱动（Main 的 partial 分部）。
 //
 // 对照 Godot 版 project/scripts/main.gd 的联机页与 _net_* 一组逻辑移植：
-//  · 大厅：围桌椭圆桌 + 上下左右四座位卡（对家上/右家右/左家左/
-//    房主下，主机坐标）、4 空座虚线卡、房主每座「+ AI」/「移除」、
-//    真人准备、满 4 座才能开始、手动输 IP:端口加入、昵称输入、
-//    联机自测按钮、状态/错误一行。等待中关大厅 = 离开房间（照正式版）。
+//  · 大厅：未进房时是附近房间发现页（定版 UI：左创建房间卡、
+//    右附近房间列表、刷新图标搜索时旋转、满员置灰、底部昵称 +
+//    手动输 IP 入口）；建房/加入后是围桌椭圆桌 + 上下左右四
+//    座位卡（对家上/右家右/左家左/房主下，主机坐标）、4 空座
+//    虚线卡、房主每座「+ AI」/「移除」、真人准备、满 4 座才能
+//    开始、联机自测、状态/错误一行。等待中关大厅 = 离开房间。
 //  · 房主权威：本文件实现 IGuandanNetGame 全部回调（NetHostStart /
 //    NetRemotePlay / NetRemotePass / NetSetTrustee / 断线重连 /
 //    NetMakeSnapshot / NetApplySnapshot / NetRoomEnded /
@@ -81,6 +83,63 @@ public partial class Main : IGuandanNetGame
     private string lanNickText = "";
     private string lanIpText = "";
     private static Sprite lanCrownSprite;
+    // 附近房间发现页状态
+    private bool lanManualOpen;          // 手动 IP 输入展开
+    private Transform lanRefreshIcon;    // 刷新图标（搜索时旋转）
+    private Transform lanSearchDot;      // 正在搜索绿点（呼吸）
+    private float lanRefreshAngle;
+    private float lanRefreshBoost;       // 点刷新后加速旋转衰减
+    // 房间设置页状态
+    private bool lanSettingsOpen;
+    private RoomSettings lanDraft = new RoomSettings();
+    private InputField lanCustomInput;
+    private string lanCustomText = "";
+    private bool lanInviteOn;
+    // 对局规则运行态（房主权威，客人随快照同步显示）
+    private int lanRoundsPlayed;
+    private float lanMatchStartAt = -1f;
+    private readonly int[] lanFlipFails = { 0, 0 };
+    private string lanMatchEndNote = "";
+    // 实时语音
+    private bool lanMicOn;
+    private AudioClip lanMicClip;
+    private int lanMicPos;
+    private float lanMicTimer;
+    private AudioSource lanVoiceSource;
+    private readonly Queue<AudioClip> lanVoiceQueue =
+        new Queue<AudioClip>();
+
+    private RoomSettings RoomCfg
+    {
+        get
+        {
+            return netRole != "none" && lan != null
+                ? lan.Settings : new RoomSettings();
+        }
+    }
+
+    private bool IsSpectatorView
+    {
+        get { return lan != null && lan.IsSpectator && netRole == "guest"; }
+    }
+
+    private float EffectiveTurnSeconds
+    {
+        get
+        {
+            int v = RoomCfg.TurnSeconds;
+            return v == 0 ? 0f : v;
+        }
+    }
+
+    private void LanResetMatchRules()
+    {
+        lanRoundsPlayed = 0;
+        lanMatchStartAt = Time.realtimeSinceStartup;
+        lanFlipFails[0] = 0;
+        lanFlipFails[1] = 0;
+        lanMatchEndNote = "";
+    }
 
     // ------------------------------------------------------------ 初始化/声音
     private void LanInit()
@@ -135,6 +194,9 @@ public partial class Main : IGuandanNetGame
 
     private void LanResetNet()
     {
+        LanStopMic();
+        lanInviteOn = false;
+        lanSettingsOpen = false;
         netSelftestFast = false;
         pendingGuestSnapshot = null;
         lanGuestDealWait = false;
@@ -194,6 +256,232 @@ public partial class Main : IGuandanNetGame
         }
     }
 
+
+    // ------------------------------------------------------------ 实时语音
+    // 麦克风 16kHz 单声道，0.2 秒一帧 int16 PCM base64 经房主转发；
+    // 接收端排队播放。观战者只听不说。
+    public void NetVoice(int seat, string data, int rate)
+    {
+        if (string.IsNullOrEmpty(data)) return;
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(data);
+            int n = bytes.Length / 2;
+            if (n <= 0) return;
+            var samples = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                short v = (short)(bytes[i * 2] | (bytes[i * 2 + 1] << 8));
+                samples[i] = v / 32768f;
+            }
+            var clip = AudioClip.Create("lanvoice", n, 1,
+                rate > 0 ? rate : 16000, false);
+            clip.SetData(samples, 0);
+            lanVoiceQueue.Enqueue(clip);
+        }
+        catch (Exception) { }
+    }
+
+    private void LanToggleMic()
+    {
+        LanClick();
+        if (lanMicOn) { LanStopMic(); RefreshStatic(); return; }
+        if (Microphone.devices.Length == 0)
+        {
+            ShowToast("没有可用麦克风");
+            return;
+        }
+        StartCoroutine(LanStartMicRoutine());
+    }
+
+    private System.Collections.IEnumerator LanStartMicRoutine()
+    {
+        if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
+            yield return Application.RequestUserAuthorization(
+                UserAuthorization.Microphone);
+        if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
+        {
+            ShowToast("请允许麦克风权限后再开语音");
+            yield break;
+        }
+        lanMicClip = Microphone.Start(null, true, 2, 16000);
+        lanMicPos = 0;
+        lanMicTimer = 0f;
+        lanMicOn = lanMicClip != null;
+        RefreshStatic();
+    }
+
+    private void LanStopMic()
+    {
+        lanMicOn = false;
+        try { Microphone.End(null); } catch (Exception) { }
+        lanMicClip = null;
+    }
+
+    private void LanVoiceUpdate(float dt)
+    {
+        if (lanVoiceSource == null)
+        {
+            lanVoiceSource = gameObject.AddComponent<AudioSource>();
+            lanVoiceSource.playOnAwake = false;
+        }
+        if (!lanVoiceSource.isPlaying && lanVoiceQueue.Count > 0)
+        {
+            var clip = lanVoiceQueue.Dequeue();
+            lanVoiceSource.clip = clip;
+            lanVoiceSource.Play();
+        }
+        if (!lanMicOn || lanMicClip == null || lan == null) return;
+        if (!RoomCfg.Voice || netRole == "none" || IsSpectatorView)
+        {
+            LanStopMic();
+            return;
+        }
+        lanMicTimer += dt;
+        if (lanMicTimer < 0.2f) return;
+        lanMicTimer = 0f;
+        int pos = Microphone.GetPosition(null);
+        int total = lanMicClip.samples;
+        int count = pos >= lanMicPos ? pos - lanMicPos
+            : total - lanMicPos + pos;
+        if (count <= 0) return;
+        var samples = new float[count];
+        lanMicClip.GetData(samples, lanMicPos);
+        lanMicPos = pos;
+        var bytes = new byte[count * 2];
+        for (int i = 0; i < count; i++)
+        {
+            short v = (short)Mathf.Clamp(samples[i] * 32767f,
+                -32768f, 32767f);
+            bytes[i * 2] = (byte)(v & 0xFF);
+            bytes[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
+        }
+        lan.SendVoice(Convert.ToBase64String(bytes), 16000);
+    }
+
+
+    // 发牌类型：随机 / 不洗牌（整副顺序轮发）/ 牌力均衡（重发到
+    // 四家炸弹数与大牌分接近为止，最多试 200 次取最均衡一手）
+    private List<List<Card>> LanDealHands(int level)
+    {
+        string type = RoomCfg.DealType;
+        if (netRole == "none" || type == "random")
+            return GuandanEngine.Deal(level);
+        if (type == "noshuffle")
+            return GuandanEngine.DealFromDeck(
+                GuandanEngine.MakeDeck(), level);
+        List<List<Card>> best = null;
+        double bestScore = double.MaxValue;
+        for (int trial = 0; trial < 200; trial++)
+        {
+            var hands = GuandanEngine.Deal(level);
+            var scores = new double[4];
+            for (int seat = 0; seat < 4; seat++)
+            {
+                var byRank = new Dictionary<string, int>();
+                foreach (var c in hands[seat])
+                {
+                    int n;
+                    byRank.TryGetValue(c.Rank, out n);
+                    byRank[c.Rank] = n + 1;
+                    if (c.Rank == "大王") scores[seat] += 6;
+                    else if (c.Rank == "小王") scores[seat] += 5;
+                    else if (c.Rank == "A") scores[seat] += 3;
+                    else if (c.Rank == GuandanEngine.RankText(level))
+                        scores[seat] += 2;
+                }
+                foreach (var kv in byRank)
+                    if (kv.Value >= 4) scores[seat] += kv.Value * 4;
+            }
+            double mean = (scores[0] + scores[1] + scores[2]
+                + scores[3]) / 4.0;
+            double varSum = 0;
+            for (int seat = 0; seat < 4; seat++)
+                varSum += (scores[seat] - mean) * (scores[seat] - mean);
+            if (varSum < bestScore)
+            {
+                bestScore = varSum;
+                best = hands;
+                if (varSum <= 8) break;
+            }
+        }
+        return best;
+    }
+
+    // 房间规则结算：过几（必打封顶/打过结束/翻山三把不过回2）、
+    // 局数（打满按级别高低定胜负）、对局时间（到时结算本局后结束）。
+    // 返回整场是否结束，note 为结算文案补充。
+    private bool LanApplyMatchRules(SettleResult res, int[] prevIdx,
+        out string note)
+    {
+        note = "";
+        lanRoundsPlayed++;
+        var cfg = RoomCfg;
+        if (netRole == "none") return res.MatchWin;
+        if (cfg.RuleMode == "rounds")
+        {
+            if (lanRoundsPlayed < cfg.Rounds) return false;
+            int winner = teamLevelIdx[0] == teamLevelIdx[1]
+                ? res.WinTeam
+                : teamLevelIdx[0] > teamLevelIdx[1] ? 0 : 1;
+            note = cfg.Rounds + "局打满，"
+                + (winner == 0 ? "我方" : "对方")
+                + "级别更高，赢下整场。";
+            lanMatchEndNote = note;
+            return true;
+        }
+        if (cfg.RuleMode == "time")
+        {
+            float elapsed = lanMatchStartAt < 0 ? 0
+                : Time.realtimeSinceStartup - lanMatchStartAt;
+            if (elapsed < cfg.Minutes * 60f) return false;
+            int winner = teamLevelIdx[0] == teamLevelIdx[1]
+                ? res.WinTeam
+                : teamLevelIdx[0] > teamLevelIdx[1] ? 0 : 1;
+            note = cfg.Minutes + "分钟到时，"
+                + (winner == 0 ? "我方" : "对方")
+                + "级别更高，赢下整场。";
+            lanMatchEndNote = note;
+            return true;
+        }
+        int targetIdx = cfg.PassTarget == "8" ? 6
+            : cfg.PassTarget == "10" ? 8 : 12;
+        int win = res.WinTeam;
+        if (prevIdx[win] >= targetIdx && res.PartnerRank != 4)
+        {
+            note = cfg.PassTarget == "flip"
+                ? "翻山成功，全场结束。"
+                : "过" + cfg.PassTarget + "成功，全场结束。";
+            lanMatchEndNote = note;
+            return true;
+        }
+        if (cfg.PassTarget == "flip" && prevIdx[win] >= 12
+            && res.PartnerRank == 4)
+        {
+            lanFlipFails[win]++;
+            if (lanFlipFails[win] >= 3)
+            {
+                teamLevelIdx[win] = 0;
+                roundLevel = 2;
+                lanFlipFails[win] = 0;
+                note = "翻山三把不过，回到打 2。";
+            }
+            else
+            {
+                note = "翻山第 " + lanFlipFails[win]
+                    + " 把不过（3把不过回2）。";
+            }
+            return false;
+        }
+        if (teamLevelIdx[win] > targetIdx)
+        {
+            teamLevelIdx[win] = targetIdx; // 必打封顶
+            roundLevel = targetIdx + 2;
+            note = GuandanEngine.RankText(roundLevel) + "必打。";
+        }
+        return false;
+    }
+
     // ------------------------------------------------------------ 大厅 UI
     private void LanOpenLobby()
     {
@@ -208,6 +496,9 @@ public partial class Main : IGuandanNetGame
     private void LanCloseLobby()
     {
         LanCaptureInputs();
+        if (lan != null) lan.StopDiscovery();
+        lanRefreshIcon = null;
+        lanSearchDot = null;
         bool leave = lan != null && !lan.InGame && lan.State != "idle"
             && !lan.SelftestRunning;
         overlay = "";
@@ -244,6 +535,7 @@ public partial class Main : IGuandanNetGame
     {
         if (lanNickInput != null) lanNickText = lanNickInput.text;
         if (lanIpInput != null) lanIpText = lanIpInput.text;
+        if (lanCustomInput != null) lanCustomText = lanCustomInput.text;
     }
 
     // 联机大厅（照 main.gd _draw_lan 6168 起：面板 836×412 上限、围桌布局）
@@ -254,10 +546,18 @@ public partial class Main : IGuandanNetGame
         Clear(overlayLayer);
         lanNickInput = null;
         lanIpInput = null;
-        // 遮罩照 _draw_overlay：黑 0.45 全屏
-        var dim = Panel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0f, 0f, 0f, 0.45f), false, true);
-        dim.raycastTarget = true;
+        lanCustomInput = null;
+        lanRefreshIcon = null;
+        lanSearchDot = null;
+        // 与其他弹窗统一的变暗遮罩
+        overlayDim = MakePopupDim(overlayLayer);
+        // 未进房：附近房间发现页（定版 UI 全屏）
+        if (lan.State == "idle" && !lan.SelftestRunning)
+        {
+            if (lanSettingsOpen) BuildLanSettingsPage();
+            else BuildLanDiscoveryPage();
+            return;
+        }
 
         float pw = Mathf.Min(836f, W - 28f);
         float ph = Mathf.Min(412f, SafeH - 12f);
@@ -314,7 +614,11 @@ public partial class Main : IGuandanNetGame
         Label(overlayLayer, "◆ 局域网联机 ◆", 27, GoldLight,
             x + 130f, py + 34f, 260, 34, TextAnchor.MiddleLeft)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
-        Label(overlayLayer, "同一 WiFi 建房 · 手动输 IP 加入 · 空座位可添加 AI，满 4 座开始",
+        Label(overlayLayer, lan.State == "idle"
+            ? "同一 WiFi 建房 · 朋友在「附近房间」点加入 · 空座位可添加 AI，满 4 座开始"
+            : lan.Settings.Summary()
+                + (lan.SpectatorCount > 0
+                    ? " · 观战 " + lan.SpectatorCount + " 人" : ""),
             12.5f, WithA(Cream, 0.85f), x + 220f, py + 58f, 440, 18,
             TextAnchor.MiddleLeft)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -379,7 +683,7 @@ public partial class Main : IGuandanNetGame
                 centerNote += "（" + string.Join("、", rest.ToArray()) + "）";
             }
         }
-        else if (lan.State == "idle") centerNote = "创建房间或输入 IP 加入";
+        else if (lan.State == "idle") centerNote = "创建房间或在附近房间加入";
         else if (lan.State == "connecting") centerNote = "正在连接…";
         else centerNote = "等待房主开始";
         Label(overlayLayer, centerNote, 13, WithA(Cream, 0.85f),
@@ -421,6 +725,13 @@ public partial class Main : IGuandanNetGame
                     TextAnchor.MiddleLeft)
                     .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
+        else if (lan.State == "guest" && !lan.InGame && lan.IsSpectator)
+        {
+            Label(overlayLayer, "观战中，等房主开始", 14, GoldLight,
+                cx - 130f, by, 240, 20);
+            NavyBtn(overlayLayer, "离开房间", cx + 95f, by, 170f, 44f,
+                false, 16, () => LanActivate("lan_leave"));
+        }
         else if (lan.State == "guest" && !lan.InGame)
         {
             NavyBtn(overlayLayer, lan.MyReady ? "取消准备" : "准备",
@@ -429,7 +740,21 @@ public partial class Main : IGuandanNetGame
             NavyBtn(overlayLayer, "离开房间", cx + 95f, by, 170f, 44f,
                 false, 16, () => LanActivate("lan_leave"));
         }
-        else if (lan.InGame)
+        if (!lan.InGame && lan.Settings.Spectate == "first"
+            && (lan.State == "hosting"
+                || (lan.State == "guest" && !lan.IsSpectator)))
+        {
+            NavyBtn(overlayLayer,
+                lanInviteOn ? "邀请观战·开" : "邀请观战",
+                cx + 305f, by, 130f, 44f, lanInviteOn, 14, () =>
+                {
+                    LanClick();
+                    lanInviteOn = !lanInviteOn;
+                    lan.SetInviteSpectator(lanInviteOn);
+                    BuildLanLobby();
+                });
+        }
+        if (lan.InGame)
         {
             Label(overlayLayer, "对局进行中，关闭大厅回牌桌", 14,
                 GoldLight, cx, by, 400, 20);
@@ -455,6 +780,467 @@ public partial class Main : IGuandanNetGame
                 "首次联机请允许「本地网络」权限；误拒后到系统设置开启再重进",
                 12, WithA(Cream, 0.65f), cx, ty, pw - 52f, 18)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
+    }
+
+
+    // ------------------------------------------------------------ 附近房间发现页
+    // 定版 UI（预览图 1912×880，坐标除以 2 落到 956×440 基准）：
+    // 深蓝渐变 + 金色光晕/星点，左上标题无图标，右上返回胶囊；
+    // 左创建房间卡居中排版，右附近房间列表（头像首字/人数/加入
+    // 胶囊，满员置灰），刷新图标搜索时旋转；底部昵称输入 +
+    // 手动 IP 入口。昵称/自测/状态为功能必需的小字，不抢版面。
+    private void BuildLanDiscoveryPage()
+    {
+        lan.StartDiscovery();
+        Color ink = new Color(0.14f, 0.11f, 0.02f);
+        Color subBlue = new Color(0.73f, 0.79f, 0.89f);
+        Color goldBtn = new Color(0.83f, 0.68f, 0.22f);
+
+        // 背景：深蓝渐变 + 金色光晕圆 + 星点（固定种子，不闪烁）
+        GradPanel(overlayLayer, W / 2f, H / 2f, W, H,
+            new Color(0.03f, 0.07f, 0.16f), new Color(0.05f, 0.13f, 0.28f),
+            0f);
+        LanEllipse(150f, 45f, 260f, 260f, WithA(goldBtn, 0.10f));
+        LanEllipse(875f, 400f, 340f, 340f, WithA(goldBtn, 0.08f));
+        LanEllipse(800f, 40f, 180f, 180f, WithA(goldBtn, 0.07f));
+        var starRng = new System.Random(7);
+        for (int i = 0; i < 70; i++)
+        {
+            float sx = (float)starRng.NextDouble() * W;
+            float sy = (float)starRng.NextDouble() * H;
+            float sr = 1f + (float)starRng.NextDouble() * 2f;
+            LanEllipse(sx, sy, sr, sr,
+                WithA(new Color(1f, 0.86f, 0.59f),
+                    0.15f + (float)starRng.NextDouble() * 0.35f));
+        }
+
+        // 左上标题（无图标）+ 副标题 + 金线
+        LabelLeft(overlayLayer, "局域网联机", 36, Color.white, 55f, 52f);
+        LabelLeft(overlayLayer, "同一 WiFi · 点一下就能同桌", 17, subBlue,
+            56f, 86f);
+        Panel(overlayLayer, 56f + 74f, 103f, 148f, 3f, goldBtn, false);
+        if (lan.ErrorText != "")
+            LabelLeft(overlayLayer, lan.ErrorText, 13,
+                new Color(1.0f, 0.62f, 0.52f), 56f, 118f)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
+        else if (lan.StatusText != "")
+            LabelLeft(overlayLayer, lan.StatusText, 13, WithA(subBlue, 0.9f),
+                56f, 118f)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
+
+        // 右上返回胶囊
+        LanPillBtn(845f, 54f, 112f, 38f, "‹ 返回", Color.white,
+            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 18,
+            LanCloseLobby, true);
+
+        // 左：创建房间卡（居中排版）
+        float cardCx = 215f, cardCy = 260f, cardW = 320f, cardH = 270f;
+        Panel(overlayLayer, cardCx, cardCy, cardW, cardH,
+            new Color(0.07f, 0.15f, 0.30f, 0.92f), true, false, 22f);
+        LanStrokeRRect(cardCx, cardCy, cardW, cardH, 22f, 1.2f,
+            WithA(Color.white, 0.28f));
+        LanTextBtn(cardCx, cardCy, cardW, cardH,
+            () => LanActivate("lan_open_settings"));
+        LanEllipse(cardCx, 192f, 86f, 86f, goldBtn);
+        LanArc(cardCx, 192f, 43f, 0f, 360f, 2f,
+            new Color(1f, 0.92f, 0.70f), 48);
+        Label(overlayLayer, "＋", 44, ink, cardCx, 194f, 60, 54);
+        Label(overlayLayer, "创建房间", 32, Color.white, cardCx, 267f,
+            220, 42);
+        Panel(overlayLayer, cardCx, 294f, 70f, 3.5f, goldBtn, false);
+        Label(overlayLayer, "开房后，附近朋友会自动看到", 18, subBlue,
+            cardCx, 320f, 300, 26);
+        LanPillBtn(cardCx, 369f, 240f, 48f, "立即开房", ink, goldBtn,
+            goldBtn, 21, () => LanActivate("lan_open_settings"), true);
+
+        // 右：附近房间标题 + 搜索状态 + 刷新胶囊
+        LabelLeft(overlayLayer, "附近房间", 27, Color.white, 415f, 139f);
+        var dot = LanEllipse(566f, 141f, 16f, 16f,
+            new Color(0.29f, 0.87f, 0.50f));
+        lanSearchDot = dot.transform;
+        LabelLeft(overlayLayer, "正在搜索", 17, subBlue, 582f, 141f);
+        LanPillBtn(856f, 137f, 92f, 38f, "", Color.white,
+            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 17,
+            () =>
+            {
+                LanCaptureInputs();
+                LanClick();
+                lanRefreshBoost = 1f;
+                lan.RefreshDiscovery();
+            }, true);
+        lanRefreshIcon = LanRefreshIcon(834f, 137f);
+        LabelLeft(overlayLayer, "刷新", 17, Color.white, 850f, 137f);
+
+        // 房间列表（最多 3 行，超出提示个数）
+        var rooms = lan.NearbyRooms;
+        if (rooms.Count == 0)
+        {
+            Label(overlayLayer, "暂无附近房间", 20, WithA(subBlue, 0.95f),
+                658f, 248f, 400, 30);
+            Label(overlayLayer,
+                "让朋友先创建房间；第一次联机记得允许「本地网络」权限",
+                14, WithA(subBlue, 0.7f), 658f, 280f, 460, 22);
+        }
+        int shown = Mathf.Min(3, rooms.Count);
+        for (int i = 0; i < shown; i++)
+            LanRoomRow(rooms[i], 204f + i * 75f, ink, subBlue, goldBtn);
+        if (rooms.Count > shown)
+            Label(overlayLayer, "还有 " + (rooms.Count - shown) + " 个房间",
+                13, WithA(subBlue, 0.75f), 658f, 392f, 300, 20);
+
+        // 底部：昵称输入（左）+ 自测小字（中）+ 手动 IP（右）
+        lanNickInput = LanMakeInput(205f, 417f, 300f, 36f,
+            "昵称（房间名）", lanNickText, 24, 15f, true,
+            v => lanNickText = v);
+        if (!lan.SelftestRunning)
+        {
+            string selfLabel = lan.SelftestLines.Count > 0
+                ? lan.SelftestLines[lan.SelftestLines.Count - 1]
+                : "联机自测";
+            float selfW = Mathf.Min(300f,
+                MeasureText(selfLabel, 13f) + 16f);
+            LanTextBtn(478f, 417f, selfW, 30f,
+                () => LanActivate("lan_selftest"));
+            Label(overlayLayer, selfLabel, 13, WithA(subBlue, 0.65f),
+                478f, 417f, selfW, 20)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
+        }
+        if (lanManualOpen)
+        {
+            lanIpInput = LanMakeInput(716f, 417f, 228f, 36f,
+                "主机 IP:端口", lanIpText, 32, 15f, true,
+                v => lanIpText = v);
+            LanPillBtn(868f, 417f, 66f, 36f, "加入", ink, goldBtn,
+                goldBtn, 16, () => LanActivate("lan_join"), true);
+        }
+        else
+        {
+            string manual = "找不到房间？手动输入 IP 加入  ›";
+            float manualW = MeasureText(manual, 17f) + 12f;
+            LanTextBtn(901f - manualW / 2f, 417f, manualW, 34f, () =>
+            {
+                LanCaptureInputs();
+                LanClick();
+                lanManualOpen = true;
+                BuildLanLobby();
+            });
+            Label(overlayLayer, manual, 17, goldBtn,
+                901f - manualW / 2f, 417f, manualW, 26);
+        }
+    }
+
+
+    // ------------------------------------------------------------ 房间设置页
+    // 定版图 room-settings-preview-20261215-1402l（1912×880 除以 2）：
+    // 左上标题、右上返回；规则行 + 子选项行在规则正下方切换；
+    // 其余设置两列排布，右下创建房间。全部选项真正生效并同步。
+    private void BuildLanSettingsPage()
+    {
+        Color ink = new Color(0.14f, 0.11f, 0.02f);
+        Color subBlue = new Color(0.73f, 0.79f, 0.89f);
+        Color goldBtn = new Color(0.83f, 0.68f, 0.22f);
+        GradPanel(overlayLayer, W / 2f, H / 2f, W, H,
+            new Color(0.03f, 0.07f, 0.16f), new Color(0.05f, 0.13f, 0.28f),
+            0f);
+        var starRng = new System.Random(3);
+        for (int i = 0; i < 70; i++)
+        {
+            float sx = (float)starRng.NextDouble() * W;
+            float sy = (float)starRng.NextDouble() * H;
+            float sr = 1f + (float)starRng.NextDouble() * 2f;
+            LanEllipse(sx, sy, sr, sr,
+                WithA(new Color(1f, 0.86f, 0.59f),
+                    0.15f + (float)starRng.NextDouble() * 0.35f));
+        }
+        LabelLeft(overlayLayer, "创建房间", 32, Color.white, 55f, 42f);
+        LabelLeft(overlayLayer, "房间设置", 16, subBlue, 56f, 74f);
+        Panel(overlayLayer, 56f + 47f, 91f, 94f, 3f, goldBtn, false);
+        LanPillBtn(845f, 46f, 112f, 38f, "‹ 返回", Color.white,
+            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 18,
+            () =>
+            {
+                LanCaptureInputs();
+                LanClick();
+                lanSettingsOpen = false;
+                BuildLanLobby();
+            }, true);
+        if (lan.ErrorText != "")
+            LabelLeft(overlayLayer, lan.ErrorText, 13,
+                new Color(1.0f, 0.62f, 0.52f), 56f, 100f)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
+
+        var d = lanDraft;
+        // 规则 + 子选项（正下方切换）
+        LanSettingRow(55f, 128f, "规则",
+            new[] { "过几", "局数", "对局时间" },
+            d.RuleMode == "pass" ? 0 : d.RuleMode == "rounds" ? 1 : 2,
+            i =>
+            {
+                d.RuleMode = i == 0 ? "pass" : i == 1 ? "rounds" : "time";
+                BuildLanLobby();
+            }, ink, subBlue, goldBtn);
+        if (d.RuleMode == "pass")
+            LanSettingRow(55f, 176f, "过几",
+                new[] { "过8", "过10", "过A", "翻山" },
+                d.PassTarget == "8" ? 0 : d.PassTarget == "10" ? 1
+                    : d.PassTarget == "flip" ? 3 : 2,
+                i =>
+                {
+                    d.PassTarget = i == 0 ? "8" : i == 1 ? "10"
+                        : i == 3 ? "flip" : "A";
+                    BuildLanLobby();
+                }, ink, subBlue, goldBtn);
+        else if (d.RuleMode == "rounds")
+            LanSettingRow(55f, 176f, "局数",
+                new[] { "3局", "6局", "9局", "自定义" },
+                d.Rounds == 3 ? 0 : d.Rounds == 6 ? 1
+                    : d.Rounds == 9 ? 2 : 3,
+                i =>
+                {
+                    if (i < 3) d.Rounds = i == 0 ? 3 : i == 1 ? 6 : 9;
+                    else if (d.Rounds == 3 || d.Rounds == 6 || d.Rounds == 9)
+                        d.Rounds = 5;
+                    lanCustomText = d.Rounds.ToString();
+                    BuildLanLobby();
+                }, ink, subBlue, goldBtn);
+        else
+            LanSettingRow(55f, 176f, "对局时间",
+                new[] { "30分钟", "60分钟", "自定义" },
+                d.Minutes == 30 ? 0 : d.Minutes == 60 ? 1 : 2,
+                i =>
+                {
+                    if (i < 2) d.Minutes = i == 0 ? 30 : 60;
+                    else if (d.Minutes == 30 || d.Minutes == 60)
+                        d.Minutes = 45;
+                    lanCustomText = d.Minutes.ToString();
+                    BuildLanLobby();
+                }, ink, subBlue, goldBtn);
+        bool custom = (d.RuleMode == "rounds"
+                && d.Rounds != 3 && d.Rounds != 6 && d.Rounds != 9)
+            || (d.RuleMode == "time"
+                && d.Minutes != 30 && d.Minutes != 60);
+        if (custom)
+        {
+            LabelLeft(overlayLayer,
+                d.RuleMode == "rounds" ? "自定义局数" : "自定义分钟",
+                15, subBlue, 500f, 320f);
+            lanCustomInput = LanMakeInput(660f, 320f, 130f, 34f,
+                "输入数字", lanCustomText, 3, 15f, true,
+                v => lanCustomText = v);
+        }
+
+        LanSettingRow(500f, 128f, "观战",
+            new[] { "禁止", "允许", "第一视角" },
+            d.Spectate == "off" ? 0 : d.Spectate == "first" ? 2 : 1,
+            i =>
+            {
+                d.Spectate = i == 0 ? "off" : i == 2 ? "first" : "allow";
+                BuildLanLobby();
+            }, ink, subBlue, goldBtn);
+        LanSettingRow(500f, 176f, "一键理牌",
+            new[] { "启用", "不启用" }, d.Arrange ? 0 : 1,
+            i => { d.Arrange = i == 0; BuildLanLobby(); },
+            ink, subBlue, goldBtn);
+        LanSettingRow(500f, 224f, "出牌时间",
+            new[] { "15秒", "30秒", "60秒", "无托管" },
+            d.TurnSeconds == 15 ? 0 : d.TurnSeconds == 30 ? 1
+                : d.TurnSeconds == 60 ? 2 : 3,
+            i =>
+            {
+                d.TurnSeconds = i == 0 ? 15 : i == 1 ? 30
+                    : i == 2 ? 60 : 0;
+                BuildLanLobby();
+            }, ink, subBlue, goldBtn);
+        LanSettingRow(500f, 272f, "发牌类型",
+            new[] { "随机", "不洗牌", "牌力均衡" },
+            d.DealType == "random" ? 0
+                : d.DealType == "noshuffle" ? 1 : 2,
+            i =>
+            {
+                d.DealType = i == 0 ? "random"
+                    : i == 1 ? "noshuffle" : "balanced";
+                BuildLanLobby();
+            }, ink, subBlue, goldBtn);
+        LanSettingRow(55f, 224f, "级牌",
+            new[] { "进还贡", "无进还贡" }, d.Tribute ? 0 : 1,
+            i => { d.Tribute = i == 0; BuildLanLobby(); },
+            ink, subBlue, goldBtn);
+        LanSettingRow(55f, 272f, "添加人机",
+            new[] { "禁止", "允许" }, d.AllowAi ? 1 : 0,
+            i => { d.AllowAi = i == 1; BuildLanLobby(); },
+            ink, subBlue, goldBtn);
+        LanSettingRow(55f, 320f, "实时语音",
+            new[] { "关", "开" }, d.Voice ? 1 : 0,
+            i => { d.Voice = i == 1; BuildLanLobby(); },
+            ink, subBlue, goldBtn);
+
+        LabelLeft(overlayLayer, d.Summary(), 14,
+            WithA(subBlue, 0.85f), 55f, 372f)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
+        LanPillBtn(778f, 401f, 246f, 43f, "创建房间", ink, goldBtn,
+            goldBtn, 21, () => LanActivate("lan_create_confirm"), true);
+    }
+
+    private void LanSettingRow(float x, float y, string label,
+        string[] opts, int sel, Action<int> onPick,
+        Color ink, Color subBlue, Color goldBtn)
+    {
+        float w = 415f, h = 41f;
+        Panel(overlayLayer, x + w / 2f, y, w, h,
+            WithA(Color.white, 0.08f), true, false, 13f);
+        LanStrokeRRect(x + w / 2f, y, w, h, 13f, 1f,
+            WithA(Color.white, 0.22f));
+        LabelLeft(overlayLayer, label, 17, Color.white, x + 14f, y);
+        for (int i = 0; i < opts.Length; i++)
+        {
+            int captured = i;
+            bool on = i == sel;
+            LanPillBtn(x + 95f + i * 76f + 35f, y, 70f, 25f, opts[i],
+                on ? ink : new Color(0.82f, 0.87f, 0.94f),
+                on ? goldBtn : WithA(Color.white, 0.10f),
+                on ? goldBtn : WithA(Color.white, 0.28f), 14,
+                () =>
+                {
+                    LanCaptureInputs();
+                    LanClick();
+                    onPick(captured);
+                }, true);
+        }
+    }
+
+    // 附近房间一行：头像首字圆 + 房间名/人数 + 加入胶囊（满员置灰）
+    private void LanRoomRow(LanRoomInfo room, float cy, Color ink,
+        Color subBlue, Color goldBtn)
+    {
+        bool canSpectate = room.Spectate != "off";
+        bool joinable = (!room.Full && !room.Started) || canSpectate;
+        bool spectateOnly = joinable && (room.Full || room.Started);
+        float cx = 658f, w = 486f, h = 64f;
+        Panel(overlayLayer, cx, cy, w, h,
+            WithA(Color.white, joinable ? 0.09f : 0.06f),
+            true, false, 18f);
+        LanStrokeRRect(cx, cy, w, h, 18f, 1.2f,
+            joinable ? WithA(goldBtn, 0.75f)
+                     : WithA(Color.white, 0.20f));
+        Color avatarColor = joinable
+            ? LanRoomAvatarColor(room.Name)
+            : new Color(0.39f, 0.45f, 0.55f);
+        LanEllipse(458f, cy, 40f, 40f, avatarColor);
+        string initial = room.Name.Length > 0
+            ? room.Name.Substring(0, 1) : "玩";
+        Label(overlayLayer, initial, 20, Color.white, 458f, cy + 1f,
+            40, 28);
+        LabelLeft(overlayLayer, room.Name + "的房间", 22,
+            joinable ? Color.white : WithA(Color.white, 0.55f),
+            495f, cy - 13f)
+            .horizontalOverflow = HorizontalWrapMode.Overflow;
+        string sub = room.Started
+            ? room.Players + "/4 人 · 对局中"
+                + (canSpectate ? " · 可观战" : "")
+            : room.Full
+                ? "4/4 人 · 已满" + (canSpectate ? " · 可观战" : "")
+                : room.Players + "/4 人 · 同一 WiFi";
+        LabelLeft(overlayLayer, sub, 16, WithA(subBlue, joinable ? 1f : 0.6f),
+            495f, cy + 16f);
+        string host = room.Host;
+        int port = room.Port;
+        LanPillBtn(830f, cy, 98f, 34f,
+            spectateOnly ? "观战" : "加入",
+            joinable ? ink : WithA(Color.white, 0.55f),
+            joinable ? goldBtn : WithA(Color.white, 0.14f),
+            joinable ? goldBtn : WithA(Color.white, 0.10f),
+            19, () => LanJoinNearby(host, port), joinable);
+    }
+
+    private static Color LanRoomAvatarColor(string name)
+    {
+        Color[] palette =
+        {
+            new Color(0.23f, 0.51f, 0.96f), new Color(0.93f, 0.28f, 0.60f),
+            new Color(0.06f, 0.72f, 0.51f), new Color(0.96f, 0.62f, 0.04f),
+            new Color(0.55f, 0.36f, 0.96f), new Color(0.02f, 0.71f, 0.83f),
+        };
+        int h = 0;
+        foreach (char ch in name ?? "") h = h * 31 + ch;
+        return palette[(h & int.MaxValue) % palette.Length];
+    }
+
+    private void LanJoinNearby(string host, int port)
+    {
+        LanCaptureInputs();
+        lan.Nickname = (lanNickText ?? "").Trim();
+        LanClick();
+        lan.JoinHostPort(host, port);
+    }
+
+    // 胶囊按钮（发现页专用：实心/半透明底 + 描边 + 深/白字）
+    private Button LanPillBtn(float cx, float cy, float w, float h,
+        string label, Color fg, Color bg, Color stroke, float fontSize,
+        Action onClick, bool enabled)
+    {
+        var go = new GameObject("LanPillBtn", typeof(RectTransform),
+            typeof(Image), typeof(Button));
+        go.transform.SetParent(overlayLayer, false);
+        Place(go, cx, cy, w, h);
+        var img = go.GetComponent<Image>();
+        img.sprite = RoundedSprite(h / 2f);
+        img.type = Image.Type.Sliced;
+        img.color = bg;
+        img.raycastTarget = true;
+        LanStrokeRRect(cx, cy, w, h, h / 2f, 1.2f, stroke);
+        if (!string.IsNullOrEmpty(label))
+            LabelIn(go.transform, label, fontSize, fg, 0, 0, w - 8f, h - 4f);
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = img;
+        btn.transition = Selectable.Transition.None;
+        btn.interactable = enabled;
+        if (onClick != null && enabled)
+            btn.onClick.AddListener(() => onClick());
+        go.AddComponent<PressScale>().Scale = 0.94f;
+        return btn;
+    }
+
+    // 透明点击区（整卡/文字链接）
+    private void LanTextBtn(float cx, float cy, float w, float h,
+        Action onClick)
+    {
+        var go = new GameObject("LanTextBtn", typeof(RectTransform),
+            typeof(Image), typeof(Button));
+        go.transform.SetParent(overlayLayer, false);
+        Place(go, cx, cy, w, h);
+        var img = go.GetComponent<Image>();
+        img.color = new Color(0f, 0f, 0f, 0f);
+        img.raycastTarget = true;
+        var btn = go.GetComponent<Button>();
+        btn.targetGraphic = img;
+        btn.transition = Selectable.Transition.None;
+        if (onClick != null) btn.onClick.AddListener(() => onClick());
+    }
+
+    // 刷新图标：弧线段 + 箭头，整体由 LanUpdate 旋转（搜索中动态）
+    private Transform LanRefreshIcon(float cx, float cy)
+    {
+        var holder = new GameObject("LanRefreshIcon",
+            typeof(RectTransform));
+        holder.transform.SetParent(overlayLayer, false);
+        Place(holder, cx, cy, 24f, 24f);
+        float r = 8f;
+        for (int i = 0; i < 11; i++)
+        {
+            float deg = 50f + i * 26f; // 留出右上缺口放箭头
+            float rad = deg * Mathf.Deg2Rad;
+            var seg = PanelIn(holder.transform,
+                Mathf.Cos(rad) * r, Mathf.Sin(rad) * r,
+                5.5f, 2.6f, Color.white, true, 1.3f);
+            seg.transform.localRotation = Quaternion.Euler(0f, 0f,
+                -deg - 90f);
+        }
+        var head = PanelIn(holder.transform, r * 0.72f, -r * 0.95f,
+            6f, 6f, Color.white, false);
+        head.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+        holder.transform.localRotation =
+            Quaternion.Euler(0f, 0f, lanRefreshAngle);
+        return holder.transform;
     }
 
     // 三层阴影（照 main.gd _shadow）：i=0..2，偏移 dy*(0.4+i*0.3)、
@@ -616,7 +1402,7 @@ public partial class Main : IGuandanNetGame
         LanArc(cx, cy, 23f, 0f, 360f, 2f, GoldLight, 48);
     }
 
-    private void LanEllipse(float cx, float cy, float w, float h, Color color)
+    private Image LanEllipse(float cx, float cy, float w, float h, Color color)
     {
         var go = new GameObject("LanEllipse", typeof(RectTransform),
             typeof(Image));
@@ -626,6 +1412,7 @@ public partial class Main : IGuandanNetGame
         img.sprite = circleSprite;
         img.color = color;
         img.raycastTarget = false;
+        return img;
     }
 
     // 房主皇冠（照 _draw_crown：金色三尖多边形 + 红宝石点 r2.2，
@@ -684,6 +1471,43 @@ public partial class Main : IGuandanNetGame
     }
 
     // 座位卡（照 main.gd _draw_lan_seat_card 6101 起，主机坐标）
+
+    // 牌桌右下额外按钮：实时语音开关 / 观战切视角（返回占用宽度）
+    private float LanExtraTableButtons(float rightEdge, float barCy)
+    {
+        if (netRole == "none" || lan == null) return 0f;
+        float used = 0f;
+        if (RoomCfg.Voice && !IsSpectatorView)
+        {
+            string label = lanMicOn ? "语音开" : "语音";
+            float w = MeasureText(label, 14.5f) + 30f;
+            Btn(tableStaticLayer, label, rightEdge - w / 2f, barCy,
+                w, 36f, lanMicOn, 14.5f, () => LanToggleMic());
+            used += w + 8f;
+        }
+        if (IsSpectatorView && RoomCfg.Spectate == "allow")
+        {
+            string label = "切视角";
+            float w = MeasureText(label, 14.5f) + 30f;
+            Btn(tableStaticLayer, label, rightEdge - used - w / 2f,
+                barCy, w, 36f, false, 14.5f, () =>
+                {
+                    LanClick();
+                    int next = (lan.SpectatorPerspective + 1) % 4;
+                    lan.SpectatorPerspective = next;
+                    lan.SetSpectatorView(next);
+                });
+            used += w + 8f;
+        }
+        if (IsSpectatorView)
+        {
+            Label(tableStaticLayer, "观战中", 14.5f, GoldLight,
+                rightEdge - used - 30f, barCy, 70, 20);
+            used += 70f;
+        }
+        return used;
+    }
+
     private void LanSeatCard(int seat, float cx, float cy,
         float cardW, float cardH)
     {
@@ -774,7 +1598,8 @@ public partial class Main : IGuandanNetGame
         }
 
         // 房主添加/移除 AI 按钮（座位卡右下，NavyBtn）；客人只看状态
-        if (lan.State == "hosting" && !lan.InGame && seat > 0)
+        if (lan.State == "hosting" && !lan.InGame && seat > 0
+            && lan.Settings.AllowAi)
         {
             float bcx = cx + cardW / 2f - 40f;
             float bcy = cy + cardH / 2f - 24f;
@@ -846,6 +1671,29 @@ public partial class Main : IGuandanNetGame
             case "lan_create":
                 lan.CreateRoom();
                 break;
+            case "lan_open_settings":
+                lanSettingsOpen = true;
+                BuildLanLobby();
+                break;
+            case "lan_create_confirm":
+            {
+                int customVal;
+                if (int.TryParse((lanCustomText ?? "").Trim(),
+                        out customVal))
+                {
+                    if (lanDraft.RuleMode == "rounds"
+                        && lanDraft.Rounds != 3 && lanDraft.Rounds != 6
+                        && lanDraft.Rounds != 9)
+                        lanDraft.Rounds = customVal;
+                    if (lanDraft.RuleMode == "time"
+                        && lanDraft.Minutes != 30 && lanDraft.Minutes != 60)
+                        lanDraft.Minutes = customVal;
+                }
+                lanDraft.Sanitize();
+                if (lan.CreateRoom(lanDraft)) lanSettingsOpen = false;
+                else BuildLanLobby();
+                break;
+            }
             case "lan_join":
                 lan.JoinManual(lanIpText ?? "");
                 break;
@@ -942,6 +1790,7 @@ public partial class Main : IGuandanNetGame
         netHumanSeats.Sort();
         netTrusteeSeats.Clear();
         netMySeat = 0;
+        LanResetMatchRules();
         mode = string.IsNullOrEmpty(m) ? "full" : m;
         teamLevelIdx[0] = 0;
         teamLevelIdx[1] = 0;
@@ -1116,7 +1965,7 @@ public partial class Main : IGuandanNetGame
             {
                 aiThinkingSeat = -1;
                 aiHasPending = false;
-                countdown = TurnSeconds;
+                countdown = EffectiveTurnSeconds;
                 lanTurnSeq++;
             }
         }
@@ -1147,7 +1996,7 @@ public partial class Main : IGuandanNetGame
         {
             aiThinkingSeat = -1;
             aiHasPending = false;
-            countdown = TurnSeconds;
+            countdown = EffectiveTurnSeconds;
             lanTurnSeq++;
         }
         if (state == "table") RefreshTable();
@@ -1231,13 +2080,17 @@ public partial class Main : IGuandanNetGame
             { "roundLevel", roundLevel },
             { "teamLevelIdx", new List<object>
                 { teamLevelIdx[0], teamLevelIdx[1] } },
-            { "countdown", Mathf.CeilToInt(Mathf.Max(0f, countdown)) },
+            { "countdown", EffectiveTurnSeconds <= 0f ? 0
+                : Mathf.CeilToInt(Mathf.Max(0f, countdown)) },
             { "message", broadcast }, { "tributeNote", tributeNote },
             { "bubble", bubbleDict },
             { "matchOver", matchOver },
             { "voices", new List<object>(recentNetVoices.ConvertAll(
                 v => (object)v)) },
             { "dealSeq", dealSeqCounter },
+            { "settings", RoomCfg.ToDict() },
+            { "roundsPlayed", lanRoundsPlayed },
+            { "spectators", lan != null ? lan.SpectatorCount : 0 },
         };
         if (lastPlaySeat >= 0 && playedCards[lastPlaySeat] != null
             && playedCards[lastPlaySeat].Count > 0)
@@ -1390,7 +2243,7 @@ public partial class Main : IGuandanNetGame
     private bool LanGuestTributeDone()
     {
         if (netRole != "guest") return false;
-        phase = currentSeat == 0 && !trustee ? "my" : "ai";
+        phase = currentSeat == 0 && !trustee && !IsSpectatorView ? "my" : "ai";
         noBeat = false;
         if (currentSeat == 0 && !trustee) CheckNoBeat();
         RefreshTable();
@@ -1896,6 +2749,21 @@ public partial class Main : IGuandanNetGame
         };
 
         mode = GuandanJson.GetString(snap, "mode", "full");
+        object snapSettings;
+        if (snap.TryGetValue("settings", out snapSettings)
+            && lan != null)
+            lan.Settings = RoomSettings.FromDict(
+                snapSettings as Dictionary<string, object>);
+        if (lan != null)
+        {
+            lan.IsSpectator = GuandanJson.GetBool(
+                snap, "spectator", lan.IsSpectator);
+            if (lan.IsSpectator) lan.SpectatorPerspective = r;
+            lan.SpectatorCount = GuandanJson.GetInt(
+                snap, "spectators", lan.SpectatorCount);
+        }
+        lanRoundsPlayed = GuandanJson.GetInt(
+            snap, "roundsPlayed", lanRoundsPlayed);
         roundLevel = GuandanJson.GetInt(snap, "roundLevel", 2);
         var tli = LanParseIntList(LanSnapGet(snap, "teamLevelIdx"));
         if (tli.Count == 2)
@@ -1913,7 +2781,7 @@ public partial class Main : IGuandanNetGame
                 avatarKeys[local] = LanAvatarKeyFromNet(
                     snapAvatars[(r + local) % 4]);
         }
-        avatarKeys[0] = "self";
+        if (!IsSpectatorView) avatarKeys[0] = "self";
         netHumanSeats.Clear();
         foreach (int s in LanParseIntList(LanSnapGet(snap, "humanSeats")))
             netHumanSeats.Add(rot(s));
@@ -2065,7 +2933,7 @@ public partial class Main : IGuandanNetGame
                 phase = "settlement";
                 break;
             default:
-                phase = currentSeat == 0 && !trustee ? "my" : "ai";
+                phase = currentSeat == 0 && !trustee && !IsSpectatorView ? "my" : "ai";
                 break;
         }
         trustee = LanParseIntList(
@@ -2074,7 +2942,7 @@ public partial class Main : IGuandanNetGame
         aiHasPending = false;
         aiPendingCards = null;
         if (snapPhase == "playing")
-            phase = currentSeat == 0 && !trustee ? "my" : "ai";
+            phase = currentSeat == 0 && !trustee && !IsSpectatorView ? "my" : "ai";
         lanGuestDealWait = false;
         bool wasTable = state == "table";
         state = "table";
@@ -2265,6 +3133,25 @@ public partial class Main : IGuandanNetGame
     // ------------------------------------------------------------ 每帧驱动
     private void LanUpdate(float dt)
     {
+        LanVoiceUpdate(dt);
+        // 离开联机页就停发现扫描（防其他关浮层路径漏停）
+        if (overlay != "lan" && lan != null && lan.DiscoveryActive)
+            lan.StopDiscovery();
+        // 附近房间页：刷新图标搜索时旋转（点刷新加速），绿点呼吸
+        if (overlay == "lan" && lan != null && lan.DiscoveryActive)
+        {
+            lanRefreshBoost = Mathf.Max(0f, lanRefreshBoost - dt * 0.7f);
+            lanRefreshAngle -= dt * (200f + 520f * lanRefreshBoost);
+            if (lanRefreshIcon != null)
+                lanRefreshIcon.localRotation =
+                    Quaternion.Euler(0f, 0f, lanRefreshAngle);
+            if (lanSearchDot != null)
+            {
+                float pulse = 1f + 0.22f
+                    * Mathf.Sin(Time.realtimeSinceStartup * 4.2f);
+                lanSearchDot.localScale = new Vector3(pulse, pulse, 1f);
+            }
+        }
         // 挂起的客人快照：发牌播满后套用
         if (pendingGuestSnapshot != null
             && (phase == "dealing" || lanGuestDealWait))
@@ -2282,6 +3169,7 @@ public partial class Main : IGuandanNetGame
 
         // 催促语音（倒计时 5 秒内，照 main.gd urge，只语音不气泡）
         if ((phase == "my" || phase == "ai")
+            && EffectiveTurnSeconds > 0f
             && countdown <= 5f && countdown > 4f
             && lanUrgeTurn != lanTurnSeq
             && (overlay == "" || netRole != "none"))
@@ -2300,6 +3188,7 @@ public partial class Main : IGuandanNetGame
 
         // 房主远程真人超时：15 秒到由房主代打（照 main.gd _on_timeout）
         if (netRole == "host" && phase == "ai"
+            && EffectiveTurnSeconds > 0f
             && LanHostWaitsRemote(currentSeat) && countdown <= 0f)
         {
             LanHostRemoteTimeout(currentSeat);
@@ -2350,7 +3239,7 @@ public partial class Main : IGuandanNetGame
                     Clear(fxLayer);
                     if (netRole == "guest")
                     {
-                        phase = currentSeat == 0 && !trustee ? "my" : "ai";
+                        phase = currentSeat == 0 && !trustee && !IsSpectatorView ? "my" : "ai";
                         noBeat = false;
                         if (currentSeat == 0 && !trustee) CheckNoBeat();
                         RefreshTable();
@@ -2362,16 +3251,19 @@ public partial class Main : IGuandanNetGame
                 }
                 break;
             case "my":
-                countdown -= dt;
+                if (EffectiveTurnSeconds > 0f) countdown -= dt;
                 UpdateClockVisual();
-                if (countdown <= 0f && netRole != "guest") OnTimeout();
+                if (EffectiveTurnSeconds > 0f && countdown <= 0f
+                    && netRole != "guest") OnTimeout();
                 break;
             case "ai":
-                countdown = Mathf.Max(0f, countdown - dt);
+                if (EffectiveTurnSeconds > 0f)
+                    countdown = Mathf.Max(0f, countdown - dt);
                 UpdateClockVisual();
                 if (netRole == "host" && LanHostWaitsRemote(currentSeat))
                 {
-                    if (countdown <= 0f) LanHostRemoteTimeout(currentSeat);
+                    if (EffectiveTurnSeconds > 0f && countdown <= 0f)
+                        LanHostRemoteTimeout(currentSeat);
                     break;
                 }
                 aiTimer -= dt;

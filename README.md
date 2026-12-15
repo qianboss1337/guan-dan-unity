@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.2-blue?logo=github" alt="最新版本 V1.2">
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.2"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%2038MB-brightgreen" alt="下载 IPA 38MB"></a>
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.3-blue?logo=github" alt="最新版本 V1.3">
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.3"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%2038MB-brightgreen" alt="下载 IPA 38MB"></a>
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
   <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-orange" alt="许可证 GPL-3.0">
@@ -23,7 +23,7 @@
 
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.2"><b>下载 App</b></a> ·
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.3"><b>下载 App</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·
   <a href="#更新日志">更新日志</a>
@@ -55,6 +55,11 @@
 
 ## 更新日志
 
+### V1.3
+- 🔊 新增音量自定义调节
+- 🚪 联机对局内现在可返回房间
+- ♠️ 优化花色选牌逻辑
+
 ### V1.2
 - 📶 局域网新增附近房间与房间设置，支持观战和实时语音
 
@@ -66,9 +71,9 @@
 
 ## 说明
 
-- iOS 版为未签名 IPA（约 38 MB），需侧载安装；网页版与安卓版后续推出。
+- iOS 版为未签名 IPA（约 38 MB），需侧载安装；网页版已上线，安卓版后续推出。
 - 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
-- 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机、实时语音），全房同步生效，满座/对局中可观战。
+- 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战。
 - 更新检测查 Unity 版自己的 `version-unity.json`，不做游戏内热更新。
 - 本仓库为公开仓库；局域网双机联机等以真机实测为准。
 

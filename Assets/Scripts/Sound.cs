@@ -41,13 +41,18 @@ using UnityEngine.Networking;
 public class GuandanSound : MonoBehaviour
 {
     public const int SampleRate = 22050;
-    public const int VoiceQueueMax = 24;   // 与安卓/联机语音队列一致，超限丢最旧
+    public const int VoiceQueueMax = 24;   // 与安卓版一致，超限丢最旧
     public const int VoiceCacheMax = 256;
     public const int PoolSize = 3;         // 每种音效播放器池大小，同 iOS playPooled
 
     public bool SfxOn = true;
     public bool BgmOn = true;
     public bool VibOn = true;
+    // 三项音量（0–1，设置页滑杆，PlayerPrefs 保存于 Main）：
+    // BGM 以原 0.40 为满格基准，音效/人物语音以 1.0 为满格。
+    public float BgmVol = 1f;
+    public float SfxVol = 1f;
+    public float VoiceVol = 1f;
 
     int[] _speakers = { 0, 1, 2, 3 };      // 座位→说话人组下标
     bool _gestureUnlocked;                 // 仅 WebGL 自动播放策略
@@ -117,7 +122,7 @@ public class GuandanSound : MonoBehaviour
             var go = new GameObject("BGMPlayer");
             go.transform.SetParent(transform, false);
             _bgmPlayer = go.AddComponent<AudioSource>();
-            _bgmPlayer.volume = 0.40f; // iOS BGM 音量 0.40
+            _bgmPlayer.volume = 0.40f * BgmVol;
             _bgmPlayer.loop = true;    // 无缝循环，同 iOS numberOfLoops=-1
             _bgmPlayer.playOnAwake = false;
         }
@@ -126,7 +131,7 @@ public class GuandanSound : MonoBehaviour
             var go = new GameObject("VoicePlayer");
             go.transform.SetParent(transform, false);
             _voicePlayer = go.AddComponent<AudioSource>();
-            _voicePlayer.volume = 1.0f; // iOS 语音音量 1.0
+            _voicePlayer.volume = VoiceVol;
             _voicePlayer.playOnAwake = false;
         }
     }
@@ -233,6 +238,21 @@ public class GuandanSound : MonoBehaviour
     }
 
     public void SetVib(bool on) { VibOn = on; }
+
+    /// <summary>三项音量：
+    /// 立即作用于正在播的 BGM/人物语音与已建音效池，之后新建的
+    /// 播放器在 EnsurePlayers/Play 时按当前值设。</summary>
+    public void SetVolumes(float bgm, float sfx, float voice)
+    {
+        BgmVol = Mathf.Clamp01(bgm);
+        SfxVol = Mathf.Clamp01(sfx);
+        VoiceVol = Mathf.Clamp01(voice);
+        EnsurePlayers();
+        _bgmPlayer.volume = 0.40f * BgmVol;
+        _voicePlayer.volume = VoiceVol;
+        foreach (var pool in _pools.Values)
+            foreach (var src in pool) src.volume = SfxVol;
+    }
 
     /// <summary>座位→说话人映射，speakers 为 4 个说话人组下标
     /// （0己方/1男1/2男2/3女）。非法长度整体忽略，单个越界值回退为
@@ -356,6 +376,7 @@ public class GuandanSound : MonoBehaviour
         }
         int idx = _poolIdx[clipName] % pool.Length;
         _poolIdx[clipName] = idx + 1;
+        pool[idx].volume = SfxVol;
         pool[idx].Stop();
         pool[idx].Play();
     }

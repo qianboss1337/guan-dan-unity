@@ -2263,7 +2263,10 @@ public static class GuandanEngine
 
     /// <summary>
     /// 某花色的全部同花顺组（Swift GameState.findSuitFlushes）：逢人配可补
-    /// 缺口，红桃时逢人配也可作本点牌；按 main 升序。suit 接受
+    /// 缺口，红桃时逢人配也可作本点牌。排序先看拆牌代价（理牌已成列的
+    /// 整组同花顺最优先，其次少拆炸弹/组合、少用逢人配），代价相同再按
+    /// main 升序——不能只按 main 排，否则会先选借逢人配拼的小同花顺，
+    /// 把现成整组和炸弹一起拆掉。suit 接受
     /// "♠"/"♥"/"♣"/"♦" 或 int 0..3。组内顺序与 Swift 一致（序列面值序，
     /// 补缺口的逢人配在末尾；作本点时在该点位置）。
     /// </summary>
@@ -2275,9 +2278,16 @@ public static class GuandanEngine
             ? (int)Convert.ToDouble(suit)
             : Array.IndexOf(Suits, suit == null ? "" : suit.ToString());
         if (suitI < 0 || suitI > 3) return new List<List<Card>>();
+        List<ICard> internalHand = ToInternal(hand);
+        GroupedTiers grouped = GroupedTiersOf(internalHand, level);
+        Func<ICard, int> tierOf = c =>
+        {
+            int gi = grouped.ById.ContainsKey(c.Id) ? grouped.ById[c.Id] : -1;
+            return gi >= 0 ? grouped.Groups[gi].Tier : 0;
+        };
         Dictionary<int, List<ICard>> byRank = new Dictionary<int, List<ICard>>();
         List<ICard> wilds = new List<ICard>();
-        foreach (ICard c in ToInternal(hand))
+        foreach (ICard c in internalHand)
         {
             if (c.Joker != 0) continue;
             if (IsWildI(c, level)) wilds.Add(c);
@@ -2287,8 +2297,19 @@ public static class GuandanEngine
                 byRank[c.Rank].Add(c);
             }
         }
-        List<KeyValuePair<List<ICard>, int>> groups =
-            new List<KeyValuePair<List<ICard>, int>>();
+        // 同点数多张时优先取拆损小的那张（散牌/低价值组合里的），
+        // 不要随手拿走炸弹列里的牌；逢人配同理。
+        foreach (List<ICard> cs in byRank.Values)
+        {
+            List<ICard> sorted = StableSorted(cs, (a, b) =>
+                tierOf(a) != tierOf(b) ? tierOf(a) < tierOf(b) : a.Id < b.Id);
+            cs.Clear();
+            cs.AddRange(sorted);
+        }
+        wilds = StableSorted(wilds, (a, b) =>
+            tierOf(a) != tierOf(b) ? tierOf(a) < tierOf(b) : a.Id < b.Id);
+        // {combo, main, 拆牌代价, 逢人配张数}
+        List<object[]> groups = new List<object[]>();
         HashSet<string> seen = new HashSet<string>();
         for (int s = 1; s < 11; s++)
         {
@@ -2319,12 +2340,24 @@ public static class GuandanEngine
                 + (wildAsSelf ? "s" : "");
             if (seen.Contains(sig)) continue;
             seen.Add(sig);
-            groups.Add(new KeyValuePair<List<ICard>, int>(combo, info.MainRank));
+            int wildUsed = missing + (wildAsSelf ? 1 : 0);
+            groups.Add(new object[]
+            {
+                combo, info.MainRank,
+                BreakPenalty(combo, grouped, info, level), wildUsed,
+            });
         }
-        groups = StableSorted(groups, (a, b) => a.Value < b.Value);
+        groups = StableSorted(groups, (a, b) =>
+        {
+            int pa = (int)a[2], pb = (int)b[2];
+            if (pa != pb) return pa < pb;
+            int wa = (int)a[3], wb = (int)b[3];
+            if (wa != wb) return wa < wb;
+            return (int)a[1] < (int)b[1];
+        });
         List<List<Card>> outList = new List<List<Card>>();
-        foreach (KeyValuePair<List<ICard>, int> g in groups)
-            outList.Add(Origs(g.Key));
+        foreach (object[] g in groups)
+            outList.Add(Origs((List<ICard>)g[0]));
         return outList;
     }
 

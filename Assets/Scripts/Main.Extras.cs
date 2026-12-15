@@ -749,24 +749,36 @@ public partial class Main
     }
 
     // ------------------------------------------------------------ 更新检测
-    // 照 main.gd 4985-5152：多源依次尝试 version-unity.json。
+    // 多源并行查 version-unity.json，取最高版本判定。
     // 2026-12-14 实测 jsDelivr 分支缓存会返回旧版本号（V1.0 检
     // 测不到 V1.1），故某源返回的版本不高于当前版时不能直接判
-    // 定「已是最新」，必须把其余源也查完、取最高版本再判定；
-    // 任一源已高于当前版则立即判定弹窗，不等其余源。全源失败
-    // 按 5/15/30 秒递增重试 3 次；自动检测进首页
-    // 1.5 秒后后台查、有新版每次冷启动都弹（本次启动内只弹
-    // 一次，回前台重查不重复弹），手动检查照样弹；
-    // 回前台 60 秒节流重查。只跳转下载页，不做游戏内热更新。
+    // 定「已是最新」，必须等其余源也回来、取最高版本再判定；
+    // 任一源已高于当前版则立即判定弹窗并中止其余请求。
+    // 2026-12-15 朋友 V1.1 手动检查一直「检查中」：旧版两源串
+    // 行、各 15 秒超时、全失败再重试 3 轮，最坏要等近 3 分钟，
+    // 且 raw.githubusercontent 国内常连不上。现改为 6 源并行
+    // （jsDelivr 三个 CDN 节点 + statically + ghfast 国内镜像
+    // + raw 兜底，均已实测返回当前 version-unity.json）、每源
+    // 6 秒硬超时（到点主动 Abort，不只靠 req.timeout，防 DNS
+    // 挂死）、手动检查只查一轮就给结果（失败显示可重试），自
+    // 动检测全失败按 5/15 秒后台重试 2 轮。最坏手动约 6 秒、
+    // 自动约 38 秒出结果，不再长时间「检查中」。
+    // 自动检测进首页 1.5 秒后后台查、有新版每次冷启动都弹
+    // （本次启动内只弹一次，回前台重查不重复弹），手动检查
+    // 照样弹；回前台 60 秒节流重查。只跳转下载页，不热更新。
     // Unity 版自己的版本文件 version-unity.json（与 Godot 版
     // version.json 分开，版本号线独立：Unity 从 V1.0 起）
     private static readonly string[] UpdateSources =
     {
         "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
+        "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
+        "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
+        "https://cdn.statically.io/gh/qianboss1337/guan-dan/main/version-unity.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
         "https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
     };
-    private const float UpdateTimeout = 15f; // 单源超时，国内慢网
-    private static readonly float[] UpdateRetryDelays = { 5f, 15f, 30f };
+    private const float UpdateTimeout = 6f; // 单源硬超时（秒）
+    private static readonly float[] UpdateRetryDelays = { 5f, 15f };
     private const string UpdateFallbackUrl =
         "https://github.com/qianboss1337/guan-dan-unity/releases/latest";
 
@@ -782,7 +794,10 @@ public partial class Main
     private bool updateInflight;
     private bool updateManual;
     private int updateAttempt;
-    private int updateSourceIdx;
+    private int updateGen;      // 轮次号：新一轮/已判定后旧回调作废
+    private int updatePendingSources;  // 本轮还没回来的源数
+    private readonly List<UnityWebRequest> updateActiveReqs =
+        new List<UnityWebRequest>();
     private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
     private float updateRetryWait = -1f;
     private string updateStatus = ""; // checking / latest / failed / newer
@@ -864,7 +879,7 @@ public partial class Main
         if (updateRetryWait >= 0f && !updateInflight)
         {
             updateRetryWait -= dt;
-            if (updateRetryWait < 0f) TryUpdateSource();
+            if (updateRetryWait < 0f) StartUpdateRound();
         }
         // 自动检测：只 App 版，进首页（启动动画播完）1.5 秒后查
         if (!IsWebExtras() && !updateChecked && launchDone &&
@@ -918,49 +933,61 @@ public partial class Main
         }
         updateManual = manual;
         updateAttempt = 0;
-        updateSourceIdx = 0;
-        updateBestData = null;
         updateStatus = "checking";
         updateLastStart = Time.realtimeSinceStartup;
-        TryUpdateSource();
+        StartUpdateRound();
     }
 
-    private void TryUpdateSource()
+    // 一轮并行查询：6 源同时发，谁先报新版谁赢；全回来取最高
+    private void StartUpdateRound()
     {
-        if (updateSourceIdx >= UpdateSources.Length)
-        {
-            // 各源都查完：有一份可解析就按其中最高版本判定
-            // （不高于当前版即已是最新），全失败才走重试
-            if (updateBestData != null)
-            {
-                UpdateVersionData best = updateBestData;
-                updateBestData = null;
-                HandleUpdateData(best);
-            }
-            else UpdateRoundFailed();
-            return;
-        }
-        // 加时间戳防 CDN/中间缓存返回旧版本
-        string url = UpdateSources[updateSourceIdx] + "?t=" +
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        updateGen++;
+        int gen = updateGen;
+        updateBestData = null;
+        updatePendingSources = UpdateSources.Length;
         updateInflight = true;
-        StartCoroutine(UpdateRequestRoutine(url));
+        string stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            .ToString();
+        foreach (string src in UpdateSources)
+        {
+            // 加时间戳防 CDN/中间缓存返回旧版本（jsDelivr 分支
+            // 缓存忽略参数，靠多源取最高兜底）
+            StartCoroutine(UpdateRequestRoutine(gen, src + "?t=" + stamp));
+        }
     }
 
-    private IEnumerator UpdateRequestRoutine(string url)
+    private IEnumerator UpdateRequestRoutine(int gen, string url)
     {
         string text = null;
-        using (var req = UnityWebRequest.Get(url))
+        var req = UnityWebRequest.Get(url);
+        updateActiveReqs.Add(req);
+        req.timeout = Mathf.RoundToInt(UpdateTimeout);
+        req.SetRequestHeader("Accept", "application/json");
+        req.SetRequestHeader("User-Agent", "YiQiLaiGuanDan");
+        var op = req.SendWebRequest();
+        float deadline = Time.realtimeSinceStartup + UpdateTimeout;
+        while (!op.isDone)
         {
-            req.timeout = Mathf.RoundToInt(UpdateTimeout);
-            req.SetRequestHeader("Accept", "application/json");
-            req.SetRequestHeader("User-Agent", "YiQiLaiGuanDan");
-            yield return req.SendWebRequest();
-            if (req.result == UnityWebRequest.Result.Success &&
-                req.responseCode == 200)
-                text = req.downloadHandler.text;
+            if (gen != updateGen || Time.realtimeSinceStartup >= deadline)
+            {
+                // 已判定/新一轮，或硬超时：主动中止，不干等
+                req.Abort();
+                break;
+            }
+            yield return null;
         }
-        updateInflight = false;
+        // 等中止真正落定再释放，避免 Dispose 时请求还在跑
+        float abortDeadline = Time.realtimeSinceStartup + 1f;
+        while (!op.isDone && Time.realtimeSinceStartup < abortDeadline)
+            yield return null;
+        if (op.isDone && gen == updateGen &&
+            req.result == UnityWebRequest.Result.Success &&
+            req.responseCode == 200)
+            text = req.downloadHandler.text;
+        updateActiveReqs.Remove(req);
+        req.Dispose();
+        if (gen != updateGen) yield break; // 旧轮回调，作废
+
         UpdateVersionData data = null;
         if (!string.IsNullOrEmpty(text))
         {
@@ -972,29 +999,42 @@ public partial class Main
             string tag = ParseUpdateTag(data);
             if (IsNewerVersion(tag))
             {
-                // 已确认有新版，立即判定，不等其余源
+                // 已确认有新版，立即判定并中止其余源
+                updateGen++;
+                foreach (var r in updateActiveReqs) r.Abort();
+                updateActiveReqs.Clear();
+                updateInflight = false;
                 updateBestData = null;
                 HandleUpdateData(data);
                 yield break;
             }
             // 不高于当前版：可能是该源缓存的旧数据，先记下，
-            // 继续查其余源，全部查完取最高版本再判定
+            // 等其余源回来取最高版本再判定
             if (updateBestData == null ||
                 CompareVersions(tag, ParseUpdateTag(updateBestData)) > 0)
                 updateBestData = data;
         }
-        // 本源失败或返回旧版本，换下一个源
-        updateSourceIdx++;
-        TryUpdateSource();
+        updatePendingSources--;
+        if (updatePendingSources > 0) yield break;
+        // 本轮全部回来
+        updateInflight = false;
+        if (updateBestData != null)
+        {
+            UpdateVersionData best = updateBestData;
+            updateBestData = null;
+            HandleUpdateData(best);
+        }
+        else UpdateRoundFailed();
     }
 
     private void UpdateRoundFailed()
     {
-        if (updateAttempt < UpdateRetryDelays.Length)
+        // 手动检查不重试：一轮（约 6 秒）没结果就报失败，
+        // 用户可立即点重新检查，不再长时间「检查中」
+        if (!updateManual && updateAttempt < UpdateRetryDelays.Length)
         {
             updateRetryWait = UpdateRetryDelays[updateAttempt];
             updateAttempt++;
-            updateSourceIdx = 0;
             updateBestData = null;
             updateStatus = "checking";
         }
@@ -1634,7 +1674,17 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.2", Current = true,
+            Version = "V1.3", Current = true,
+            Items = new[]
+            {
+                new[] { "🔊", "新增音量自定义调节" },
+                new[] { "🚪", "联机对局内现在可返回房间" },
+                new[] { "♠️", "优化花色选牌逻辑" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.2", Current = false,
             Items = new[] { new[] { "📶", "局域网新增附近房间与房间设置，支持观战和实时语音" } },
         },
         new ChangelogSection
@@ -1971,10 +2021,10 @@ public partial class Main
             capCx, hy + 25f, capW, 20);
         LabelLeft(root, "新版本来啦", 13.5f, Cream, pcx, hy + 25f);
 
-        string[][] items =
-        {
-            new[] { "🛠️", "修正了一些错误并改善了一些交互体验" },
-        };
+        // 公告条目取更新日志当前版本，避免升版漏改公告
+        string[][] items = ChangelogSections[0].Items;
+        foreach (var sec in ChangelogSections)
+            if (sec.Version == AppVersion) { items = sec.Items; break; }
         for (int idx = 0; idx < items.Length; idx++)
         {
             float iy = py + 140f + idx * 44f;

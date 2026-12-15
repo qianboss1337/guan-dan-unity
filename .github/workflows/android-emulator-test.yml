@@ -28,8 +28,13 @@ jobs:
           disable-animations: true
           script: |
             adb install -r YiQiLaiGuanDan.apk
+            adb shell settings put secure immersive_mode_confirmations confirmed
             adb shell am start -n com.qianboss1337.yiqilaiguandan.unity/com.unity3d.player.UnityPlayerActivity
-            sleep 45
+            sleep 20
+            adb shell input tap 1540 505
+            sleep 2
+            adb shell input tap 900 645
+            sleep 25
             adb exec-out screencap -p > screenshot-1-launch.png
             adb shell input tap 1200 877
             sleep 3
@@ -47,7 +52,7 @@ jobs:
             adb shell input tap 1764 435
             sleep 10
             adb exec-out screencap -p > screenshot-5-table.png
-            adb shell dumpsys window windows | grep -i -A2 -B2 mCurrentFocus > focus.txt || true
+            adb shell pidof com.qianboss1337.yiqilaiguandan.unity > focus.txt || true
             adb logcat -d > logcat.txt
             ls -lh screenshot*.png logcat.txt
       - name: Upload screenshot and log

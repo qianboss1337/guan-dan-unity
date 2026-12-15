@@ -1,3 +1,4 @@
+#if UNITY_IOS
 using System.IO;
 using UnityEditor;
 using UnityEditor.Build;
@@ -7,8 +8,11 @@ using UnityEngine;
 
 // iOS 构建后处理：把 Godot 版 export_presets.cfg 的 additional_plist_content
 // 逐项写入 Unity 生成的 Xcode 工程 Info.plist（局域网权限说明、120Hz、游戏模式、分类）。
-// 注意：不加 #if UNITY_IOS 守卫——CI 若在切换到 iOS 目标前编译 Editor 程序集，
-// 守卫会让本回调整体消失、plist 键静默缺失；CI 已装 iOS 模块，UnityEditor.iOS.Xcode 可直接引用。
+// 平台守卫：UnityEditor.iOS.Xcode 只在装了 iOS 模块时存在，
+// 安卓/WebGL 的 CI 没装 iOS 模块，不加守卫会编译失败
+// （2026-12-15 build-android #4 实测 CS0234）。各 CI 都以
+// -buildTarget 指定目标启动，UNITY_IOS 在 iOS 构建时已定义，
+// 回调不会消失；下次 iOS 打包后核对日志有本文件输出行。
 public class iOSPostProcess : IPostprocessBuildWithReport
 {
     public int callbackOrder => 0;
@@ -49,3 +53,4 @@ public class iOSPostProcess : IPostprocessBuildWithReport
         Debug.Log("iOSPostProcess Info.plist 已写入局域网/120Hz/游戏模式/分类键：" + plistPath);
     }
 }
+#endif

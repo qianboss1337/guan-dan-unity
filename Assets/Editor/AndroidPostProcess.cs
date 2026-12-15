@@ -1,3 +1,4 @@
+#if UNITY_ANDROID
 using System.IO;
 using System.Xml;
 using UnityEditor.Android;
@@ -7,10 +8,11 @@ using UnityEngine;
 // 联机与震动权限。不手写完整
 // AndroidManifest 覆盖 Unity 默认模板，避免模板升级时活动/
 // 主题等配置丢失。
-// 注意：不加 #if UNITY_ANDROID 守卫——理由同 iOSPostProcess：
-// CI 若在切换到安卓目标前编译 Editor 程序集，守卫会让回调
-// 整体消失、权限静默缺失。IPostGenerateGradleAndroidProject
-// 在 UnityEditor.CoreModule，iOS/WebGL 的 CI 也能编译本文件。
+// 平台守卫：UnityEditor.Android 只在装了安卓模块时存在，
+// iOS/WebGL 的 CI 没装安卓模块，不加守卫会编译失败
+// （同 iOSPostProcess 在安卓 CI 的 CS0234）。各 CI 都以
+// -buildTarget 指定目标启动，UNITY_ANDROID 在安卓构建时
+// 已定义，回调不会消失；打包后核对 APK 清单权限齐全。
 public class AndroidPostProcess : IPostGenerateGradleAndroidProject
 {
     public int callbackOrder => 999;
@@ -79,3 +81,4 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
         return false;
     }
 }
+#endif

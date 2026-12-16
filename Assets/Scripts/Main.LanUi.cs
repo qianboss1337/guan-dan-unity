@@ -798,22 +798,61 @@ public partial class Main : IGuandanNetGame
         LanPillBtn(cardCx, 369f, 240f, 48f, "立即开房", ink, goldBtn,
             goldBtn, 21, () => LanActivate("lan_open_settings"), true);
 
-        // 右：输入房间号加入卡
+        // 右：在线房间列表（所有人可见）+ 输房间号加入
+        lan.RefreshOnlineRooms();
         float joinCx = 658f;
         Panel(overlayLayer, joinCx, cardCy, 486f, cardH,
             new Color(0.07f, 0.15f, 0.30f, 0.92f), true, false, 22f);
         LanStrokeRRect(joinCx, cardCy, 486f, cardH, 22f, 1.2f,
             WithA(Color.white, 0.28f));
-        Label(overlayLayer, "加入房间", 32, Color.white, joinCx, 192f,
-            220, 42);
-        Panel(overlayLayer, joinCx, 219f, 70f, 3.5f, goldBtn, false);
-        Label(overlayLayer, "输入朋友发你的 6 位房间号", 18, subBlue,
-            joinCx, 245f, 400, 26);
-        lanCodeInput = LanMakeInput(joinCx, 300f, 300f, 52f,
-            "6 位房间号", lanCodeText, 6, 24f, true,
+        LabelLeft(overlayLayer, "在线房间", 27, Color.white, 445f, 152f);
+        LanPillBtn(856f, 150f, 92f, 38f, "刷新", Color.white,
+            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 17,
+            () => { LanCaptureInputs(); LanClick();
+                lan.RefreshOnlineRooms(true); }, true);
+        var orooms = lan.OnlineRooms;
+        if (orooms.Count == 0)
+        {
+            Label(overlayLayer, "暂无在线房间", 20,
+                WithA(subBlue, 0.95f), joinCx, 215f, 400, 30);
+            Label(overlayLayer, "让朋友先创建房间，或在下面输房间号加入",
+                14, WithA(subBlue, 0.7f), joinCx, 243f, 460, 22);
+        }
+        int oshown = Mathf.Min(2, orooms.Count);
+        for (int i = 0; i < oshown; i++)
+        {
+            string code = orooms[i].Key;
+            int peers = orooms[i].Value;
+            float ry = 198f + i * 62f;
+            Panel(overlayLayer, joinCx, ry, 450f, 54f,
+                WithA(Color.white, 0.09f), true, false, 16f);
+            LanStrokeRRect(joinCx, ry, 450f, 54f, 16f, 1.2f,
+                WithA(goldBtn, 0.75f));
+            LanEllipse(468f, ry, 38f, 38f, LanRoomAvatarColor(code));
+            Label(overlayLayer, "房", 18, Color.white, 468f, ry + 1f,
+                38, 26);
+            LabelLeft(overlayLayer, "房间 " + code, 21, Color.white,
+                500f, ry - 12f);
+            LabelLeft(overlayLayer, peers + " 人在线", 15, subBlue,
+                500f, ry + 14f);
+            LanPillBtn(828f, ry, 92f, 34f, "加入", ink, goldBtn,
+                goldBtn, 18, () =>
+                {
+                    LanCaptureInputs();
+                    lan.Nickname = (lanNickText ?? "").Trim();
+                    LanClick();
+                    lan.JoinOnlineRoom(code);
+                }, true);
+        }
+        if (orooms.Count > oshown)
+            Label(overlayLayer, "还有 " + (orooms.Count - oshown)
+                + " 个房间", 13, WithA(subBlue, 0.75f), joinCx, 322f,
+                300, 20);
+        lanCodeInput = LanMakeInput(590f, 362f, 280f, 46f,
+            "6 位房间号", lanCodeText, 6, 21f, true,
             v => lanCodeText = v);
-        LanPillBtn(joinCx, 369f, 240f, 48f, "加入房间", ink, goldBtn,
-            goldBtn, 21, () => LanActivate("online_join"), true);
+        LanPillBtn(800f, 362f, 120f, 46f, "加入", ink, goldBtn,
+            goldBtn, 20, () => LanActivate("online_join"), true);
 
         // 底部：昵称（与局域网共用）+ 提示
         lanNickInput = LanMakeInput(205f, 417f, 300f, 36f,

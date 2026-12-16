@@ -2213,6 +2213,62 @@ public class GuandanLan : MonoBehaviour
         }
     }
 
+
+    // 在线房间列表（所有人可见）：拉服务器 /api/rooms
+    public readonly List<KeyValuePair<string, int>> OnlineRooms =
+        new List<KeyValuePair<string, int>>();
+    long _onlineRoomsAtMs;
+    bool _onlineRoomsBusy;
+    string _onlineRoomsSig = "";
+    public void RefreshOnlineRooms(bool force = false)
+    {
+        long now = Conn.NowMs();
+        if (_onlineRoomsBusy) return;
+        if (!force && now < _onlineRoomsAtMs) return;
+        _onlineRoomsAtMs = now + 3000;
+        StartCoroutine(OnlineRoomsRoutine());
+    }
+    System.Collections.IEnumerator OnlineRoomsRoutine()
+    {
+        _onlineRoomsBusy = true;
+#if UNITY_WEBGL
+        string url = "https://qian.baqian.space/api/rooms";
+#else
+        string url = "http://42.194.194.77:8989/api/rooms";
+#endif
+        using (var req = UnityWebRequest.Get(url))
+        {
+            req.timeout = 5;
+            yield return req.SendWebRequest();
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                var parsed = GuandanJson.Parse(req.downloadHandler.text)
+                    as Dictionary<string, object>;
+                OnlineRooms.Clear();
+                if (parsed != null)
+                    foreach (var kv in parsed)
+                    {
+                        int n = 0;
+                        try { n = Convert.ToInt32(kv.Value); } catch { }
+                        if (kv.Key.Length == 6) OnlineRooms.Add(
+                            new KeyValuePair<string, int>(kv.Key, n));
+                    }
+                OnlineRooms.Sort((a, b) =>
+                    string.Compare(a.Key, b.Key, StringComparison.Ordinal));
+                var sb = new StringBuilder();
+                foreach (var r in OnlineRooms)
+                    sb.Append(r.Key).Append(':').Append(r.Value).Append(';');
+                string sig = sb.ToString();
+                if (sig != _onlineRoomsSig)
+                {
+                    _onlineRoomsSig = sig;
+                    LobbyChanged();
+                }
+            }
+        }
+        _onlineRoomsBusy = false;
+    }
+
     long _serverPingAtMs;
     bool _serverPingBusy;
     // 房主单独+AI 时没有客人回 pong，改测服务器 HTTP 往返显示延迟

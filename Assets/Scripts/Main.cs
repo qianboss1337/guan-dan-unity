@@ -1994,6 +1994,26 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float gap = 10f;
             float halfW = (bw - gap) / 2f;
             Color fg = StyleFg();
+            if (web)
+            {
+                // 网页版不支持联机：整行一个下载 App 按钮
+                var dlBtn = Btn(homeLayer, "", cxr, y + lanH / 2f, bw,
+                    lanH, false, 19f, () =>
+                    {
+                        ClickHaptic();
+                        OpenExternalUrl(
+                            "https://github.com/qianboss1337/guan-dan-unity/releases/latest");
+                    });
+                IconIn(dlBtn.transform, "wifi", -bw / 2f + 40f, 0f,
+                    19f, fg);
+                LabelInLeft(dlBtn.transform, "下载 App", 19f, fg,
+                    -bw / 2f + 58f, 0f);
+                LabelInLeft(dlBtn.transform, "联机对战请用 App", 12.5f,
+                    WithA(fg, 0.85f),
+                    -bw / 2f + 58f + MeasureText("下载 App", 19f) + 8f, 0f);
+            }
+            else
+            {
             // 在线联机（服务器房间转发，跨网络）
             var onlineBtn = Btn(homeLayer, "", cxr - halfW / 2f - gap / 2f,
                 y + lanH / 2f, halfW, lanH, false, 19f, () =>
@@ -2008,7 +2028,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             IconIn(onlineBtn.transform, "globe",
                 -halfW / 2f + 40f, 0f, 19f, fg);
             LabelInLeft(onlineBtn.transform,
-                web ? "下载 App" : "在线联机", 19f, fg,
+                "在线联机", 19f, fg,
                 -halfW / 2f + 58f, 0f);
             // 局域网联机
             var lanBtn = Btn(homeLayer, "", cxr + halfW / 2f + gap / 2f,
@@ -2023,9 +2043,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 });
             IconIn(lanBtn.transform, "wifi",
                 -halfW / 2f + 40f, 0f, 19f, fg);
-            LabelInLeft(lanBtn.transform,
-                web ? "下载 App" : "局域网联机", 19f, fg,
+            LabelInLeft(lanBtn.transform, "局域网联机", 19f, fg,
                 -halfW / 2f + 58f, 0f);
+            }
         }
         y += lanH + 10f;
 

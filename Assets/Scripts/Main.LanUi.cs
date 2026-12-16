@@ -848,16 +848,21 @@ public partial class Main : IGuandanNetGame
                 WithA(Color.white, 0.09f), true, false, 16f);
             LanStrokeRRect(joinCx, ry, 450f, 54f, 16f, 1.2f,
                 WithA(goldBtn, 0.75f));
-            LanEllipse(468f, ry, 38f, 38f, LanRoomAvatarColor(code));
-            Label(overlayLayer, "房", 18, Color.white, 468f, ry + 1f,
-                38, 26);
+            LanEllipse(468f, ry, 38f, 38f,
+                LanRoomAvatarColor(roomName != "" ? roomName : code));
+            Label(overlayLayer,
+                roomName != "" ? roomName.Substring(0, 1) : "房",
+                18, Color.white, 468f, ry + 1f, 38, 26);
             LabelLeft(overlayLayer,
                 roomName != "" ? roomName + "的房间" : "房间 " + code,
                 21, Color.white, 500f, ry - 12f);
             LabelLeft(overlayLayer,
-                peers + " 人在线 · 房间号 " + code
-                    + (locked ? " · 有密码" : ""),
+                peers + " 人在线 · 房间号 " + code,
                 15, subBlue, 500f, ry + 14f);
+            if (locked)
+                EmojiLabel(overlayLayer, "🔒",
+                    512f + MeasureText(peers + " 人在线 · 房间号 "
+                        + code, 15f), ry + 14f, 16f);
             LanPillBtn(828f, ry, 92f, 34f, "加入", ink, goldBtn,
                 goldBtn, 18, () =>
                 {

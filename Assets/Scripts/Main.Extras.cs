@@ -621,7 +621,7 @@ public partial class Main
         var reach = Application.internetReachability;
         bool online = reach != NetworkReachability.NotReachable;
         string netTxt = reach == NetworkReachability.ReachableViaLocalAreaNetwork
-            ? "WiFi"
+            ? ""
             : reach == NetworkReachability.ReachableViaCarrierDataNetwork
                 ? CarrierTechText() : "无网络";
         // 真实电量：batteryLevel 0..1，-1 = 未知（只画外框不造假）

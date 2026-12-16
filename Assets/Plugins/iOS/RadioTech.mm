@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 // 动态调用 CoreTelephony，避免链接 framework
-extern "C" const char* GuandanRadioTech() {
+extern "C" const char* YiQiLaiGuanDanRadioTech() {
     static char buf[8] = {0};
     buf[0] = 0;
         Class cls = NSClassFromString(@"CTTelephonyNetworkInfo");

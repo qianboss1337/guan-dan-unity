@@ -31,6 +31,7 @@ using System.Threading.Tasks;
 using System.Net.WebSockets;
 #endif
 using UnityEngine;
+using UnityEngine.Networking;
 
 /// <summary>主逻辑需实现的联机回调（对应 lan.gd 的 game._net_*）。</summary>
 public interface IGuandanNetGame
@@ -2212,9 +2213,38 @@ public class GuandanLan : MonoBehaviour
         }
     }
 
+    long _serverPingAtMs;
+    bool _serverPingBusy;
+    // 房主单独+AI 时没有客人回 pong，改测服务器 HTTP 往返显示延迟
+    System.Collections.IEnumerator ServerPingRoutine()
+    {
+        _serverPingBusy = true;
+        long t0 = Conn.NowMs();
+#if UNITY_WEBGL
+        string pingUrl = "https://dl.baqian.space/api/version";
+#else
+        string pingUrl = "http://42.194.194.77:8989/api/version";
+#endif
+        using (var req = UnityWebRequest.Get(pingUrl))
+        {
+            req.timeout = 5;
+            yield return req.SendWebRequest();
+            if (req.result == UnityWebRequest.Result.Success)
+                LatencyMs = (int)(Conn.NowMs() - t0);
+        }
+        _serverPingBusy = false;
+    }
+
     void Update()
     {
         long now = Conn.NowMs();
+        if (OnlineMode && State != "idle" && !_serverPingBusy
+            && now >= _serverPingAtMs
+            && (IsHost() ? _onlinePeers.Count == 0 : LatencyMs < 0))
+        {
+            _serverPingAtMs = now + 2000;
+            StartCoroutine(ServerPingRoutine());
+        }
         PollDiscovery(now);
         DispatchOnline();
         OnlineRelayTick(now);

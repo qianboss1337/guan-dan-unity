@@ -2066,7 +2066,9 @@ public partial class Main
             float itemY = secY + 38f;
             foreach (var item in sec.Items)
             {
-                ContentEmoji(ctx, item[0], px + 40.5f, itemY, 21f);
+                var dotPanel = ContentPanel(ctx, px + 40.5f, itemY,
+                    9f, 9f, GoldLight, true, 4.5f);
+                dotPanel.sprite = circleSprite;
                 ContentLabelLeft(ctx, item[1], 16f, Cream,
                     px + 57f, itemY);
                 itemY += 34f;
@@ -2350,15 +2352,12 @@ public partial class Main
         for (int idx = 0; idx < items.Length; idx++)
         {
             float iy = py + 140f + idx * 44f;
-            var ring = Panel(root, px + 51f, iy, 42f, 42f,
-                WithA(Gold, 0.65f), true, false, 21f);
-            ring.sprite = circleSprite;
-            var disc = Panel(root, px + 51f, iy, 39.6f, 39.6f,
-                new Color(0.25f, 0.25f, 0.26f), true, false, 19.8f);
-            disc.sprite = circleSprite;
-            EmojiLabel(root, items[idx][0], px + 51f, iy, 21f);
+            // 日志条目前用圆点，不带图标（Hayden 2026-12-16 定）
+            var dot = Panel(root, px + 51f, iy, 9f, 9f,
+                GoldLight, true, false, 4.5f);
+            dot.sprite = circleSprite;
             LabelLeft(root, items[idx][1], 15.5f, Cream,
-                px + 86f, iy);
+                px + 70f, iy);
             Label(root, "◆", 8, Gold, px + pw - 40f, iy, 16, 14);
         }
         Label(root, "祝打牌愉快，头游常伴！", 15, GoldLight, pcx,

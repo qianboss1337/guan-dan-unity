@@ -694,7 +694,7 @@ public class GuandanLan : MonoBehaviour
             Current = this;
             YiQiLaiGuanDanWsConnect(
                 url.Replace("ws://42.194.194.77:8989",
-                    "wss://dl.baqian.space"));
+                    "wss://qian.baqian.space"));
 #else
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
@@ -2221,7 +2221,7 @@ public class GuandanLan : MonoBehaviour
         _serverPingBusy = true;
         long t0 = Conn.NowMs();
 #if UNITY_WEBGL
-        string pingUrl = "https://dl.baqian.space/api/version";
+        string pingUrl = "https://qian.baqian.space/api/version";
 #else
         string pingUrl = "http://42.194.194.77:8989/api/version";
 #endif

@@ -1316,6 +1316,19 @@ public class GuandanLan : MonoBehaviour
         });
     }
 
+    // 局域网房主进房后改房间设置：本地生效 + 大厅广播同步
+    // 全房（客人 GuestHandle lobby 分支套用 settings），
+    // PublishLobby 同时刷新附近房间广播的设置摘要。
+    // 在线房主走 OnlineUpdateSettings 发服务器，不走这里。
+    public bool HostUpdateSettings(RoomSettings settings)
+    {
+        if (!IsHost() || InGame || settings == null) return false;
+        Settings = settings.Clone();
+        Settings.Sanitize();
+        PublishLobby();
+        return true;
+    }
+
     public void OnlineNextRound()
     {
         if (OnlineMode && IsRoomHost())

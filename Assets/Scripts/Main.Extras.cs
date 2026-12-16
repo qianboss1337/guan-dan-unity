@@ -116,6 +116,22 @@ public partial class Main
             using (var tm = activity.Call<AndroidJavaObject>(
                        "getSystemService", "phone"))
             {
+                // 5G NSA 时 getDataNetworkType 常报 LTE，真实制式看
+                // TelephonyDisplayInfo override（3/4/5 都是 5G），
+                // GuandanRadioTech.java 注册监听缓存，读不到退回原判定
+                try
+                {
+                    using (var radio = new AndroidJavaClass(
+                               "com.qianboss1337.yiqilaiguandan.unity"
+                               + ".GuandanRadioTech"))
+                    {
+                        int ov = radio.CallStatic<int>(
+                            "getOverrideType", activity);
+                        if (ov == 3 || ov == 4 || ov == 5)
+                            return "5G";
+                    }
+                }
+                catch (System.Exception) { }
                 int type = tm.Call<int>("getDataNetworkType");
                 if (type == 20) return "5G";
                 if (type == 13) return "4G";
@@ -863,8 +879,8 @@ public partial class Main
     // 任一源已高于当前版则立即判定弹窗并中止其余请求。
     // 2026-12-15 朋友 V1.1 手动检查一直「检查中」：旧版两源串
     // 行、各 15 秒超时、全失败再重试 3 轮，最坏要等近 3 分钟，
-    // 且 raw.githubusercontent 国内常连不上。现改为 6 源并行
-    // （jsDelivr 三个 CDN 节点 + statically + ghfast 国内镜像
+    // 且 raw.githubusercontent 国内常连不上。现改为多源并行
+    // （服务器 + jsDelivr 三个 CDN 节点 + statically + ghfast 国内镜像
     // + raw 兜底，均已实测返回当前 version-unity.json）、每源
     // 6 秒硬超时（到点主动 Abort，不只靠 req.timeout，防 DNS
     // 挂死）、手动检查只查一轮就给结果（失败显示可重试），自
@@ -874,9 +890,17 @@ public partial class Main
     // （本次启动内只弹一次，回前台重查不重复弹），手动检查
     // 照样弹；回前台 60 秒节流重查。只跳转下载页，不热更新。
     // Unity 版自己的版本文件 version-unity.json（与 Godot 版
-    // version.json 分开，版本号线独立：Unity 从 V1.0 起）
+    // version.json 分开，版本号线独立：Unity 从 V1.0 起）。
+    // V1.5 起并行加 Hayden 服务器 /api/version：响应字段与
+    // version-unity.json 一致（version/notes/url/apk/ipa，
+    // 另带 updated_at 解析忽略），维护页发布新版后 App 直接
+    // 收到，不再只靠 GitHub 版本文件。服务器 /api/ 带跨站
+    // 允许头（Access-Control-Allow-Origin: *），网页版将来
+    // 若开检测可直接跨站读，客户端无需特殊处理（当前网页版
+    // 仍不检测，刷新即最新）。
     private static readonly string[] UpdateSources =
     {
+        "https://qian.baqian.space/api/version",
         "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
         "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
         "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
@@ -1055,7 +1079,7 @@ public partial class Main
         StartUpdateRound();
     }
 
-    // 一轮并行查询：6 源同时发，谁先报新版谁赢；全回来取最高
+    // 一轮并行查询：各源同时发，谁先报新版谁赢；全回来取最高
     private void StartUpdateRound()
     {
         updateGen++;
@@ -1255,19 +1279,26 @@ public partial class Main
         string path)
     {
         updateDownloading = true;
-        // 多源轮换防国内下载慢：GitHub 直链、加速代理、
-        // 网页版站点镜像（Pages 上同名包），失败/卡死自动换
+        // 多源轮换防国内下载慢，失败/卡死自动换。所有源都
+        // 带目标版本号，绝不用无版本号路径（服务器无版本号
+        // 路径是旧版包，下到会装回旧版）：
+        //   1) 更新数据下发的直链（/api/version 与
+        //      version-unity.json 的 apk/ipa 字段，形如
+        //      /download/V1.5/YiQiLaiGuanDan.apk；没下发时
+        //      HandleUpdateData 已拼 GitHub Release 附件地址）
+        //   2) Hayden 服务器带版本号直链兜底
+        //   3) GitHub 直链的 ghfast 加速镜像（仅 primary 是
+        //      GitHub 地址时拼，服务器直链不拼代理）
         string ext = Application.platform ==
             RuntimePlatform.Android ? ".apk" : ".ipa";
-        string[] sources =
-        {
-            // Hayden 服务器国内直链（IP 直连 8989）
-            "http://42.194.194.77:8989/download/YiQiLaiGuanDan" + ext,
-            primary,
-            "https://ghfast.top/" + primary,
-            "https://qianboss1337.github.io/guan-dan-unity/" +
-                "YiQiLaiGuanDan" + ext,
-        };
+        var sourceList = new List<string> { primary };
+        string serverUrl = "https://qian.baqian.space/download/"
+            + updateTag + "/YiQiLaiGuanDan" + ext;
+        if (!sourceList.Contains(serverUrl))
+            sourceList.Add(serverUrl);
+        if (primary.StartsWith("https://github.com/"))
+            sourceList.Add("https://ghfast.top/" + primary);
+        string[] sources = sourceList.ToArray();
         bool ok = false;
         for (int i = 0; i < sources.Length && !ok; i++)
         {
@@ -2054,7 +2085,22 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.4", Current = true,
+            // 条目渲染为小圆点 + 文字（首元素不显示，见
+            // BuildChangelogPage），文案不带图标
+            Version = "V1.5", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "修复房间内「房间设置」点不开" },
+                new[] { "•", "不洗牌改为真不洗牌效果" },
+                new[] { "•", "牌力均衡更准，同花顺也算进去" },
+                new[] { "•", "出牌语音和气泡台词更丰富" },
+                new[] { "•", "修复表情气泡、组合选牌和多指触控问题" },
+                new[] { "•", "在线联机更稳，断线可重连" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.4", Current = false,
             Items = new[]
             {
                 new[] { "📥", "更新弹窗新增「下载更新 / 手动下载」" },

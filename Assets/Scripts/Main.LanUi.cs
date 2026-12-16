@@ -134,6 +134,15 @@ public partial class Main : IGuandanNetGame
     private string lanCustomText = "";
     private bool lanInviteOn;
     private bool lanLobbyPinnedInGame; // 客人/观战局内打开大厅时保持，不被快照关掉
+    // 不洗牌收牌堆：本局已打出的牌按出牌顺序记录（LanOnPlay），
+    // 结算时拼上各家剩余手牌凑满 108 张存为上一局收牌顺序
+    // （LanOnSettle），下一局不洗牌只切牌不洗直接轮发。
+    // 第一局（无上一局记录）模拟一局打完的收牌堆，见
+    // LanSimulateCollectPile。只在本地权威路径记录（单机/局域网
+    // 房主走 DoPlay；客人/在线走快照不本地出牌，不记录）。
+    private readonly List<Card> lanCollectPile = new List<Card>();
+    private readonly HashSet<int> lanCollectIds = new HashSet<int>();
+    private List<Card> lanLastCollect; // 上一局完整收牌顺序（108 张）
     // 对局规则运行态（房主权威，客人随快照同步显示）
     private int lanRoundsPlayed;
     private float lanMatchStartAt = -1f;
@@ -154,6 +163,14 @@ public partial class Main : IGuandanNetGame
         return lan != null && lan.IsRoomHost();
     }
 
+    // 进房后改房间设置（在线房主走服务器同步、局域网房主走
+    // 大厅广播）：已进房、是房主、未开局
+    private bool LanEditingRoomSettings()
+    {
+        return lan != null && lan.State != "idle" && !lan.InGame
+            && LanIsRoomHost();
+    }
+
     private bool IsSpectatorView
     {
         get { return lan != null && lan.IsSpectator && netRole == "guest"; }
@@ -170,6 +187,10 @@ public partial class Main : IGuandanNetGame
 
     private void LanResetMatchRules()
     {
+        // 新整场第一局没有上一局收牌堆，不洗牌走模拟收牌堆
+        lanCollectPile.Clear();
+        lanCollectIds.Clear();
+        lanLastCollect = null;
         lanRoundsPlayed = 0;
         lanMatchStartAt = Time.realtimeSinceStartup;
         lanFlipFails[0] = 0;
@@ -241,6 +262,9 @@ public partial class Main : IGuandanNetGame
         lanLobbyPinnedInGame = false;
         lanInviteOn = false;
         lanSettingsOpen = false;
+        lanCollectPile.Clear();
+        lanCollectIds.Clear();
+        lanLastCollect = null;
         netSelftestFast = false;
         pendingGuestSnapshot = null;
         lanGuestDealWait = false;
@@ -304,16 +328,15 @@ public partial class Main : IGuandanNetGame
     }
 
 
-    // 发牌类型：随机 / 不洗牌（整副顺序轮发）/ 牌力均衡（重发到
-    // 四家炸弹数与大牌分接近为止，最多试 200 次取最均衡一手）
+    // 发牌类型：随机 / 不洗牌（真不洗牌，见下）/ 牌力均衡
+    // （重发到四家牌力分接近为止，最多试 200 次取最均衡一手）
     private List<List<Card>> LanDealHands(int level)
     {
         string type = RoomCfg.DealType;
         if (netRole == "none" || type == "random")
             return GuandanEngine.Deal(level);
         if (type == "noshuffle")
-            return GuandanEngine.DealFromDeck(
-                GuandanEngine.MakeDeck(), level);
+            return LanDealNoShuffle(level);
         List<List<Card>> best = null;
         double bestScore = double.MaxValue;
         for (int trial = 0; trial < 200; trial++)
@@ -321,22 +344,7 @@ public partial class Main : IGuandanNetGame
             var hands = GuandanEngine.Deal(level);
             var scores = new double[4];
             for (int seat = 0; seat < 4; seat++)
-            {
-                var byRank = new Dictionary<string, int>();
-                foreach (var c in hands[seat])
-                {
-                    int n;
-                    byRank.TryGetValue(c.Rank, out n);
-                    byRank[c.Rank] = n + 1;
-                    if (c.Rank == "大王") scores[seat] += 6;
-                    else if (c.Rank == "小王") scores[seat] += 5;
-                    else if (c.Rank == "A") scores[seat] += 3;
-                    else if (c.Rank == GuandanEngine.RankText(level))
-                        scores[seat] += 2;
-                }
-                foreach (var kv in byRank)
-                    if (kv.Value >= 4) scores[seat] += kv.Value * 4;
-            }
+                scores[seat] = LanHandPowerScore(hands[seat], level);
             double mean = (scores[0] + scores[1] + scores[2]
                 + scores[3]) / 4.0;
             double varSum = 0;
@@ -350,6 +358,240 @@ public partial class Main : IGuandanNetGame
             }
         }
         return best;
+    }
+
+    // 牌力均衡单家评分（服务器同规则，公式以此为准）：
+    //   大王 +6 / 小王 +5 / A +3 / 级牌（非 A 时）+2，
+    //   逐张计（级牌是 A 时只计 A 的 +3，不叠加）；
+    //   同点数 >=4 张：+ 张数*4（王不计入同点数）；
+    //   同花顺：每组 +22，按 LanCountSflushes 贪心不重叠提取
+    //   （含逢人配补缺口）。与炸弹/大牌分可重叠计（启发式）。
+    private static double LanHandPowerScore(List<Card> hand, int level)
+    {
+        double score = 0;
+        var byRank = new Dictionary<string, int>();
+        foreach (var c in hand)
+        {
+            if (c.Rank == "大王") score += 6;
+            else if (c.Rank == "小王") score += 5;
+            else
+            {
+                int n;
+                byRank.TryGetValue(c.Rank, out n);
+                byRank[c.Rank] = n + 1;
+                if (c.Rank == "A") score += 3;
+                else if (c.Rank == GuandanEngine.RankText(level))
+                    score += 2;
+            }
+        }
+        foreach (var kv in byRank)
+            if (kv.Value >= 4) score += kv.Value * 4;
+        score += LanCountSflushes(hand, level) * 22;
+        return score;
+    }
+
+    // 同花顺组数（贪心不重叠提取，确定性规则供服务器对齐）：
+    //   逢人配 = 红桃级牌，单独计数 W，不进花色点数表；
+    //   每花色点数表 cnt[2..14]（A=14，王不计）；
+    //   反复找窗口 start=1..10（面值 start..start+4，1 视为 A，
+    //   即 A2345 / 23456 / ... / 10JQKA），missing = 窗口内
+    //   cnt 为 0 的面值个数；missing <= W 时可成组；
+    //   每轮取 missing 最小者，相同取 start 最大者；扣掉窗口
+    //   内各面值 1 张、W -= missing，组数 +1，直到无可成组。
+    //   红桃窗口含级牌面值时 cnt 恒 0（红桃级牌都是逢人配），
+    //   由逢人配作本点牌补上，与引擎判定一致。
+    private static int LanCountSflushes(List<Card> hand, int level)
+    {
+        int wilds = 0;
+        var cnt = new int[4, 15]; // [花色 0♠1♥2♣3♦, 点数 2..14]
+        foreach (var c in hand)
+        {
+            if (GuandanEngine.IsWild(c, level)) { wilds++; continue; }
+            int suit = GuandanEngine.CardSuitInt(c);
+            int rank = GuandanEngine.CardRankInt(c);
+            if (suit >= 0 && rank >= 2 && rank <= 14)
+                cnt[suit, rank]++;
+        }
+        int groups = 0;
+        while (true)
+        {
+            int bestSuit = -1, bestStart = -1, bestMissing = int.MaxValue;
+            for (int suit = 0; suit < 4; suit++)
+                for (int start = 1; start <= 10; start++)
+                {
+                    int missing = 0;
+                    for (int i = 0; i < 5; i++)
+                    {
+                        int face = start + i == 1 ? 14 : start + i;
+                        if (cnt[suit, face] == 0) missing++;
+                    }
+                    if (missing > wilds) continue;
+                    if (missing < bestMissing
+                        || (missing == bestMissing
+                            && start > bestStart))
+                    {
+                        bestMissing = missing;
+                        bestSuit = suit;
+                        bestStart = start;
+                    }
+                }
+            if (bestSuit < 0) break;
+            for (int i = 0; i < 5; i++)
+            {
+                int face = bestStart + i == 1 ? 14 : bestStart + i;
+                if (cnt[bestSuit, face] > 0) cnt[bestSuit, face]--;
+            }
+            wilds -= bestMissing;
+            groups++;
+        }
+        return groups;
+    }
+
+    // 真不洗牌：拿上一局收牌顺序（出牌顺序 + 结算时各家剩余
+    // 手牌，LanOnPlay/LanOnSettle 记录）只切牌不洗发四家。
+    // 第一局无记录时模拟一局刚打完的收牌堆
+    // （LanSimulateCollectPile），效果与后续局一致。
+    // 切牌点在牌堆中段随机（20..87），模拟真人切牌。
+    // 发牌一手 3 张轮发（不是逐张）：收牌堆里组合成串，逐张
+    // 轮发会把每串均匀拆给四家，模拟实测炸弹反而比随机少
+    // （0.79 对 1.38 组/手）；一手 3 张（真人抓牌常见抓法，
+    // 且 108/(3*4) 整除、每家正好 27 张）保留成串效果，
+    // 模拟炸弹约 1.9 组/手、同花顺不低于随机。服务器同规则。
+    private List<List<Card>> LanDealNoShuffle(int level)
+    {
+        List<Card> pile = lanLastCollect;
+        if (pile == null || pile.Count != 108)
+            pile = LanSimulateCollectPile(level);
+        if (pile.Count != 108) // 兜底：牌堆异常退回随机发牌
+            return GuandanEngine.Deal(level);
+        int cut = rng.Next(20, 88);
+        var hands = new List<List<Card>>
+        {
+            new List<Card>(), new List<Card>(),
+            new List<Card>(), new List<Card>(),
+        };
+        for (int i = 0; i < 108; i++)
+            hands[(i / 3) % 4].Add(pile[(cut + i) % 108]);
+        for (int seat = 0; seat < 4; seat++)
+            hands[seat] = GuandanEngine.SortHand(hands[seat], level);
+        return hands;
+    }
+
+    // 模拟刚打完一局的收牌堆（第一局不洗牌用）：
+    //   随机发四家手牌 -> 每家一键理牌拆成组合列（炸弹/同花顺/
+    //   顺子/连对/三带二/三张/对子/单张，整手不重不漏）->
+    //   按一局出牌进程模拟收牌顺序：领出者出一组，其余三家
+    //   依次以 65% 概率跟一组同张数组（取最小的一组，模拟
+    //   管牌）、否则不出；领出优先出小组合，炸弹类留到后段
+    //   （每家只剩炸弹类或全局过半后才领出）；一轮打完由最后
+    //   出牌者领出下一轮。某家出完后其余继续，最后剩下的
+    //   组合按座位顺序拼在堆尾（末游剩余手牌）。
+    //   结果：108 张不重不漏，组合成串、大小牌成簇，与真实
+    //   收牌堆同分布量级；每局随机不同。
+    private List<Card> LanSimulateCollectPile(int level)
+    {
+        var hands = GuandanEngine.Deal(level);
+        var groups = new List<List<GroupColumn>>();
+        for (int seat = 0; seat < 4; seat++)
+        {
+            var cols = GuandanEngine.GroupHand(hands[seat], level);
+            // 出牌顺序键：非炸弹按主牌点数升序（级牌 90/王 99+
+            // 自然靠后），炸弹类整体后移；加随机噪声打散同键
+            // （噪声预先定死，比较器内不取随机，防排序不一致）
+            var noise = new Dictionary<GroupColumn, double>();
+            foreach (var g in cols) noise[g] = rng.NextDouble() * 6;
+            cols.Sort((a, b) =>
+            {
+                double ka = LanSimGroupKey(a) + noise[a];
+                double kb = LanSimGroupKey(b) + noise[b];
+                return ka < kb ? -1 : ka > kb ? 1 : 0;
+            });
+            groups.Add(cols);
+        }
+        var pile = new List<Card>(108);
+        int leader = rng.Next(0, 4);
+        int guard = 0;
+        while (pile.Count < 108 && guard++ < 400)
+        {
+            // 找下一个还有牌的领出者（顺时针找）
+            int lead = -1;
+            for (int k = 0; k < 4; k++)
+                if (groups[(leader + k) % 4].Count > 0)
+                { lead = (leader + k) % 4; break; }
+            if (lead < 0) break;
+            // 只剩一家有牌：剩余组合整段拼堆尾（末游余牌）
+            int alive = 0;
+            for (int seat = 0; seat < 4; seat++)
+                if (groups[seat].Count > 0) alive++;
+            if (alive == 1)
+            {
+                foreach (var g in groups[lead]) pile.AddRange(g.Cards);
+                groups[lead].Clear();
+                break;
+            }
+            var leadGroup = LanSimTakeLead(groups[lead],
+                pile.Count >= 54);
+            if (leadGroup == null) break;
+            pile.AddRange(leadGroup.Cards);
+            int lastPlayed = lead;
+            for (int k = 1; k < 4; k++)
+            {
+                int seat = (lead + k) % 4;
+                if (groups[seat].Count == 0) continue;
+                if (rng.NextDouble() >= 0.65) continue; // 不出
+                var follow = LanSimTakeFollow(groups[seat],
+                    leadGroup.Cards.Count);
+                if (follow == null) continue;
+                pile.AddRange(follow.Cards);
+                lastPlayed = seat;
+            }
+            leader = lastPlayed;
+        }
+        // 兜底：模拟未收完的组合按座位顺序拼尾，保证 108 张
+        for (int seat = 0; seat < 4; seat++)
+            foreach (var g in groups[seat]) pile.AddRange(g.Cards);
+        return pile;
+    }
+
+    private static double LanSimGroupKey(GroupColumn g)
+    {
+        // 炸弹类（炸弹/同花顺/天王炸）留到后段出
+        return (g.IsBomb ? 200 : 0) + g.MainRank;
+    }
+
+    // 领出一组：优先最小的非炸弹组；allowBomb（过半）或只剩
+    // 炸弹类时才领炸弹类里最小的一组
+    private static GroupColumn LanSimTakeLead(
+        List<GroupColumn> cols, bool allowBomb)
+    {
+        if (cols.Count == 0) return null;
+        int pick = 0;
+        if (!allowBomb)
+            for (int i = 0; i < cols.Count; i++)
+                if (!cols[i].IsBomb) { pick = i; break; }
+        var g = cols[pick];
+        cols.RemoveAt(pick);
+        return g;
+    }
+
+    // 跟一组同张数的非炸弹组（取主牌最小者，模拟刚好管上）；
+    // 没有同张数组则不出（不轻易炸）
+    private static GroupColumn LanSimTakeFollow(
+        List<GroupColumn> cols, int count)
+    {
+        int pick = -1;
+        for (int i = 0; i < cols.Count; i++)
+        {
+            if (cols[i].IsBomb || cols[i].Cards.Count != count)
+                continue;
+            if (pick < 0
+                || cols[i].MainRank < cols[pick].MainRank)
+                pick = i;
+        }
+        if (pick < 0) return null;
+        var g = cols[pick];
+        cols.RemoveAt(pick);
+        return g;
     }
 
     // 房间规则结算：过几（必打封顶/打过结束/翻山三把不过回2）、
@@ -521,11 +763,22 @@ public partial class Main : IGuandanNetGame
         lanSearchDot = null;
         // 与其他弹窗统一的变暗遮罩
         overlayDim = MakePopupDim(overlayLayer);
+        // 房间设置页：未进房建房时、或进房后房主改设置时都画
+        // 设置页（旧逻辑只在 idle 画，进房点「房间设置」置了
+        // lanSettingsOpen 仍画房间页，点不开）。进房改设置只
+        // 限房主且未开局；身份变化（房主顺延/已开局）自动关。
+        if (lanSettingsOpen && !lan.SelftestRunning
+            && (lan.State == "idle" || LanEditingRoomSettings()))
+        {
+            BuildLanSettingsPage();
+            return;
+        }
+        if (lanSettingsOpen && lan.State != "idle")
+            lanSettingsOpen = false;
         // 未进房：附近房间发现页（定版 UI 全屏）
         if (lan.State == "idle" && !lan.SelftestRunning)
         {
-            if (lanSettingsOpen) BuildLanSettingsPage();
-            else if (lanOnlineMode) BuildOnlineEntryPage();
+            if (lanOnlineMode) BuildOnlineEntryPage();
             else BuildLanDiscoveryPage();
             return;
         }
@@ -614,9 +867,14 @@ public partial class Main : IGuandanNetGame
                 px + 330f + (pw - 356f) / 2f, py + 89f, pw - 356f, 20,
                 TextAnchor.MiddleLeft)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
-            if (lan.OnlineMode && LanIsRoomHost() && !lan.InGame)
+            // 房主改设置入口：在线与局域网房主都有（局域网旧版
+            // 无入口，建房后改不了）；在线右侧还有复制房间号，
+            // 设置钮左移一格，局域网贴右
+            if (LanEditingRoomSettings())
                 NavyBtn(overlayLayer, "房间设置",
-                    px + pw - 26f - 62f - 134f, py + 89f, 124f, 38f,
+                    px + pw - 26f - 62f
+                        - (lan.OnlineMode ? 134f : 0f),
+                    py + 89f, 124f, 38f,
                     false, 15, () =>
                     {
                         LanCaptureInputs();
@@ -1198,8 +1456,7 @@ public partial class Main : IGuandanNetGame
                 WithA(new Color(1f, 0.86f, 0.59f),
                     0.15f + (float)starRng.NextDouble() * 0.35f));
         }
-        bool editingRoom = lanOnlineMode && LanIsRoomHost()
-            && !lan.InGame && lan.State == "guest";
+        bool editingRoom = LanEditingRoomSettings();
         LabelLeft(overlayLayer,
             editingRoom ? "房间设置"
                 : lanOnlineMode ? "创建在线房间" : "创建房间",
@@ -1967,6 +2224,9 @@ public partial class Main : IGuandanNetGame
                 lan.CreateRoom();
                 break;
             case "lan_open_settings":
+                // 进房改设置时草稿先同步当前房间设置
+                if (LanEditingRoomSettings())
+                    lanDraft = lan.Settings.Clone();
                 lanSettingsOpen = true;
                 BuildLanLobby();
                 break;
@@ -1985,10 +2245,14 @@ public partial class Main : IGuandanNetGame
                         lanDraft.Minutes = customVal;
                 }
                 lanDraft.Sanitize();
-                if (lanOnlineMode && LanIsRoomHost()
-                    && lan.State == "guest" && !lan.InGame)
+                if (LanEditingRoomSettings())
                 {
-                    lan.OnlineUpdateSettings(lanDraft);
+                    // 在线发服务器同步全房；局域网房主本地改并
+                    // 大厅广播（客人 lobby 消息套用新设置）
+                    if (lan.OnlineMode)
+                        lan.OnlineUpdateSettings(lanDraft);
+                    else
+                        lan.HostUpdateSettings(lanDraft);
                     lanSettingsOpen = false;
                     BuildLanLobby();
                     break;
@@ -2875,6 +3139,10 @@ public partial class Main : IGuandanNetGame
 
     private void LanOnStartRound()
     {
+        // 新一局开始：本局收牌记录清零（上一局完整收牌顺序
+        // lanLastCollect 已在结算时存好，发牌时已用过，不动）
+        lanCollectPile.Clear();
+        lanCollectIds.Clear();
         if (!LanSelftestFastActive()) netSelftestFast = false;
         dealSeqCounter++;
         settlementInfo = null;
@@ -3152,6 +3420,13 @@ public partial class Main : IGuandanNetGame
     private void LanOnPlay(int seat, List<Card> cards, ComboInfo info)
     {
         if (info == null || cards == null) return;
+        // 不洗牌收牌记录：打出的牌按出牌顺序进收牌堆（组内
+        // 顺序即打出顺序）。只本地权威路径走到这里（单机/局
+        // 域网房主 DoPlay，含远程真人 NetRemotePlay 转 DoPlay
+        // 与 AI 代打）；按 id 去重防重复记录。
+        foreach (var c in cards)
+            if (c.Id.HasValue && lanCollectIds.Add(c.Id.Value))
+                lanCollectPile.Add(c);
         int before = seat < hands.Count ? hands[seat].Count : cards.Count;
         int remaining = before - cards.Count;
         bool wasBeat = lastPlaySeat >= 0 && lastPlaySeat != seat;
@@ -3278,6 +3553,21 @@ public partial class Main : IGuandanNetGame
     private void LanOnSettle()
     {
         if (finished.Count != 4) return;
+        // 不洗牌收牌堆收尾：已打出顺序 + 各家剩余手牌（座位
+        // 0..3 顺序、手牌当前顺序）凑满 108 张存为上一局收
+        // 牌顺序，下一局只切不洗。凑不齐（中途重开等）不存，
+        // 下一局走模拟收牌堆。
+        {
+            var pile = new List<Card>(lanCollectPile);
+            var seen = new HashSet<int>(lanCollectIds);
+            for (int seat = 0; seat < 4 && seat < hands.Count; seat++)
+                foreach (var c in hands[seat])
+                    if (c.Id.HasValue && seen.Add(c.Id.Value))
+                        pile.Add(c);
+            if (pile.Count == 108) lanLastCollect = pile;
+            lanCollectPile.Clear();
+            lanCollectIds.Clear();
+        }
         int winTeam = finished[0] % 2;
         int partnerRank = finished.IndexOf((finished[0] + 2) % 4) + 1;
         int up = partnerRank == 2 ? 3 : partnerRank == 3 ? 2 : 1;

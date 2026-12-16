@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.4-blue?logo=github" alt="最新版本 V1.4">
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.4"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.5-blue?logo=github" alt="最新版本 V1.5">
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.4"><b>下载 App</b></a> ·
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><b>下载 App</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·
   <a href="#更新日志">更新日志</a>
@@ -58,6 +58,14 @@
 
 ## 更新日志
 
+### V1.5
+- 修复房间内「房间设置」点不开
+- 不洗牌改为真不洗牌效果
+- 牌力均衡更准，同花顺也算进去
+- 出牌语音和气泡台词更丰富
+- 修复表情气泡、组合选牌和多指触控问题
+- 在线联机更稳，断线可重连
+
 ### V1.4
 - 更新弹窗新增「下载更新 / 手动下载」
 - 安卓下载完自动安装，iOS 存到「文件」
@@ -82,8 +90,8 @@
 
 - iOS 版为未签名 IPA（约 39 MB），需侧载安装；安卓版为 APK（约 47 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩。
 - 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
-- 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战。
-- 更新检测多源并行查 Unity 版自己的 `version-unity.json`，取最高版本弹窗；不做游戏内热更新。
+- 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战；在线与局域网房主进房后都能打开「房间设置」改设置并同步全房。发牌类型含随机、不洗牌（按上一局收牌顺序只切不洗，第一局模拟收牌堆）和牌力均衡（同花顺也算进牌力）。
+- 更新检测多源并行查服务器 `/api/version` 与 Unity 版自己的 `version-unity.json`，取最高版本弹窗；不做游戏内热更新。
 - 本仓库为公开仓库；联机等功能以真机实测为准。
 
 ## 开发

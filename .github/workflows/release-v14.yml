@@ -12,14 +12,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: 49730811043
+          run-id: 49745355365
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: 49730866214
+          run-id: 49745406717
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: List files
@@ -29,10 +29,13 @@ jobs:
         with:
           tag_name: V1.4
           name: 一起来掼蛋 V1.4
+          make_latest: true
+          overwrite_files: true
           body: |
-            📥 更新弹窗新增「下载更新 / 手动下载」
-            🤖 安卓下载完自动安装，iOS 存到「文件」
-            🌐 新增在线联机，输房间号跨网络对战
+            ● 更新弹窗新增「下载更新 / 手动下载」
+            ● 安卓下载完自动安装，iOS 存到「文件」
+            ● 新增在线联机，输房间号跨网络对战
+            ● 状态栏新增联机延迟显示
           files: |
             dist/YiQiLaiGuanDan.ipa
             dist/YiQiLaiGuanDan.apk

@@ -64,8 +64,17 @@ public partial class Main : IGuandanNetGame
     private readonly List<int> netDisconnectedSeats = new List<int>();
     private bool lanEmoteOpen;        // 快捷表情面板展开
     private bool lanSpectatorOpen;    // 观战名单面板展开
-    private string lanEmoteToast = ""; // 大厅/观战表情提示行
+    private string lanEmoteToast = ""; // 观战表情提示行
+    private string lanEmoteToastText = ""; // 观战表情原文（emoji 渲染用）
     private float lanEmoteToastUntil;
+    // 大厅座位气泡（绝对座位号）：座位卡旁白气泡，同牌桌 bubble
+    private readonly string[] lanLobbyBubbleText = new string[4];
+    private readonly float[] lanLobbyBubbleUntil = new float[4];
+    private readonly List<GameObject>[] lanLobbyBubbleObjs =
+        { new List<GameObject>(), new List<GameObject>(),
+          new List<GameObject>(), new List<GameObject>() };
+    private readonly List<GameObject> lanEmoteToastObjs =
+        new List<GameObject>();
     private int netMySeat;
     private int netEventSeq;
     private Dictionary<string, object> lastNetEvent;
@@ -685,6 +694,7 @@ public partial class Main : IGuandanNetGame
         LanSeatCard(3, px + 22f + cardW / 2f, cy, cardW, cardH);
         LanSeatCard(1, px + pw - 22f - cardW / 2f, cy, cardW, cardH);
         LanSeatCard(0, cx, py + 250f + cardH / 2f, cardW, cardH);
+        LanDrawLobbyBubbles(px, py, pw, cx, cy, cardW, cardH);
 
         // 底部操作行（全部 NavyBtn：普通深蓝渐变金边、主金渐变、
         // 禁用深灰；照 _lan_btn/_navy_gold_btn，固定深蓝金不跟风格）
@@ -786,8 +796,7 @@ public partial class Main : IGuandanNetGame
                         BuildLanLobby();
                     });
             if (lanEmoteToast != "" && time <= lanEmoteToastUntil)
-                Label(overlayLayer, lanEmoteToast, 14, GoldLight,
-                    cx, py + ph - 108f, 420, 20);
+                LanDrawEmoteToast(cx - 305f, by - 42f);
             if (lanEmoteOpen)
                 LanEmotePanel(overlayLayer, cx - 210f, py + ph - 170f,
                     () => BuildLanLobby());
@@ -2324,20 +2333,96 @@ public partial class Main : IGuandanNetGame
         bool spectator)
     {
         if (string.IsNullOrEmpty(text)) return;
-        if (!spectator && seat >= 0 && state == "table"
-            && lan != null && lan.InGame)
+        if (!spectator && seat >= 0 && seat < 4 && lan != null)
         {
-            int local = netRole == "host"
-                ? seat : (seat - netMySeat + 4) % 4;
-            if (local >= 0 && local < 4) SetBubble(local, text);
+            if (state == "table" && lan.InGame && overlay != "lan")
+            {
+                int local = netRole == "host"
+                    ? seat : (seat - netMySeat + 4) % 4;
+                if (local >= 0 && local < 4) SetBubble(local, text);
+                return;
+            }
+            // 大厅（或对局中打开大厅）：座位卡旁气泡，不压名字
+            lanLobbyBubbleText[seat] = text;
+            lanLobbyBubbleUntil[seat] = time + 2.5f;
+            if (overlay == "lan") BuildLanLobby();
             return;
         }
         lanEmoteToast = (spectator ? "观战 " : "")
-            + (string.IsNullOrEmpty(name) ? "玩家" : name)
-            + "：" + text;
+            + (string.IsNullOrEmpty(name) ? "玩家" : name) + "：";
+        lanEmoteToastText = text;
         lanEmoteToastUntil = time + 2.5f;
         if (overlay == "lan") BuildLanLobby();
-        else ShowToast(lanEmoteToast);
+        else if (!(text.Length <= 2 && EmojiTex(text) != null))
+            ShowToast(lanEmoteToast + text);
+        else ShowToast(lanEmoteToast + "发了个表情");
+    }
+
+
+    // 大厅座位气泡：白底金边胶囊贴座位卡外侧，表情图/短语文字
+    private void LanDrawLobbyBubbles(float px, float py, float pw,
+        float cx, float cy, float cardW, float cardH)
+    {
+        for (int seat = 0; seat < 4; seat++)
+        {
+            lanLobbyBubbleObjs[seat].Clear();
+            string text = lanLobbyBubbleText[seat];
+            if (string.IsNullOrEmpty(text)
+                || time > lanLobbyBubbleUntil[seat]) continue;
+            bool isEmoji = text.Length <= 2 && EmojiTex(text) != null;
+            float w = isEmoji ? 46f : MeasureText(text, 13.5f) + 26f;
+            float bh = isEmoji ? 42f : 29f;
+            float bx, byy;
+            if (seat == 2) { bx = cx + cardW / 2f + 14f + w / 2f;
+                byy = py + 112f + cardH / 2f; }
+            else if (seat == 0) { bx = cx + cardW / 2f + 14f + w / 2f;
+                byy = py + 250f + cardH / 2f; }
+            else if (seat == 3) { bx = px + 22f + cardW / 2f;
+                byy = cy - cardH / 2f - 14f - bh / 2f; }
+            else { bx = px + pw - 22f - cardW / 2f;
+                byy = cy - cardH / 2f - 14f - bh / 2f; }
+            var objs = lanLobbyBubbleObjs[seat];
+            objs.Add(Panel(overlayLayer, bx, byy, w, bh, Gold,
+                true, false, bh / 2f).gameObject);
+            objs.Add(Panel(overlayLayer, bx, byy, w - 3.2f, bh - 3.2f,
+                Color.white, true, false, (bh - 3.2f) / 2f).gameObject);
+            if (isEmoji)
+                objs.Add(TexImage(overlayLayer, EmojiTex(text),
+                    bx, byy, 32f, 32f).gameObject);
+            else
+                objs.Add(Label(overlayLayer, text, 13.5f,
+                    new Color(0.12f, 0.14f, 0.20f),
+                    bx, byy, w - 8f, 24).gameObject);
+        }
+    }
+
+    // 观战表情提示胶囊（大厅左下、表情按钮上方，不压座位卡）
+    private void LanDrawEmoteToast(float leftX, float cy)
+    {
+        lanEmoteToastObjs.Clear();
+        string head = lanEmoteToast;
+        string text = lanEmoteToastText;
+        bool isEmoji = text.Length <= 2 && EmojiTex(text) != null;
+        float headW = MeasureText(head, 13.5f);
+        float tailW = isEmoji ? 30f : MeasureText(text, 13.5f);
+        float w = headW + tailW + 30f;
+        float bx = leftX - 50f + w / 2f;
+        lanEmoteToastObjs.Add(Panel(overlayLayer, bx, cy, w, 34f,
+            Gold, true, false, 17f).gameObject);
+        lanEmoteToastObjs.Add(Panel(overlayLayer, bx, cy, w - 3.2f,
+            30.8f, new Color(0.04f, 0.10f, 0.22f, 0.97f),
+            true, false, 15.4f).gameObject);
+        lanEmoteToastObjs.Add(Label(overlayLayer, head, 13.5f,
+            GoldLight, bx - w / 2f + 15f + headW / 2f, cy,
+            headW + 4f, 20).gameObject);
+        if (isEmoji)
+            lanEmoteToastObjs.Add(TexImage(overlayLayer,
+                EmojiTex(text), bx - w / 2f + 15f + headW + 15f, cy,
+                26f, 26f).gameObject);
+        else
+            lanEmoteToastObjs.Add(Label(overlayLayer, text, 13.5f,
+                Cream, bx - w / 2f + 15f + headW + tailW / 2f, cy,
+                tailW + 4f, 20).gameObject);
     }
 
     // 表情面板（大厅 overlay / 牌桌 bubble 层共用，深蓝金边同风格）
@@ -3784,6 +3869,25 @@ public partial class Main : IGuandanNetGame
     // ------------------------------------------------------------ 每帧驱动
     private void LanUpdate(float dt)
     {
+        // 大厅气泡/观战提示过期：只销毁气泡物件，不重建大厅
+        // （避免打断昵称输入焦点）
+        for (int seat = 0; seat < 4; seat++)
+            if (!string.IsNullOrEmpty(lanLobbyBubbleText[seat])
+                && time > lanLobbyBubbleUntil[seat])
+            {
+                lanLobbyBubbleText[seat] = "";
+                foreach (var go in lanLobbyBubbleObjs[seat])
+                    if (go != null) Destroy(go);
+                lanLobbyBubbleObjs[seat].Clear();
+            }
+        if (lanEmoteToast != "" && time > lanEmoteToastUntil)
+        {
+            lanEmoteToast = "";
+            lanEmoteToastText = "";
+            foreach (var go in lanEmoteToastObjs)
+                if (go != null) Destroy(go);
+            lanEmoteToastObjs.Clear();
+        }
         // 离开联机页就停发现扫描（防其他关浮层路径漏停）
         if (overlay != "lan" && lan != null && lan.DiscoveryActive)
             lan.StopDiscovery();

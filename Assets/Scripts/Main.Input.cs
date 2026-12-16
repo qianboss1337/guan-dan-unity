@@ -14,6 +14,8 @@ public partial class Main
     private int pressGroupCol = -1;
     private bool pressGroupWasAll;
     private bool pressNarrowing;
+    private int pressCardId = -1;
+    private bool pressGroupDragged;
     // 整组选中后逐张累积（点几张选几张）：记录正在收窄的
     // 组合列及其已保留子集。列的牌 id 集合与当前选中子集都
     // 与记录一致才算延续收窄；提示/空白清空/出牌等外部改动
@@ -148,8 +150,11 @@ public partial class Main
                 float gx = x0 + col * (cw + gap) + cw / 2f;
                 for (int row = 0; row < groupedGroups[col].Cards.Count; row++)
                 {
+                    var gc = groupedGroups[col].Cards[row];
+                    bool gsel = gc.Id.HasValue &&
+                        selectedIds.Contains(gc.Id.Value);
                     centers.Add(new Vector2(gx,
-                        bottom - ch / 2f - row * stepY - (IsSel(idx) ? 8f : 0f)));
+                        bottom - ch / 2f - row * stepY - (gsel ? 8f : 0f)));
                     idx++;
                 }
             }
@@ -198,6 +203,12 @@ public partial class Main
     {
         float cw, ch;
         var centers = HandCenters(out cw, out ch);
+        if (centers.Count == 0) return -1;
+        float topY = float.MaxValue, botY = float.MinValue;
+        foreach (var c in centers)
+        { topY = Mathf.Min(topY, c.y); botY = Mathf.Max(botY, c.y); }
+        if (pos.y < topY - ch / 2f - 6f || pos.y > botY + ch / 2f + 6f)
+            return -1;
         int idx = 0;
         int best = -1;
         for (int col = 0; col < groupedGroups.Count; col++)
@@ -326,7 +337,13 @@ public partial class Main
         {
             pressLongDone = true;
             ClearNarrow(); // 长按选单张是独立模式，退出累积
-            SetSel(pressCardIdx, !IsSel(pressCardIdx));
+            if (pressCardId >= 0)
+            {
+                if (selectedIds.Contains(pressCardId))
+                    selectedIds.Remove(pressCardId);
+                else selectedIds.Add(pressCardId);
+            }
+            else SetSel(pressCardIdx, !IsSel(pressCardIdx));
             hintStep = 0;
             SndClick();
             RefreshHand(); RefreshAction();
@@ -360,6 +377,7 @@ public partial class Main
         if (lanSound != null) lanSound.StartBgm();
         pressPos = pos; pressTime = time;
         pressLongDone = false; pressGroupCol = -1; pressCardIdx = -1;
+        pressCardId = -1; pressGroupDragged = false;
         pressNarrowing = false;
         pressGroupVisited.Clear();
         pressKind = "blank";
@@ -399,10 +417,16 @@ public partial class Main
                 pressNarrowing = IsNarrowingCol(pressGroupCol);
                 if (pressGroupCol >= 0)
                 {
-                    int s = ColStart(pressGroupCol);
-                    pressGroupWasAll = groupedGroups[pressGroupCol].Cards.Count > 0;
-                    for (int i = 0; i < groupedGroups[pressGroupCol].Cards.Count; i++)
-                        if (!IsSel(s + i)) pressGroupWasAll = false;
+                    var gcards = groupedGroups[pressGroupCol].Cards;
+                    int row = idx - ColStart(pressGroupCol);
+                    if (row >= 0 && row < gcards.Count &&
+                        gcards[row].Id.HasValue)
+                        pressCardId = gcards[row].Id.Value;
+                    pressGroupWasAll = gcards.Count > 0;
+                    foreach (var c in gcards)
+                        if (!c.Id.HasValue ||
+                            !selectedIds.Contains(c.Id.Value))
+                            pressGroupWasAll = false;
                 }
             }
             else
@@ -448,13 +472,22 @@ public partial class Main
                 {
                     if (pressGroupVisited.Contains(c)) continue;
                     pressGroupVisited.Add(c);
-                    int s = ColStart(c);
-                    for (int i = 0; i < groupedGroups[c].Cards.Count; i++)
-                        if (IsSel(s + i) != !pressGroupWasAll)
-                        { SetSel(s + i, !pressGroupWasAll); changed = true; }
+                    foreach (var card in groupedGroups[c].Cards)
+                    {
+                        if (!card.Id.HasValue) continue;
+                        if (selectedIds.Contains(card.Id.Value)
+                            != !pressGroupWasAll)
+                        {
+                            if (!pressGroupWasAll)
+                                selectedIds.Add(card.Id.Value);
+                            else selectedIds.Remove(card.Id.Value);
+                            changed = true;
+                        }
+                    }
                 }
                 if (changed)
                 {
+                    pressGroupDragged = true;
                     ClearNarrow(); // 滑动整列选/取消，退出累积
                     hintStep = 0;
                     SndClick(); SndHaptic();
@@ -468,30 +501,44 @@ public partial class Main
     {
         float held = time - pressTime;
         float dist = Vector2.Distance(pos, pressPos);
-        if (!trustee && pressKind == "group" && !pressLongDone && held < 0.4f &&
-            dist < 24f && pressGroupCol >= 0)
+        if (!trustee && pressKind == "group" && !pressLongDone &&
+            !pressGroupDragged && held < 0.4f &&
+            dist < 24f && pressGroupCol >= 0 &&
+            pressGroupCol < groupedGroups.Count)
         {
-            int s = ColStart(pressGroupCol);
-            int n = groupedGroups[pressGroupCol].Cards.Count;
-            bool inCol = pressCardIdx >= s && pressCardIdx < s + n;
+            // 按列内牌 id 选/取消，不经手牌下标映射，点哪列选哪组
+            var gcards = groupedGroups[pressGroupCol].Cards;
+            int n = gcards.Count;
+            bool inCol = false;
+            foreach (var c in gcards)
+                if (c.Id.HasValue && c.Id.Value == pressCardId)
+                    inCol = true;
             if (n > 1 && pressNarrowing && inCol)
             {
-                // 整组选中后逐张累积：点哪张加哪张，已保留的
-                // 再点一次取消该张，其余保留不动。点满整组或
-                // 全部取消时 RefreshNarrow 自动退出累积模式。
-                SetSel(pressCardIdx, !IsSel(pressCardIdx));
+                if (selectedIds.Contains(pressCardId))
+                    selectedIds.Remove(pressCardId);
+                else selectedIds.Add(pressCardId);
                 RefreshNarrow(pressGroupCol);
             }
             else if (n > 1 && pressGroupWasAll && inCol)
             {
-                // 整组已选中，单点一张只留那张，并进入累积
-                for (int i = 0; i < n; i++) SetSel(s + i, s + i == pressCardIdx);
+                foreach (var c in gcards)
+                {
+                    if (!c.Id.HasValue) continue;
+                    if (c.Id.Value == pressCardId)
+                        selectedIds.Add(c.Id.Value);
+                    else selectedIds.Remove(c.Id.Value);
+                }
                 RefreshNarrow(pressGroupCol);
             }
             else
             {
-                // 未整组选中（或单张列）：短按整组选/取消
-                for (int i = 0; i < n; i++) SetSel(s + i, !pressGroupWasAll);
+                foreach (var c in gcards)
+                {
+                    if (!c.Id.HasValue) continue;
+                    if (!pressGroupWasAll) selectedIds.Add(c.Id.Value);
+                    else selectedIds.Remove(c.Id.Value);
+                }
                 ClearNarrow();
             }
             hintStep = 0;

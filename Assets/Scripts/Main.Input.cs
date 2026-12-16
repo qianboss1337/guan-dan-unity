@@ -343,7 +343,9 @@ public partial class Main
                     selectedIds.Remove(pressCardId);
                 else selectedIds.Add(pressCardId);
             }
-            else SetSel(pressCardIdx, !IsSel(pressCardIdx));
+            // pressCardId<0（无 id 牌）不选：pressCardIdx 是理牌列
+            // 展平下标，而 Hand 快照覆盖后是服务器降序，下标映射
+            // 会选到别的牌（点左列选小王、点右列选 6 的根因）。
             hintStep = 0;
             SndClick();
             RefreshHand(); RefreshAction();

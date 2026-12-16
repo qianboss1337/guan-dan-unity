@@ -3573,6 +3573,15 @@ public partial class Main : IGuandanNetGame
                 : GuandanEngine.SortHand(myHand, roundLevel);
             if (grouped) RefreshGrouped();
         }
+        else if (grouped && groupedGroups.Count > 0)
+        {
+            // 手牌未变也要恢复理牌展平顺序：上面 hands=newHands
+            // 把 hands[0] 换成了服务器降序，与 groupedGroups 展平
+            // 不一致；任何按下标取 Hand 的选牌都会错位一列。
+            var flat = new List<Card>();
+            foreach (var g in groupedGroups) flat.AddRange(g.Cards);
+            if (flat.Count == myHand.Count) hands[0] = flat;
+        }
         for (int local = 0; local < 4; local++)
             counts[local] = snapCounts.Count == 4
                 ? snapCounts[(r + local) % 4] : hands[local].Count;

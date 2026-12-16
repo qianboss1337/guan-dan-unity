@@ -49,6 +49,8 @@ public partial class Main : IGuandanNetGame
 #if UNITY_WEBGL && !UNITY_EDITOR
     [System.Runtime.InteropServices.DllImport("__Internal")]
     private static extern void YiQiLaiGuanDanCopyText(string text);
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern void YiQiLaiGuanDanResumeAudio();
 #endif
     // ------------------------------------------------------------ 联机状态
     private GuandanLan lan;
@@ -181,6 +183,9 @@ public partial class Main : IGuandanNetGame
         // 网页版声音要用户手势解锁：联机按钮点击就是手势，
         // 不解锁人物语音不预加载、整局没声音
         if (lanSound != null) lanSound.StartBgm();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        YiQiLaiGuanDanResumeAudio();
+#endif
         if (lanSound != null) lanSound.Click();
     }
 

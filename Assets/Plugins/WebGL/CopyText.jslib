@@ -16,3 +16,28 @@ mergeInto(LibraryManager.library, {
     } else { fallback(); }
   }
 });
+
+mergeInto(LibraryManager.library, {
+  YiQiLaiGuanDanResumeAudio: function () {
+    try {
+      var ctx = (typeof WEBAudio !== 'undefined' && WEBAudio.audioContext)
+        || (window.unityInstance && window.unityInstance.Module
+            && window.unityInstance.Module.WEBAudio
+            && window.unityInstance.Module.WEBAudio.audioContext);
+      if (ctx && ctx.state === 'suspended') ctx.resume();
+      if (!window.__guandanAudioResumeHook) {
+        window.__guandanAudioResumeHook = true;
+        var resume = function () {
+          try {
+            var c = (typeof WEBAudio !== 'undefined'
+                && WEBAudio.audioContext);
+            if (c && c.state === 'suspended') c.resume();
+          } catch (e) {}
+        };
+        document.addEventListener('visibilitychange', resume);
+        document.addEventListener('click', resume);
+        document.addEventListener('touchend', resume);
+      }
+    } catch (e) {}
+  }
+});

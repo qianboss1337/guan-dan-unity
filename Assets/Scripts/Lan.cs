@@ -1587,7 +1587,7 @@ public class GuandanLan : MonoBehaviour
             case "pong":
             {
                 long t = GuandanJson.GetLong(msg, "t", 0);
-                if (t > 0)
+                if (t > 0 && !OnlineMode)
                 {
                     int rtt = (int)(Conn.NowMs() - t);
                     LatencyMs = LatencyMs < 0 ? rtt
@@ -2038,7 +2038,7 @@ public class GuandanLan : MonoBehaviour
             case "pong":
             {
                 long t = GuandanJson.GetLong(msg, "t", 0);
-                if (t > 0)
+                if (t > 0 && !OnlineMode)
                 {
                     int rtt = (int)(Conn.NowMs() - t);
                     LatencyMs = LatencyMs < 0 ? rtt
@@ -2333,7 +2333,7 @@ public class GuandanLan : MonoBehaviour
 
     long _serverPingAtMs;
     bool _serverPingBusy;
-    // 房主单独+AI 时没有客人回 pong，改测服务器 HTTP 往返显示延迟
+    // 在线延迟统一测服务器 HTTP 往返（不测对方手机）
     System.Collections.IEnumerator ServerPingRoutine()
     {
         _serverPingBusy = true;
@@ -2348,7 +2348,11 @@ public class GuandanLan : MonoBehaviour
             req.timeout = 5;
             yield return req.SendWebRequest();
             if (req.result == UnityWebRequest.Result.Success)
-                LatencyMs = (int)(Conn.NowMs() - t0);
+            {
+                int rtt = (int)(Conn.NowMs() - t0);
+                LatencyMs = LatencyMs < 0 ? rtt
+                    : (LatencyMs * 2 + rtt) / 3;
+            }
         }
         _serverPingBusy = false;
     }
@@ -2357,8 +2361,7 @@ public class GuandanLan : MonoBehaviour
     {
         long now = Conn.NowMs();
         if (OnlineMode && State != "idle" && !_serverPingBusy
-            && now >= _serverPingAtMs
-            && (IsHost() ? _onlinePeers.Count == 0 : LatencyMs < 0))
+            && now >= _serverPingAtMs)
         {
             _serverPingAtMs = now + 2000;
             StartCoroutine(ServerPingRoutine());

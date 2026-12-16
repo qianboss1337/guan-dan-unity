@@ -489,6 +489,9 @@ public partial class Main
     private Image statusBattCap;
     private Image statusBattBolt;
     private Image statusFpsPill;
+    private Image statusLatencyPill;
+    private Image statusLatencyDot;
+    private Text statusLatencyText;
     private Sprite wifiSprite;
     private Sprite boltSprite;
 
@@ -547,6 +550,12 @@ public partial class Main
         statusBattCap = StatusImage(1f);
         statusBattBolt = StatusSpriteImage(boltSprite);
         statusFpsPill = StatusImage(11f);
+        statusLatencyPill = StatusImage(11f);
+        statusLatencyDot = StatusSpriteImage(null);
+        statusLatencyDot.sprite = circleSprite;
+        statusLatencyText = Label(extrasStatusLayer, "", 12,
+            Color.white, 0, 0, 60, 20);
+        statusLatencyText.alignment = TextAnchor.MiddleLeft;
         // FPS 文字原本在 toastLayer 左上角会与胶囊重叠，挪进状态栏层，
         // 由 RefreshStatusBar 排到胶囊右侧（Main.Update 只改它的 text）
         if (fpsText != null)
@@ -584,6 +593,13 @@ public partial class Main
         float w = 20f + timeW + 7f + 13f + 3f + netW;
         if (showBatt)
             w += 7f + (battTxt == "" ? 0f : battW + 3f) + 24f + 1f + 2f;
+        bool showLatency = lan != null && lan.State != "idle"
+            && lan.LatencyMs >= 0;
+        string latencyTxt = showLatency ? lan.LatencyMs + "ms" : "";
+        float latencyW = showLatency
+            ? MeasureText(latencyTxt, 11.5f) : 0f;
+        if (showLatency)
+            w += 8f + 8f + 4f + latencyW;
         float rx = safeM + 12f;
         float cy = 6f + 12f;
 
@@ -655,6 +671,27 @@ public partial class Main
             statusBattBolt.color = Color.white;
             Place(statusBattCap.gameObject, x + 26f, cy, 2f, 5f);
             statusBattCap.color = WithA(Cream, 0.8f);
+            x += 24f + 1f + 2f;
+        }
+
+        // 联机延迟放状态胶囊里面（电量右侧）：圆点+毫秒
+        statusLatencyPill.gameObject.SetActive(false);
+        statusLatencyDot.gameObject.SetActive(showLatency);
+        statusLatencyText.gameObject.SetActive(showLatency);
+        if (showLatency)
+        {
+            int ms = lan.LatencyMs;
+            x += 8f;
+            Place(statusLatencyDot.gameObject, x + 4f, cy, 8f, 8f);
+            statusLatencyDot.color = ms < 80
+                ? new Color(0.45f, 0.95f, 0.55f)
+                : ms < 200 ? GoldLight
+                : new Color(1f, 0.45f, 0.4f);
+            x += 8f + 4f;
+            statusLatencyText.text = latencyTxt;
+            statusLatencyText.fontSize = 23; // 视觉 11.5 与电量一致
+            PlaceStatusText(statusLatencyText, x + latencyW / 2f, cy,
+                latencyW + 4f, 18f);
         }
 
         // 帧率胶囊排状态栏右侧（照 _draw_status_bar 末段）
@@ -673,6 +710,7 @@ public partial class Main
             PlaceStatusText(fpsText, fx + fw / 2f, 6f + 11f, fw,
                 20f);
         }
+
     }
 
     // WiFi 图标照 _icon("wifi")：三段弧（半径 3.5/6.7/9.9，线宽 1.7，

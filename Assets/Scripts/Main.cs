@@ -128,9 +128,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Text toastText;
     private float toastUntil = -1f;
     private Text fpsText;
-    private Text latencyText;
-    private Image latencyDot;
-    private float latencyTimer;
     private int fpsFrames;
     private float fpsTimer;
 
@@ -295,17 +292,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         fpsText = Label(toastLayer, "", 13, GoldLight, 52, 16, 96, 22,
             TextAnchor.MiddleLeft);
         fpsText.gameObject.SetActive(setFps);
-        latencyText = Label(toastLayer, "", 13, Color.white, 166, 16,
-            90, 22, TextAnchor.MiddleLeft);
-        latencyText.gameObject.SetActive(false);
-        var dotGo = new GameObject("LatencyDot",
-            typeof(RectTransform), typeof(Image));
-        dotGo.transform.SetParent(toastLayer, false);
-        latencyDot = dotGo.GetComponent<Image>();
-        latencyDot.sprite = circleSprite;
-        latencyDot.raycastTarget = false;
-        Place(dotGo, 146, 16, 9, 9);
-        dotGo.SetActive(false);
 
         // Toast（快速局提示样式：位置/宽高在 ShowToast 按实测字宽定）
         toastRoot = new GameObject("Toast", typeof(RectTransform));
@@ -5502,32 +5488,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             toastRoot.SetActive(false);
             toastUntil = -1f;
-        }
-
-        // 联机延迟（左上角 FPS 右边，2 秒刷新）
-        latencyTimer += dt;
-        if (latencyTimer >= 0.5f && latencyText != null)
-        {
-            latencyTimer = 0f;
-            bool show = lan != null && lan.State != "idle"
-                && lan.LatencyMs >= 0;
-            latencyText.gameObject.SetActive(show);
-            if (latencyDot != null)
-                latencyDot.gameObject.SetActive(show);
-            if (show)
-            {
-                int ms = lan.LatencyMs;
-                latencyText.text = ms + "ms";
-                Color c = ms < 80
-                    ? new Color(0.45f, 0.95f, 0.55f)
-                    : ms < 200 ? GoldLight
-                    : new Color(1f, 0.45f, 0.4f);
-                if (latencyDot != null) latencyDot.color = c;
-                float x = setFps ? 146f : 48f;
-                if (latencyDot != null)
-                    Place(latencyDot.gameObject, x, 16, 9, 9);
-                Place(latencyText.gameObject, x + 20f, 16, 90, 22);
-            }
         }
 
         if (setFps && fpsText != null)

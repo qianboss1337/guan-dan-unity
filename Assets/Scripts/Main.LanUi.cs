@@ -46,6 +46,10 @@ using UnityEngine.UI;
 
 public partial class Main : IGuandanNetGame
 {
+#if UNITY_WEBGL && !UNITY_EDITOR
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern void YiQiLaiGuanDanCopyText(string text);
+#endif
     // ------------------------------------------------------------ 联机状态
     private GuandanLan lan;
     private GuandanSound lanSound;

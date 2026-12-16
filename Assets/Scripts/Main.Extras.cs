@@ -791,6 +791,14 @@ public partial class Main
     private string updateTag = "";
     private string updateNotes = "";
     private string updateUrl = "";
+    private string updateApkUrl = "";
+    private string updateIpaUrl = "";
+    private bool updateDownloading;
+    private float updateDlProgress; // 0..1，-1 表示未知总量
+    private string updateDlStatus = "";
+    private Text updateDlLabel;
+    private Image updateDlBarFill;
+    private float updateDlBarX, updateDlBarY, updateDlBarW;
     private bool updateInflight;
     private bool updateManual;
     private int updateAttempt;
@@ -816,6 +824,8 @@ public partial class Main
         public string version;
         public string notes;
         public string url;
+        public string apk; // 安卓包直链（应用内下载）
+        public string ipa; // iOS 包直链（应用内下载存文件）
         public string tag_name; // 兼容 GitHub API 格式字段（仅解析，不请求）
         public string body;
         public string html_url;
@@ -1065,6 +1075,14 @@ public partial class Main
                 ? data.notes : (data.body ?? "")).Trim();
             updateUrl = (!string.IsNullOrEmpty(data.url)
                 ? data.url : (data.html_url ?? "")).Trim();
+            // 应用内下载直链：版本文件给了就用，没给按 Release
+            // 附件固定地址拼（附件名固定 YiQiLaiGuanDan.apk/.ipa）
+            string dlBase = "https://github.com/qianboss1337/" +
+                "guan-dan-unity/releases/download/" + tag + "/";
+            updateApkUrl = (!string.IsNullOrEmpty(data.apk)
+                ? data.apk : dlBase + "YiQiLaiGuanDan.apk").Trim();
+            updateIpaUrl = (!string.IsNullOrEmpty(data.ipa)
+                ? data.ipa : dlBase + "YiQiLaiGuanDan.ipa").Trim();
             updateStatus = "newer";
             // 有新版每次冷启动都弹；本次启动内已弹过则回前台
             // 重查不重复弹，手动检查照样弹
@@ -1090,16 +1108,245 @@ public partial class Main
         Clear(extrasUpdateLayer);
     }
 
+    // ------------------------------------------------ 应用内下载更新
+    // 安卓：双源（GitHub 直链 + ghfast 镜像）下载 APK，下完拉起
+    // 系统安装器覆盖升级（同签名，存档保留；首次需用户在系统
+    // 设置允许「安装未知应用」）。iOS：下载 IPA 存到应用文档
+    // 目录（「文件」App 可见），用户用侧载工具安装——苹果不
+    // 允许应用内直接安装。网页版不进这里。
+    private string UpdatePackagePath()
+    {
+        string ext = Application.platform ==
+            RuntimePlatform.Android ? ".apk" : ".ipa";
+        return System.IO.Path.Combine(Application.persistentDataPath,
+            "YiQiLaiGuanDan-" + updateTag + ext);
+    }
+
+    private void StartUpdateDownload()
+    {
+        if (updateDownloading) return;
+        string path = UpdatePackagePath();
+        // 已下好的包直接装/提示，不重复下载
+        if (System.IO.File.Exists(path) &&
+            new System.IO.FileInfo(path).Length > 10 * 1024 * 1024)
+        {
+            FinishUpdateDownload(path);
+            return;
+        }
+        string primary = Application.platform ==
+            RuntimePlatform.Android ? updateApkUrl : updateIpaUrl;
+        if (string.IsNullOrEmpty(primary))
+        {
+            updateDlStatus = "没有直达下载地址，请用手动下载";
+            BuildUpdatePrompt();
+            return;
+        }
+        StartCoroutine(UpdateDownloadRoutine(primary, path));
+    }
+
+    private IEnumerator UpdateDownloadRoutine(string primary,
+        string path)
+    {
+        updateDownloading = true;
+        // 多源轮换防国内下载慢：GitHub 直链、加速代理、
+        // 网页版站点镜像（Pages 上同名包），失败/卡死自动换
+        string ext = Application.platform ==
+            RuntimePlatform.Android ? ".apk" : ".ipa";
+        string[] sources =
+        {
+            // Hayden 服务器国内直链（IP 直连 8989）
+            "http://42.194.194.77:8989/download/YiQiLaiGuanDan" + ext,
+            primary,
+            "https://ghfast.top/" + primary,
+            "https://qianboss1337.github.io/guan-dan-unity/" +
+                "YiQiLaiGuanDan" + ext,
+        };
+        bool ok = false;
+        for (int i = 0; i < sources.Length && !ok; i++)
+        {
+            updateDlProgress = 0f;
+            updateDlStatus = i == 0 ? "正在下载…" : "换个源继续下载…";
+            BuildUpdatePrompt();
+            var req = UnityWebRequest.Get(sources[i]);
+            req.downloadHandler = new DownloadHandlerFile(path);
+            req.SetRequestHeader("User-Agent", "YiQiLaiGuanDan");
+            var op = req.SendWebRequest();
+            ulong lastBytes = 0;
+            float lastChange = Time.realtimeSinceStartup;
+            float lastUi = 0f;
+            while (!op.isDone)
+            {
+                if (req.downloadedBytes != lastBytes)
+                {
+                    lastBytes = req.downloadedBytes;
+                    lastChange = Time.realtimeSinceStartup;
+                }
+                else if (Time.realtimeSinceStartup - lastChange > 25f)
+                {
+                    req.Abort(); // 25 秒没数据，判定卡死换源
+                    break;
+                }
+                updateDlProgress = req.downloadProgress;
+                if (Time.realtimeSinceStartup - lastUi > 0.25f)
+                {
+                    lastUi = Time.realtimeSinceStartup;
+                    int pct = Mathf.RoundToInt(
+                        Mathf.Clamp01(req.downloadProgress) * 100f);
+                    updateDlStatus = "正在下载… " + pct + "%（" +
+                        (req.downloadedBytes / 1048576f).ToString("0.0") +
+                        " MB）";
+                    RefreshUpdateDownloadUi();
+                }
+                yield return null;
+            }
+            float wait = Time.realtimeSinceStartup + 1f;
+            while (!op.isDone && Time.realtimeSinceStartup < wait)
+                yield return null;
+            ok = op.isDone &&
+                req.result == UnityWebRequest.Result.Success &&
+                System.IO.File.Exists(path) &&
+                new System.IO.FileInfo(path).Length > 10 * 1024 * 1024;
+            req.Dispose();
+            if (!ok && System.IO.File.Exists(path))
+            {
+                try { System.IO.File.Delete(path); } catch (Exception) { }
+            }
+        }
+        updateDownloading = false;
+        if (ok)
+        {
+            updateDlProgress = 1f;
+            FinishUpdateDownload(path);
+        }
+        else
+        {
+            updateDlStatus = "下载失败，检查网络后重试，或用手动下载";
+            BuildUpdatePrompt();
+        }
+    }
+
+    private void RefreshUpdateDownloadUi()
+    {
+        if (updateDlLabel != null)
+            updateDlLabel.text = updateDlStatus;
+        if (updateDlBarFill != null)
+        {
+            float frac = Mathf.Clamp01(updateDlProgress);
+            updateDlBarFill.gameObject.SetActive(frac > 0.01f);
+            Place(updateDlBarFill.gameObject,
+                updateDlBarX + updateDlBarW * frac / 2f,
+                updateDlBarY,
+                Mathf.Max(1f, updateDlBarW * frac), 8f);
+        }
+    }
+
+    private void FinishUpdateDownload(string path)
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (!AndroidCanInstall())
+        {
+            updateDlStatus =
+                "请在系统设置里允许「一起来掼蛋」安装应用，回来再点下载更新";
+            BuildUpdatePrompt();
+            AndroidOpenInstallSettings();
+            return;
+        }
+        updateDlStatus = "下载完成，正在打开安装…";
+        BuildUpdatePrompt();
+        if (!AndroidInstallApk(path))
+        {
+            updateDlStatus = "打开安装失败，请用手动下载";
+            BuildUpdatePrompt();
+        }
+#elif UNITY_IOS && !UNITY_EDITOR
+        updateDlStatus = "已保存到「文件」> 我的 iPhone > 一起来掼蛋";
+        BuildUpdatePrompt();
+        ShowToast("更新包已下载，在「文件」App 里用侧载工具安装");
+#else
+        updateDlStatus = "下载完成";
+        BuildUpdatePrompt();
+#endif
+    }
+
+#if UNITY_ANDROID && !UNITY_EDITOR
+    private static AndroidJavaObject AndroidActivity()
+    {
+        using (var player = new AndroidJavaClass(
+                   "com.unity3d.player.UnityPlayer"))
+            return player.GetStatic<AndroidJavaObject>(
+                "currentActivity");
+    }
+
+    private static bool AndroidCanInstall()
+    {
+        try
+        {
+            using (var activity = AndroidActivity())
+            using (var pm = activity.Call<AndroidJavaObject>(
+                       "getPackageManager"))
+                return pm.Call<bool>("canRequestPackageInstalls");
+        }
+        catch (Exception) { return true; }
+    }
+
+    private static void AndroidOpenInstallSettings()
+    {
+        try
+        {
+            using (var activity = AndroidActivity())
+            using (var intent = new AndroidJavaObject(
+                       "android.content.Intent",
+                       "android.settings.MANAGE_UNKNOWN_APP_SOURCES"))
+            using (var uriClass = new AndroidJavaClass(
+                       "android.net.Uri"))
+            using (var uri = uriClass.CallStatic<AndroidJavaObject>(
+                       "parse", "package:" + Application.identifier))
+            {
+                intent.Call<AndroidJavaObject>("setData", uri);
+                activity.Call("startActivity", intent);
+            }
+        }
+        catch (Exception) { }
+    }
+
+    private static bool AndroidInstallApk(string path)
+    {
+        try
+        {
+            using (var activity = AndroidActivity())
+            using (var file = new AndroidJavaObject(
+                       "java.io.File", path))
+            using (var provider = new AndroidJavaClass(
+                       "androidx.core.content.FileProvider"))
+            using (var uri = provider.CallStatic<AndroidJavaObject>(
+                       "getUriForFile", activity,
+                       Application.identifier + ".fileprovider", file))
+            using (var intent = new AndroidJavaObject(
+                       "android.content.Intent",
+                       "android.intent.action.VIEW"))
+            {
+                intent.Call<AndroidJavaObject>("setDataAndType", uri,
+                    "application/vnd.android.package-archive");
+                // FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK
+                intent.Call<AndroidJavaObject>("addFlags", 1 | 0x10000000);
+                activity.Call("startActivity", intent);
+                return true;
+            }
+        }
+        catch (Exception) { return false; }
+    }
+#endif
+
     // 设置页手动检查入口（照 check_update 激活逻辑）：已知有新版时
     // 直接去下载；检查中/重试等待中点按忽略，其余立即开查
     public void CheckUpdateManual()
     {
         if (updateStatus == "newer" && IsNewerVersion(updateTag))
         {
-            updatePending = false;
-            if (updateShow) CloseUpdatePrompt();
-            OpenExternalUrl(updateUrl != "" ? updateUrl
-                                                : UpdateFallbackUrl);
+            // 弹更新弹窗选下载方式（应用内下载/手动下载），
+            // 设置浮层先关掉，弹窗在首页层显示
+            if (overlay == "settings") CloseOverlay();
+            updatePending = true;
         }
         else if (!updateInflight && updateRetryWait < 0f)
         {
@@ -1268,23 +1515,49 @@ public partial class Main
             }
         }
 
+        // 下载状态行（进度/结果），平时为空；进度更新只改
+        // 文字与填充条，不重建弹窗防闪烁
+        updateDlLabel = Label(root, updateDlStatus, 14,
+            WithA(bodyC, 0.9f), pcx, py + ph - 92f, pw - 60f, 20);
+        updateDlBarW = pw - 120f;
+        updateDlBarX = pcx - updateDlBarW / 2f;
+        updateDlBarY = py + ph - 72f;
+        Panel(root, pcx, updateDlBarY, updateDlBarW, 8f,
+            WithA(bodyC, 0.25f), true, false, 4f)
+            .gameObject.SetActive(updateDownloading);
+        float frac = Mathf.Clamp01(updateDlProgress);
+        updateDlBarFill = Panel(root,
+            updateDlBarX + updateDlBarW * frac / 2f, updateDlBarY,
+            Mathf.Max(1f, updateDlBarW * frac), 8f, titleC,
+            true, false, 4f);
+        updateDlBarFill.gameObject.SetActive(
+            updateDownloading && frac > 0.01f);
+
         float bw = 150f;
         float bh = 46f;
         float by = py + ph - 24f - bh / 2f;
-        ExtrasBtn(root, "稍后", pcx - bw / 2f - 14f, by, bw, bh,
+        ExtrasBtn(root, "稍后", pcx - bw - 14f, by, bw, bh,
             false, 17, () =>
             {
                 ClickHaptic();
-                CloseUpdatePrompt();
+                if (!updateDownloading) CloseUpdatePrompt();
             });
-        ExtrasBtn(root, "去下载", pcx + bw / 2f + 14f, by, bw, bh,
-            true, 17, () =>
+        ExtrasBtn(root, "手动下载", pcx, by, bw, bh,
+            false, 17, () =>
             {
                 ClickHaptic();
                 string url = updateUrl != "" ? updateUrl
                                              : UpdateFallbackUrl;
-                CloseUpdatePrompt();
+                if (!updateDownloading) CloseUpdatePrompt();
                 OpenExternalUrl(url);
+            });
+        ExtrasBtn(root,
+            updateDownloading ? "下载中…" : "下载更新",
+            pcx + bw + 14f, by, bw, bh,
+            true, 17, () =>
+            {
+                ClickHaptic();
+                StartUpdateDownload();
             });
         ApplyUpdatePromptAnim();
     }
@@ -1674,7 +1947,17 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.3", Current = true,
+            Version = "V1.4", Current = true,
+            Items = new[]
+            {
+                new[] { "📥", "更新弹窗新增「下载更新 / 手动下载」" },
+                new[] { "🤖", "安卓下载完自动安装，iOS 存到「文件」" },
+                new[] { "🌐", "新增在线联机，输房间号跨网络对战" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.3", Current = false,
             Items = new[]
             {
                 new[] { "🔊", "新增音量自定义调节" },

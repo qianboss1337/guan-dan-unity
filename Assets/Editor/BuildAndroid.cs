@@ -23,10 +23,10 @@ public static class BuildAndroid
         // 默认当前版本；给旧版本补安卓包时 CI 用环境变量覆盖
         PlayerSettings.bundleVersion =
             System.Environment.GetEnvironmentVariable("GUANDAN_VERSION")
-            ?? "1.3";
+            ?? "1.4";
         PlayerSettings.Android.bundleVersionCode =
             int.TryParse(System.Environment.GetEnvironmentVariable(
-                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 130;
+                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 140;
 
         // minSdk 26（Android 8.0）：Unity 6.3 最低支持 API 25，
         // 取 26 覆盖绝大多数现役设备且自适应图标等 API 齐全；

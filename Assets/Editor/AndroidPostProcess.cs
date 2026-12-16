@@ -28,6 +28,8 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
         "android.permission.CHANGE_WIFI_MULTICAST_STATE",
         "android.permission.VIBRATE",
         "android.permission.NEARBY_WIFI_DEVICES",
+        // 应用内下载更新后拉起系统安装器
+        "android.permission.REQUEST_INSTALL_PACKAGES",
     };
 
     private const string AndroidNs =
@@ -62,6 +64,59 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
             root.AppendChild(element);
             added++;
         }
+
+        // FileProvider：应用内下载的 APK 交给系统安装器时，
+        // 安卓 7+ 不让给文件路径，必须经 provider 转 content URI
+        XmlElement application = null;
+        foreach (XmlNode node in root.ChildNodes)
+        {
+            var el = node as XmlElement;
+            if (el != null && el.Name == "application")
+                application = el;
+        }
+        if (application == null)
+            throw new FileNotFoundException(
+                "AndroidPostProcess 清单里没有 application 节点");
+        // 服务器 IP 直连 http 下载/联机，放行明文流量
+        application.SetAttribute("usesCleartextTraffic", AndroidNs,
+            "true");
+        bool hasProvider = false;
+        foreach (XmlNode node in application.ChildNodes)
+        {
+            var el = node as XmlElement;
+            if (el != null && el.Name == "provider" &&
+                el.GetAttribute("authorities", AndroidNs)
+                    .EndsWith(".fileprovider"))
+                hasProvider = true;
+        }
+        if (!hasProvider)
+        {
+            string pkg = root.GetAttribute("package");
+            XmlElement provider = doc.CreateElement("provider");
+            provider.SetAttribute("name", AndroidNs,
+                "androidx.core.content.FileProvider");
+            provider.SetAttribute("authorities", AndroidNs,
+                pkg + ".fileprovider");
+            provider.SetAttribute("exported", AndroidNs, "false");
+            provider.SetAttribute("grantUriPermissions", AndroidNs,
+                "true");
+            XmlElement meta = doc.CreateElement("meta-data");
+            meta.SetAttribute("name", AndroidNs,
+                "android.support.FILE_PROVIDER_PATHS");
+            meta.SetAttribute("resource", AndroidNs,
+                "@xml/file_paths");
+            provider.AppendChild(meta);
+            application.AppendChild(provider);
+        }
+        string xmlDir = Path.Combine(path, "src/main/res/xml");
+        Directory.CreateDirectory(xmlDir);
+        File.WriteAllText(Path.Combine(xmlDir, "file_paths.xml"),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<paths>\n" +
+            "    <files-path name=\"files\" path=\".\" />\n" +
+            "    <cache-path name=\"cache\" path=\".\" />\n" +
+            "    <external-files-path name=\"extfiles\" path=\".\" />\n" +
+            "</paths>\n");
 
         doc.Save(manifestPath);
         Debug.Log("AndroidPostProcess 清单权限已核对，新增 " + added

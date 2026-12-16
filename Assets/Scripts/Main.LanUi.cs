@@ -7,7 +7,8 @@
 //    座位卡（对家上/右家右/左家左/房主下，主机坐标）、4 空座
 //    虚线卡、房主每座「+ AI」/「移除」、真人准备、满 4 座才能
 //    开始、联机自测、状态/错误一行。等待中关大厅 = 离开房间。
-//  · 房主权威：本文件实现 IGuandanNetGame 全部回调（NetHostStart /
+//  · 局域网房主权威 / 在线服务器权威（所有人 guest 快照驱动）：
+//    本文件实现 IGuandanNetGame 全部回调（NetHostStart /
 //    NetRemotePlay / NetRemotePass / NetSetTrustee / 断线重连 /
 //    NetMakeSnapshot / NetApplySnapshot / NetRoomEnded / NetReturnToRoom /
 //    NetLobbyChanged / Broadcast / HandCounts / 自测三件套），
@@ -122,6 +123,12 @@ public partial class Main : IGuandanNetGame
             return netRole != "none" && lan != null
                 ? lan.Settings : new RoomSettings();
         }
+    }
+
+    // 当前是不是房主（局域网 hosting / 在线 hostSeat==自己）
+    private bool LanIsRoomHost()
+    {
+        return lan != null && lan.IsRoomHost();
     }
 
     private bool IsSpectatorView
@@ -570,15 +577,26 @@ public partial class Main : IGuandanNetGame
         lanNickInput = LanMakeInput(px + 86f + 107f, py + 89f, 214f, 38f,
             "输入昵称", lanNickText, 24, 16f, lan.State == "idle",
             v => lanNickText = v);
-        if (lan.State == "hosting")
+        if (lan.State == "hosting" || lan.OnlineMode)
         {
             Label(overlayLayer,
-                lan.OnlineMode ? lan.HostAddress
+                lan.OnlineMode ? "房间号 " + lan.OnlineRoomCode
                     : "房间 " + lan.HostAddress,
                 15, GoldLight,
                 px + 330f + (pw - 356f) / 2f, py + 89f, pw - 356f, 20,
                 TextAnchor.MiddleLeft)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
+            if (lan.OnlineMode && LanIsRoomHost() && !lan.InGame)
+                NavyBtn(overlayLayer, "房间设置",
+                    px + pw - 26f - 62f - 134f, py + 89f, 124f, 38f,
+                    false, 15, () =>
+                    {
+                        LanCaptureInputs();
+                        LanClick();
+                        lanDraft = lan.Settings.Clone();
+                        lanSettingsOpen = true;
+                        BuildLanLobby();
+                    });
             if (lan.OnlineMode)
                 NavyBtn(overlayLayer, "复制房间号",
                     px + pw - 26f - 62f, py + 89f, 124f, 38f,
@@ -628,7 +646,7 @@ public partial class Main : IGuandanNetGame
         Label(overlayLayer, "掼 蛋", 30, WithA(Gold, 0.55f),
             cx, cy - 12f, 200, 38, TextAnchor.MiddleCenter);
         string centerNote;
-        if (lan.State == "hosting" && lan.OnlineMode)
+        if (lan.OnlineMode)
         {
             centerNote = "房间号 " + lan.OnlineRoomCode
                 + " · 发给朋友加入";
@@ -669,7 +687,8 @@ public partial class Main : IGuandanNetGame
                 NavyBtn(overlayLayer, "联机自测", cx + 125f, by, 210f, 44f,
                     false, 16, () => LanActivate("lan_selftest"));
         }
-        else if (lan.State == "hosting" && !lan.InGame)
+        else if ((lan.State == "hosting" || LanIsRoomHost())
+            && !lan.InGame)
         {
             int missing = lan.EmptyCount();
             // 未满座 disabled：深灰渐变 + 灰边 + 奶白 0.45 字，
@@ -693,7 +712,8 @@ public partial class Main : IGuandanNetGame
             NavyBtn(overlayLayer, "离开房间", cx + 95f, by, 170f, 44f,
                 false, 16, () => LanActivate("lan_leave"));
         }
-        else if (lan.State == "guest" && !lan.InGame)
+        else if (lan.State == "guest" && !lan.InGame
+            && !LanIsRoomHost())
         {
             NavyBtn(overlayLayer, lan.MyReady ? "取消准备" : "准备",
                 cx - 130f, by, 240f, 44f, true, 16,
@@ -703,7 +723,9 @@ public partial class Main : IGuandanNetGame
         }
         if (!lan.InGame && lan.Settings.Spectate == "first"
             && (lan.State == "hosting"
-                || (lan.State == "guest" && !lan.IsSpectator)))
+                || (lan.State == "guest" && !lan.IsSpectator))
+            && !(LanIsRoomHost() && lan.OnlineMode
+                && lan.EmptyCount() > 0))
         {
             NavyBtn(overlayLayer,
                 lanInviteOn ? "邀请观战·开" : "邀请观战",
@@ -848,6 +870,8 @@ public partial class Main : IGuandanNetGame
             int peers = orooms[i].Players;
             string roomName = orooms[i].Name;
             bool locked = orooms[i].Locked;
+            string roomState = orooms[i].Started ? " · 对局中"
+                : orooms[i].Seats >= 4 ? " · 已满" : "";
             float ry = 198f + i * 62f;
             Panel(overlayLayer, joinCx, ry, 450f, 54f,
                 WithA(Color.white, 0.09f), true, false, 16f);
@@ -862,12 +886,12 @@ public partial class Main : IGuandanNetGame
                 roomName != "" ? roomName + "的房间" : "房间 " + code,
                 21, Color.white, 500f, ry - 12f);
             LabelLeft(overlayLayer,
-                peers + " 人在线 · 房间号 " + code,
+                peers + " 人在线 · 房间号 " + code + roomState,
                 15, subBlue, 500f, ry + 14f);
             if (locked)
                 EmojiLabel(overlayLayer, "🔒",
                     512f + MeasureText(peers + " 人在线 · 房间号 "
-                        + code, 15f), ry + 14f, 16f);
+                        + code + roomState, 15f), ry + 14f, 16f);
             LanPillBtn(828f, ry, 92f, 34f, "加入", ink, goldBtn,
                 goldBtn, 18, () =>
                 {
@@ -1108,8 +1132,11 @@ public partial class Main : IGuandanNetGame
                 WithA(new Color(1f, 0.86f, 0.59f),
                     0.15f + (float)starRng.NextDouble() * 0.35f));
         }
+        bool editingRoom = lanOnlineMode && LanIsRoomHost()
+            && !lan.InGame && lan.State == "guest";
         LabelLeft(overlayLayer,
-            lanOnlineMode ? "创建在线房间" : "创建房间",
+            editingRoom ? "房间设置"
+                : lanOnlineMode ? "创建在线房间" : "创建房间",
             32, Color.white, 55f, 42f);
         LabelLeft(overlayLayer, "房间设置", 16, subBlue, 56f, 74f);
         Panel(overlayLayer, 56f + 47f, 91f, 94f, 3f, goldBtn, false);
@@ -1228,7 +1255,7 @@ public partial class Main : IGuandanNetGame
             i => { d.AllowAi = i == 1; BuildLanLobby(); },
             ink, subBlue, goldBtn);
 
-        if (lanOnlineMode)
+        if (lanOnlineMode && !editingRoom)
         {
             LabelLeft(overlayLayer, "房间密码", 15, subBlue, 55f, 320f);
             lanRoomPwdInput = LanMakeInput(300f, 320f, 260f, 36f,
@@ -1238,7 +1265,8 @@ public partial class Main : IGuandanNetGame
         LabelLeft(overlayLayer, d.Summary(), 14,
             WithA(subBlue, 0.85f), 55f, 372f)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
-        LanPillBtn(778f, 401f, 246f, 43f, "创建房间", ink, goldBtn,
+        LanPillBtn(778f, 401f, 246f, 43f,
+            editingRoom ? "保存设置" : "创建房间", ink, goldBtn,
             goldBtn, 21, () => LanActivate("lan_create_confirm"), true);
     }
 
@@ -1694,7 +1722,7 @@ public partial class Main : IGuandanNetGame
         if (kind != "empty")
         {
             LanAvatar(LanAvatarKeyFromNet(info.Avatar), acx, acy);
-            if (seat == 0) LanCrown(acx, acy - 27f);
+            if (seat == lan.HostSeat) LanCrown(acx, acy - 27f);
         }
         else
         {
@@ -1714,7 +1742,7 @@ public partial class Main : IGuandanNetGame
             cx - cardW / 2f + 64f + 59f, cy - cardH / 2f + 25f,
             118, 20, TextAnchor.MiddleLeft)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
-        string sub = seat == 0 && kind == "human" ? "房主"
+        string sub = seat == lan.HostSeat && kind == "human" ? "房主"
             : kind == "ai" ? "AI 电脑"
             : kind == "empty" ? "等待加入"
             : info.Ready ? "已准备" : "未准备";
@@ -1750,19 +1778,22 @@ public partial class Main : IGuandanNetGame
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
 
-        // 房主添加/移除 AI 按钮（座位卡右下，NavyBtn）；客人只看状态
-        if (lan.State == "hosting" && !lan.InGame && seat > 0
-            && lan.Settings.AllowAi)
+        // 房主添加/移除 AI、踢人按钮（座位卡右下，NavyBtn）；
+        // 客人只看状态。在线房主座位可不是 0 号，按钮对非自己座位。
+        if (LanIsRoomHost() && !lan.InGame && seat != lan.MySeat)
         {
             float bcx = cx + cardW / 2f - 40f;
             float bcy = cy + cardH / 2f - 24f;
             int captured = seat;
-            if (kind == "empty")
+            if (kind == "empty" && lan.Settings.AllowAi)
                 NavyBtn(overlayLayer, "+ AI", bcx, bcy, 64f, 32f, true, 14,
                     () => LanActivate("lan_ai_add", captured));
-            else if (kind == "ai")
+            else if (kind == "ai" && lan.Settings.AllowAi)
                 NavyBtn(overlayLayer, "移除", bcx, bcy, 64f, 32f, false, 13,
                     () => LanActivate("lan_ai_remove", captured));
+            else if (kind == "human" && lan.OnlineMode)
+                NavyBtn(overlayLayer, "踢出", bcx, bcy, 64f, 32f, false, 13,
+                    () => LanActivate("lan_kick", captured));
         }
     }
 
@@ -1843,10 +1874,18 @@ public partial class Main : IGuandanNetGame
                         lanDraft.Minutes = customVal;
                 }
                 lanDraft.Sanitize();
+                if (lanOnlineMode && LanIsRoomHost()
+                    && lan.State == "guest" && !lan.InGame)
+                {
+                    lan.OnlineUpdateSettings(lanDraft);
+                    lanSettingsOpen = false;
+                    BuildLanLobby();
+                    break;
+                }
                 bool created = lanOnlineMode
                     ? lan.CreateOnlineRoom(lanDraft, lanRoomPwdText ?? "")
                     : lan.CreateRoom(lanDraft);
-                if (created) lanSettingsOpen = false;
+                if (created) { lanSettingsOpen = false; BuildLanLobby(); }
                 else BuildLanLobby();
                 break;
             }
@@ -1872,7 +1911,8 @@ public partial class Main : IGuandanNetGame
                 lan.ToggleReady();
                 break;
             case "lan_start":
-                if (lan.CanStart())
+                // 在线等服务器 dealing 快照关大厅，不先清浮层
+                if (lan.CanStart() && !lan.OnlineMode)
                 {
                     overlay = "";
                     Clear(overlayLayer);
@@ -1880,6 +1920,8 @@ public partial class Main : IGuandanNetGame
                     lanIpInput = null;
                 }
                 lan.HostStartGame(); // 座位未满只提示，不开局
+                if (lan.OnlineMode && overlay == "lan")
+                    BuildLanLobby();
                 break;
             case "lan_leave":
                 if (lan.IsHost())
@@ -1901,6 +1943,9 @@ public partial class Main : IGuandanNetGame
                 break;
             case "lan_ai_remove":
                 lan.HostRemoveAi(seat);
+                break;
+            case "lan_kick":
+                lan.OnlineKick(seat);
                 break;
         }
     }
@@ -2176,10 +2221,13 @@ public partial class Main : IGuandanNetGame
 
     public void NetRoomEnded(string text)
     {
+        bool kicked = lan != null && lan.LastKicked;
+        if (lan != null) lan.LastKicked = false;
         LanResetNet();
         GoHome();
         broadcast = text;
         if (!string.IsNullOrEmpty(text)) ShowToast(text);
+        if (kicked) OnlineOpenLobby(); // 被踢回在线入口页
     }
 
     // ------------------------------------------------------------ 返回房间
@@ -2245,7 +2293,15 @@ public partial class Main : IGuandanNetGame
             return;
         }
         LanClick();
-        if (netRole == "host")
+        if (lan.OnlineMode && LanIsRoomHost())
+        {
+            // 发 returnToRoom，服务器广播后 NetReturnToRoom 回大厅
+            lan.HostReturnToRoom();
+            overlay = "";
+            Clear(overlayLayer);
+            if (state == "table") { RefreshAction(); RefreshClock(); }
+        }
+        else if (netRole == "host")
         {
             if (lan.HostReturnToRoom())
                 LanEnterRoomLobby("已返回房间，本局结束");
@@ -2412,7 +2468,7 @@ public partial class Main : IGuandanNetGame
         netSelftestFast = false;
         if (lan != null && lan.State != "idle")
         {
-            if (lan.IsHost())
+            if (lan.IsHost() && !lan.OnlineMode)
             {
                 lan.EndRoomAsHost();
                 LanResetNet();
@@ -2432,8 +2488,13 @@ public partial class Main : IGuandanNetGame
     {
         if (netRole == "guest")
         {
-            broadcast = "只有房主可以重开本局";
-            if (state == "table") RefreshStatic();
+            if (lan != null && lan.OnlineMode && LanIsRoomHost())
+                lan.OnlineRestartRound();
+            else
+            {
+                broadcast = "只有房主可以重开本局";
+                if (state == "table") RefreshStatic();
+            }
             return true;
         }
         return false;
@@ -2443,9 +2504,18 @@ public partial class Main : IGuandanNetGame
     {
         if (netRole == "guest")
         {
-            broadcast = mode == "quick"
-                ? "等待房主结束房间" : "等待房主开始下一局";
-            if (state == "table") RefreshStatic();
+            if (lan != null && lan.OnlineMode && LanIsRoomHost())
+            {
+                lan.OnlineNextRound();
+                broadcast = "正在开始下一局…";
+                if (state == "table") RefreshStatic();
+            }
+            else
+            {
+                broadcast = mode == "quick"
+                    ? "等待房主结束房间" : "等待房主开始下一局";
+                if (state == "table") RefreshStatic();
+            }
             return true;
         }
         if (netRole == "host" && mode == "quick" && lan != null)
@@ -3309,10 +3379,11 @@ public partial class Main : IGuandanNetGame
             {
                 guestLastVoiceSeq = seq;
                 int local = rot(GuandanJson.GetInt(v, "seat", 0));
+                string voiceKey = LanMapServerVoiceKey(
+                    GuandanJson.GetString(v, "key", ""));
                 LanSyncSound();
-                if (lanSound != null && local >= 0)
-                    lanSound.Speak(local,
-                        GuandanJson.GetString(v, "key", ""));
+                if (lanSound != null && local >= 0 && voiceKey != "")
+                    lanSound.Speak(local, voiceKey);
             }
         }
 
@@ -3380,6 +3451,41 @@ public partial class Main : IGuandanNetGame
             if (snapPhase == "tribute" && tributeNote != "")
                 ShowTributePanel();
         }
+    }
+
+    // 服务器语音 key 映射到本地语音键；不认识的返回空忽略。
+    // 服务器单/对/三带数字点数（s14/p5/t13），本地带牌面字母
+    // （sA/p5/tK）；牌型键服务器 full/straight/pairseq/steel/
+    // bomb/sflush/jokerbomb，本地 sandaier/shunzi/liandui/
+    // gangban/zhadan/tonghuashun/tianwangzha。其余同名直通，
+    // 本地缺失的键 Sound 会静默跳过。
+    private static string LanMapServerVoiceKey(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return "";
+        switch (key)
+        {
+            case "full": return "sandaier";
+            case "straight": return "shunzi";
+            case "pairseq": return "liandui";
+            case "steel": return "gangban";
+            case "bomb": return "zhadan";
+            case "sflush": return "tonghuashun";
+            case "jokerbomb": return "tianwangzha";
+        }
+        if (key.Length >= 2 && (key[0] == 's' || key[0] == 'p'
+                || key[0] == 't'))
+        {
+            int face;
+            if (int.TryParse(key.Substring(1), out face))
+            {
+                if (face == 99) return key[0] + "XW";
+                if (face == 100) return key[0] + "DW";
+                if (face >= 2 && face <= 14)
+                    return key[0] + GuandanEngine.RankText(face);
+                return "";
+            }
+        }
+        return key;
     }
 
     // 客人结算文案（照 main.gd _guest_settlement_strings）

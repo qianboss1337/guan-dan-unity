@@ -5425,7 +5425,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             down.sprite = DiamondSprite();
         }
         float by = panelTop + ph - 53f;
-        if (netRole == "guest")
+        if (netRole == "guest" && !LanIsRoomHost())
         {
             string glabel = mode == "quick" ? "回到首页" : "等待房主开始下一局";
             float gbw = MeasureText(glabel, 20f) + 104f;

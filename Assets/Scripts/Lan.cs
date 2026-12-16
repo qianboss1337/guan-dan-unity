@@ -17,6 +17,9 @@
 //   lan.Nickname = "小明"; lan.CreateRoom(); lan.HostAddAi(1); ...
 //   lan.JoinManual("192.168.1.5:39127"); lan.ToggleReady();
 //   lan.GuestSendPlay(ids); lan.GuestSendPass(); lan.LeaveRoom();
+// 在线联机为服务器权威：连 /ws/game/<房间号>，所有人走 guest
+// 流程，房主管理动作发上行（start/addAi/kick/settings 等），
+// 房主身份看服务器下发的 hostSeat。局域网仍房主权威不动。
 
 using System;
 using System.Collections.Concurrent;
@@ -483,12 +486,9 @@ public class GuandanLan : MonoBehaviour
         public bool JoinSent;
         bool _connecting;
         IAsyncResult _connectResult;
-        // 在线中继虚拟连接：无 TCP，消息经 OnlineRelay 信封收发。
-        // 房主侧每个客人一个虚拟 Conn（PeerId=客人 clientId），
-        // 客人侧单个虚拟 Conn（PeerId="host"）。
+        // 在线服务器连接：无 TCP，消息经 OnlineRelay 裸 JSON 收发
+        // （服务器权威，所有人都是 guest；断开即本连接断开）。
         public OnlineRelay Relay;
-        public string PeerId = "";
-        public bool RelayIsGuest; // 客人侧：中继断开即本连接断开
         public readonly Queue<Dictionary<string, object>> Inbox =
             new Queue<Dictionary<string, object>>();
         long _connectDeadlineMs;
@@ -519,11 +519,9 @@ public class GuandanLan : MonoBehaviour
             if (connectResult == null) Closed = true; // BeginConnect 已抛错
         }
 
-        public Conn(OnlineRelay relay, string peerId, bool isGuest)
+        public Conn(OnlineRelay relay)
         {
             Relay = relay;
-            PeerId = peerId;
-            RelayIsGuest = isGuest;
             LastSeenMs = NowMs();
         }
 
@@ -577,7 +575,7 @@ public class GuandanLan : MonoBehaviour
         {
             if (Relay != null)
             {
-                if (!Closed) Relay.Send(PeerId, msg);
+                if (!Closed) Relay.Send(msg);
                 return;
             }
             if (Closed || Client == null) return;
@@ -598,9 +596,7 @@ public class GuandanLan : MonoBehaviour
             {
                 while (Inbox.Count > 0) outMsgs.Add(Inbox.Dequeue());
                 if (outMsgs.Count > 0) LastSeenMs = NowMs();
-                // 客人侧中继断开 = 与房主断开；房主侧虚拟连接不因
-                // 中继闪断判死，等心跳超时或客人重连（见 DispatchOnline）
-                if (RelayIsGuest && Relay.ClosedFlag && !Relay.Connected)
+                if (Relay.ClosedFlag && !Relay.Connected)
                     Closed = true;
                 return outMsgs;
             }
@@ -648,7 +644,7 @@ public class GuandanLan : MonoBehaviour
         public void Close()
         {
             Closed = true;
-            if (Relay != null) return; // 中继由 GuandanLan 统一关
+            if (Relay != null) return; // 服务器连接由 GuandanLan 统一关
             try { if (Stream != null) Stream.Close(); } catch (Exception) { }
             try { if (Client != null) Client.Close(); } catch (Exception) { }
             Stream = null;
@@ -657,13 +653,11 @@ public class GuandanLan : MonoBehaviour
     }
 
 
-    // ---------- 在线中继（WebSocket 软路由） ----------
-    // 服务器 ws://42.194.194.77:8989/ws/relay/<房间号>：同房间
-    // 消息广播给其他所有人。协议消息包信封
-    // {"__relay":1,"from":clientId,"to":目标id或"host","msg":{原消息}}，
-    // 接收方只认 to 是自己的信封，忽略服务器 joined 通知。
-    // 后台线程收消息入队，主线程 Update 里 DispatchOnline 分发；
-    // 发送走信号量串行化，避免并发 SendAsync。
+    // ---------- 在线服务器连接（WebSocket，服务器权威） ----------
+    // 服务器 ws://42.194.194.77:8989/ws/game/<房间号>：牌局在
+    // 服务器上算，所有人（包括建房者）都是 guest，裸 JSON 消息
+    // 直发直收（无信封）。后台线程收消息入队，主线程 Update 里
+    // DispatchOnline 分发；发送走信号量串行化，避免并发 SendAsync。
     public class OnlineRelay
     {
 #if UNITY_WEBGL
@@ -677,7 +671,6 @@ public class GuandanLan : MonoBehaviour
 #endif
         public volatile bool Connected;
         public volatile bool ClosedFlag;
-        readonly string _myId;
         readonly ConcurrentQueue<string> _inbox =
             new ConcurrentQueue<string>();
 #if !UNITY_WEBGL
@@ -686,9 +679,8 @@ public class GuandanLan : MonoBehaviour
         CancellationTokenSource _cts;
 #endif
 
-        public OnlineRelay(string url, string myId)
+        public OnlineRelay(string url)
         {
-            _myId = myId;
 #if UNITY_WEBGL
             // 网页版走浏览器 WebSocket（wss，https 页面不能连明文 ws）
             Current = this;
@@ -754,15 +746,10 @@ public class GuandanLan : MonoBehaviour
             return _inbox.TryDequeue(out text);
         }
 
-        public void Send(string to, Dictionary<string, object> msg)
+        public void Send(Dictionary<string, object> msg)
         {
             if (ClosedFlag) return;
-            var envelope = new Dictionary<string, object>
-            {
-                { "__relay", 1 }, { "from", _myId },
-                { "to", to }, { "msg", msg },
-            };
-            string text = GuandanJson.Stringify(envelope);
+            string text = GuandanJson.Stringify(msg);
 #if UNITY_WEBGL
             YiQiLaiGuanDanWsSend(text);
 #else
@@ -932,6 +919,8 @@ public class GuandanLan : MonoBehaviour
     public List<NetSeatInfo> Seats = new List<NetSeatInfo>(); // 主机坐标，恒 4 张
     public bool SelftestRunning;
     public RoomSettings Settings = new RoomSettings();
+    public int HostSeat;                // 当前房主座位（在线随 welcome/lobby/snapshot 刷新；局域网恒 0）
+    public bool LastKicked;             // 刚被房主踢出（UI 回在线入口用）
     public bool IsSpectator;            // 客人侧：观战中（MySeat=-2）
     public int SpectatorPerspective;    // 观战视角座位（主机坐标）
     public int SpectatorCount;          // 房内观战人数（广播同步）
@@ -963,6 +952,8 @@ public class GuandanLan : MonoBehaviour
         public string Code, Name;
         public int Players;
         public bool Locked;
+        public bool Started; // 对局中
+        public int Seats;    // 已占座位数 0-4（含 AI）
     }
     static string Sha256Hex(string text)
     {
@@ -975,7 +966,7 @@ public class GuandanLan : MonoBehaviour
             return sb.ToString();
         }
     }
-    string RelayUrl(bool host)
+    string OnlineUrl(bool host)
     {
         string url = OnlineServerWs + OnlineRoomCode;
         string pwd = string.IsNullOrEmpty(OnlinePassword)
@@ -988,14 +979,11 @@ public class GuandanLan : MonoBehaviour
         return url;
     }
     public const string OnlineServerWs =
-        "ws://42.194.194.77:8989/ws/relay/";
-    string _clientId = "";
+        "ws://42.194.194.77:8989/ws/game/";
     OnlineRelay _relay;
-    readonly Dictionary<string, Conn> _onlinePeers =
-        new Dictionary<string, Conn>(); // 房主侧 peerId -> 虚拟 Conn
-    int _relayReconnectTries;
-    long _collisionCheckAtMs;
-    long _relayReconnectAtMs;
+    bool _onlineCreate;                 // 本次连接是建房（join 带 settings）
+    RoomSettings _onlineCreateSettings; // 建房设置（撞号换号重试复用）
+    int _onlineCreateTries;
     long _onlineJoinDeadlineMs;
     string _guestHost = "";
     int _guestPort;
@@ -1046,6 +1034,15 @@ public class GuandanLan : MonoBehaviour
 
     public bool IsHost() { return State == "hosting"; }
 
+    // 当前是不是房主：局域网看 hosting；在线看服务器下发的
+    // hostSeat 是否等于自己座位（房主掉线顺延后自动变化）。
+    public bool IsRoomHost()
+    {
+        if (IsHost()) return true;
+        return OnlineMode && State == "guest" && MySeat >= 0
+            && MySeat == HostSeat;
+    }
+
     void LoadIdentity()
     {
         Nickname = PlayerPrefs.GetString("lan_nickname", "");
@@ -1092,22 +1089,67 @@ public class GuandanLan : MonoBehaviour
 
     public bool CreateRoom() { return CreateRoom(null); }
 
-    // 在线建房：随机 6 位房间号，连服务器中继，状态机与局域网一致
+    // 在线建房（服务器权威）：随机 6 位房间号，连服务器
+    // /ws/game 以 guest 身份 join（带 settings），房主身份由
+    // 服务器 hostSeat 下发；房间号撞了自动换号重试。
     public bool CreateOnlineRoom(RoomSettings settings, string password = "")
     {
-        string code = UnityEngine.Random.Range(100000, 1000000)
-            .ToString();
+        if (State != "idle") return false;
+        string name = Nickname.Trim();
+        if (name.Length == 0)
+        {
+            ErrorText = "先填个昵称";
+            LobbyChanged();
+            return false;
+        }
+        Nickname = name;
+        SaveIdentity();
+        Mode = "full";
+        ErrorText = "";
+        if (settings != null)
+        {
+            Settings = settings.Clone();
+            Settings.Sanitize();
+        }
         OnlinePassword = (password ?? "").Trim();
-        return CreateRoomInternal(settings, true, code);
+        OnlineMode = true;
+        OnlineRoomCode = UnityEngine.Random.Range(100000, 1000000)
+            .ToString();
+        _onlineCreate = true;
+        _onlineCreateSettings = Settings.Clone();
+        _onlineCreateTries = 0;
+        _reconnectTries = 0;
+        StopDiscovery();
+        ConnectOnlineGuest(true);
+        return true;
+    }
+
+    // 建房撞号（进了别人的房间/密码不对/满座）：换号重试
+    bool RetryOnlineCreate()
+    {
+        if (!_onlineCreate || _onlineCreateTries >= 5) return false;
+        _onlineCreateTries++;
+        if (_guestConn != null)
+        {
+            _guestConn.SendMsg(new Dictionary<string, object>
+                { { "type", "leave" } });
+            _guestConn.Close();
+            _guestConn = null;
+        }
+        OnlineRoomCode = UnityEngine.Random.Range(100000, 1000000)
+            .ToString();
+        MySeat = -1;
+        InGame = false;
+        ConnectOnlineGuest(true);
+        return true;
     }
 
     public bool CreateRoom(RoomSettings settings)
     {
-        return CreateRoomInternal(settings, false, "");
+        return CreateRoomInternal(settings);
     }
 
-    bool CreateRoomInternal(RoomSettings settings, bool online,
-        string roomCode)
+    bool CreateRoomInternal(RoomSettings settings)
     {
         if (settings != null) { Settings = settings.Clone(); Settings.Sanitize(); }
         if (State != "idle") return false;
@@ -1124,17 +1166,7 @@ public class GuandanLan : MonoBehaviour
         SaveIdentity();
         _server = null;
         _port = 0;
-        if (online)
-        {
-            OnlineMode = true;
-            OnlineRoomCode = roomCode;
-            _clientId = MakeUuid();
-            _onlinePeers.Clear();
-            _relayReconnectTries = 0;
-            _relayReconnectAtMs = 0;
-            _relay = new OnlineRelay(RelayUrl(true), _clientId);
-        }
-        for (int p = BasePort; !online && p < BasePort + 50; p++)
+        for (int p = BasePort; p < BasePort + 50; p++)
         {
             try
             {
@@ -1146,7 +1178,7 @@ public class GuandanLan : MonoBehaviour
             }
             catch (Exception) { /* 端口被占，顺延 */ }
         }
-        if (!online && _port == 0)
+        if (_port == 0)
         {
             ErrorText = "建房失败。" + Guidance;
             _server = null;
@@ -1166,25 +1198,17 @@ public class GuandanLan : MonoBehaviour
         _hostConns.Clear();
         _pending.Clear();
         HostCandidates = new List<string>();
-        if (online)
-        {
-            HostAddress = "房间号 " + roomCode;
-            StatusText = "房间已创建，把房间号 " + roomCode
-                + " 发给朋友加入";
-        }
-        else
-        {
-            foreach (var ip in LocalIpv4Candidates())
-                HostCandidates.Add(ip + ":" + _port);
-            HostAddress = HostCandidates.Count > 0
-                ? HostCandidates[0] : "本机IP:" + _port;
-            StatusText = "房间已创建：还差 3 个座位，等朋友加入或点「添加 AI」";
-        }
+        foreach (var ip in LocalIpv4Candidates())
+            HostCandidates.Add(ip + ":" + _port);
+        HostAddress = HostCandidates.Count > 0
+            ? HostCandidates[0] : "本机IP:" + _port;
+        StatusText = "房间已创建：还差 3 个座位，等朋友加入或点「添加 AI」";
+        HostSeat = 0;
         _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
         _roomId = MakeUuid();
         StopDiscovery();
         PublishLobby();
-        if (!online && !SelftestRunning) StartAdvertiser();
+        if (!SelftestRunning) StartAdvertiser();
         return true;
     }
 
@@ -1214,11 +1238,64 @@ public class GuandanLan : MonoBehaviour
 
     public bool CanStart()
     {
-        return IsHost() && !InGame && EmptyCount() == 0;
+        return IsRoomHost() && !InGame && EmptyCount() == 0;
+    }
+
+    // 在线房主管理动作：发上行消息给服务器（局域网房主本地做）
+    void SendOnlineHostMsg(string type, int seat = -1)
+    {
+        if (_guestConn == null) return;
+        var msg = new Dictionary<string, object> { { "type", type } };
+        if (seat >= 0) msg["seat"] = seat;
+        _guestConn.SendMsg(msg);
+    }
+
+    public void OnlineKick(int seat)
+    {
+        if (OnlineMode && IsRoomHost() && !InGame)
+            SendOnlineHostMsg("kick", seat);
+    }
+
+    public void OnlineUpdateSettings(RoomSettings settings)
+    {
+        if (!OnlineMode || !IsRoomHost() || InGame
+            || settings == null || _guestConn == null) return;
+        var cfg = settings.Clone();
+        cfg.Sanitize();
+        _guestConn.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "settings" }, { "settings", cfg.ToDict() },
+        });
+    }
+
+    public void OnlineNextRound()
+    {
+        if (OnlineMode && IsRoomHost())
+            SendOnlineHostMsg("nextRound");
+    }
+
+    public void OnlineRestartRound()
+    {
+        if (OnlineMode && IsRoomHost())
+            SendOnlineHostMsg("restartRound");
     }
 
     public bool HostAddAi(int seat)
     {
+        if (OnlineMode)
+        {
+            if (!IsRoomHost() || InGame || seat < 0 || seat > 3
+                || SeatKind(seat) != "empty") return false;
+            if (!Settings.AllowAi)
+            {
+                ErrorText = "房主设置了禁止添加人机";
+                LobbyChanged();
+                return false;
+            }
+            ErrorText = "";
+            SendOnlineHostMsg("addAi", seat);
+            return true;
+        }
         if (!IsHost() || InGame || seat < 1 || seat > 3
             || SeatKind(seat) != "empty") return false;
         if (!Settings.AllowAi)
@@ -1241,6 +1318,14 @@ public class GuandanLan : MonoBehaviour
 
     public bool HostRemoveAi(int seat)
     {
+        if (OnlineMode)
+        {
+            if (!IsRoomHost() || InGame || seat < 0 || seat > 3
+                || SeatKind(seat) != "ai") return false;
+            ErrorText = "";
+            SendOnlineHostMsg("removeAi", seat);
+            return true;
+        }
         if (!IsHost() || InGame || !_seatAi.ContainsKey(seat)) return false;
         _seatAi.Remove(seat);
         ErrorText = "";
@@ -1285,6 +1370,20 @@ public class GuandanLan : MonoBehaviour
 
     public bool HostStartGame(bool selftest = false)
     {
+        if (OnlineMode)
+        {
+            if (!IsRoomHost() || InGame) return false;
+            if (EmptyCount() > 0)
+            {
+                ErrorText = "还差 " + EmptyCount()
+                    + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
+                LobbyChanged();
+                return false;
+            }
+            ErrorText = "";
+            SendOnlineHostMsg("start");
+            return true;
+        }
         if (!IsHost() || InGame || Game == null) return false;
         if (EmptyCount() > 0)
         {
@@ -1383,6 +1482,14 @@ public class GuandanLan : MonoBehaviour
 
     public void EndRoomAsHost()
     {
+        if (OnlineMode)
+        {
+            // 在线解散：发 closeRoom，服务器全员 hostClosed；
+            // 本地直接收尾回 idle（不等待回包）
+            if (IsRoomHost()) SendOnlineHostMsg("closeRoom");
+            GuestRoomEnded("房间已解散");
+            return;
+        }
         if (!IsHost()) return;
         foreach (var kv in _hostConns)
             kv.Value.SendMsg(new Dictionary<string, object>
@@ -1399,6 +1506,12 @@ public class GuandanLan : MonoBehaviour
     /// 随后 lobby 广播 started=false 同步座位/准备状态。</summary>
     public bool HostReturnToRoom()
     {
+        if (OnlineMode)
+        {
+            if (!IsRoomHost() || !InGame) return false;
+            SendOnlineHostMsg("returnToRoom");
+            return true; // 服务器广播 returnToRoom 后全员回大厅
+        }
         if (!IsHost() || !InGame) return false;
         InGame = false;
         // 释放掉线座位（在线客人/观战者保留）
@@ -1427,10 +1540,9 @@ public class GuandanLan : MonoBehaviour
     {
         StopAdvertiser();
         if (_relay != null) { _relay.Close(); _relay = null; }
-        _onlinePeers.Clear();
         OnlineMode = false;
         OnlineRoomCode = "";
-        _relayReconnectAtMs = 0;
+        _onlineCreate = false;
         if (_server != null)
         {
             try { _server.Stop(); } catch (Exception) { }
@@ -1806,7 +1918,7 @@ public class GuandanLan : MonoBehaviour
         return true;
     }
 
-    // 在线加入：输 6 位房间号，连服务器中继后发 join 给房主
+    // 在线加入：输 6 位房间号，连服务器后发 join（服务器权威）
     public bool JoinOnlineRoom(string roomCode, string password = "")
     {
         string name = Nickname.Trim();
@@ -1833,20 +1945,20 @@ public class GuandanLan : MonoBehaviour
         OnlinePassword = (password ?? "").Trim();
         OnlineMode = true;
         OnlineRoomCode = code;
-        _clientId = MakeUuid();
+        _onlineCreate = false;
         _reconnectTries = 0;
-        ConnectOnlineGuest();
+        ConnectOnlineGuest(false);
         return true;
     }
 
-    void ConnectOnlineGuest()
+    void ConnectOnlineGuest(bool create)
     {
         ErrorText = "";
-        StatusText = "正在连接房间…";
+        StatusText = create ? "正在创建房间…" : "正在连接房间…";
         if (_guestConn != null) _guestConn.Close();
         if (_relay != null) { _relay.Close(); _relay = null; }
-        _relay = new OnlineRelay(RelayUrl(false), _clientId);
-        _guestConn = new Conn(_relay, "host", true);
+        _relay = new OnlineRelay(OnlineUrl(create));
+        _guestConn = new Conn(_relay);
         State = MySeat < 0 ? "connecting" : "guest";
         _onlineJoinDeadlineMs = State == "connecting"
             ? Conn.NowMs() + 12000 : 0;
@@ -1911,7 +2023,13 @@ public class GuandanLan : MonoBehaviour
     public void LeaveRoom()
     {
         if (SelftestRunning) CancelSelftest();
-        if (IsHost())
+        if (OnlineMode && IsRoomHost() && !InGame)
+        {
+            EndRoomAsHost(); // 大厅解散房间
+            StatusText = "房间已解散";
+            LobbyChanged();
+        }
+        else if (IsHost())
         {
             EndRoomAsHost();
             StatusText = "房间已解散";
@@ -1941,11 +2059,23 @@ public class GuandanLan : MonoBehaviour
                 if (msg.TryGetValue("settings", out setObj))
                     Settings = RoomSettings.FromDict(
                         setObj as Dictionary<string, object>);
+                if (msg.ContainsKey("hostSeat"))
+                    HostSeat = GuandanJson.GetInt(msg, "hostSeat", 0);
                 State = "guest";
                 _reconnectTries = 0;
                 _onlineJoinDeadlineMs = 0;
+                if (_onlineCreate)
+                {
+                    if (MySeat != 0 && RetryOnlineCreate()) break;
+                    _onlineCreate = false;
+                    HostAddress = "房间号 " + OnlineRoomCode;
+                }
                 StatusText = IsSpectator ? "观战中"
-                    : InGame ? "已重连回对局" : "已加入房间，点准备等房主开始";
+                    : InGame ? "已重连回对局"
+                    : IsRoomHost()
+                        ? "房间已创建，把房间号 " + OnlineRoomCode
+                            + " 发给朋友加入"
+                        : "已加入房间，点准备等房主开始";
                 LobbyChanged();
                 break;
             }
@@ -1964,8 +2094,15 @@ public class GuandanLan : MonoBehaviour
                     Settings = RoomSettings.FromDict(
                         setObj2 as Dictionary<string, object>);
                 SpectatorCount = GuandanJson.GetInt(msg, "spectators", 0);
+                if (msg.ContainsKey("hostSeat"))
+                    HostSeat = GuandanJson.GetInt(msg, "hostSeat", HostSeat);
                 foreach (var s in Seats)
                     if (s.Seat == MySeat) MyReady = s.Ready;
+                if (OnlineMode && !InGame && State == "guest")
+                    StatusText = EmptyCount() == 0
+                        ? "座位已满，房主可以开始游戏"
+                        : "还差 " + EmptyCount()
+                            + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
                 if (wasInGame && !InGame && Game != null)
                 {
                     // 房主已结束本局回房间（returnToRoom 未达时靠
@@ -1986,11 +2123,20 @@ public class GuandanLan : MonoBehaviour
                 {
                     if (!InGame) InGame = true;
                     var snap = snapObj as Dictionary<string, object>;
-                    if (snap != null) Game.NetApplySnapshot(snap);
+                    if (snap != null)
+                    {
+                        if (snap.ContainsKey("hostSeat"))
+                            HostSeat = GuandanJson.GetInt(
+                                snap, "hostSeat", HostSeat);
+                        Game.NetApplySnapshot(snap);
+                    }
                 }
                 break;
             }
             case "error":
+                // 建房撞号（满座/对局中/密码不对）：换号重试
+                if (_onlineCreate && State == "connecting"
+                    && RetryOnlineCreate()) break;
                 ErrorText = GuandanJson.GetString(msg, "error", "操作被拒绝");
                 if (Game != null) Game.Broadcast = ErrorText;
                 if (State == "connecting")
@@ -2010,10 +2156,16 @@ public class GuandanLan : MonoBehaviour
                     }
                     OnlineMode = false;
                     OnlineRoomCode = "";
+                    _onlineCreate = false;
                     _onlineJoinDeadlineMs = 0;
                     RefreshSeatsPreview();
                 }
                 LobbyChanged();
+                break;
+            case "kicked":
+                LastKicked = true;
+                GuestRoomEnded(GuandanJson.GetString(
+                    msg, "error", "你已被房主移出房间"));
                 break;
             case "returnToRoom":
                 InGame = false;
@@ -2077,7 +2229,7 @@ public class GuandanLan : MonoBehaviour
     void GuestDisconnected()
     {
         _guestConn = null;
-        if (InGame && State == "guest")
+        if ((InGame || OnlineMode) && State == "guest")
         {
             _reconnectTries++;
             if (_reconnectTries <= 6)
@@ -2088,7 +2240,8 @@ public class GuandanLan : MonoBehaviour
                 _reconnectAtMs = Conn.NowMs() + 2000;
                 return;
             }
-            GuestRoomEnded("主机已断开，对局结束");
+            GuestRoomEnded(OnlineMode
+                ? "与服务器断开连接" : "主机已断开，对局结束");
         }
         else if (State == "guest")
         {
@@ -2121,6 +2274,7 @@ public class GuandanLan : MonoBehaviour
         if (_relay != null) { _relay.Close(); _relay = null; }
         OnlineMode = false;
         OnlineRoomCode = "";
+        _onlineCreate = false;
         _onlineJoinDeadlineMs = 0;
         State = "idle";
         MySeat = -1;
@@ -2135,130 +2289,41 @@ public class GuandanLan : MonoBehaviour
 
     // ---------- 轮询驱动 ----------
 
-    // 主线程分发中继信封：房主按 from 建/找虚拟 Conn 入队，
-    // 客人只收 to==自己 clientId 的；其余（joined、别人的信封）忽略。
+    // 主线程分发服务器消息（裸 JSON）：密码不对单独处理
+    // （建房撞号换号重试 / 加入提示），其余入队 guest 处理。
     void DispatchOnline()
     {
         if (_relay == null) return;
         string raw;
         while (_relay.TryDequeue(out raw))
         {
-            var env = GuandanJson.Parse(raw)
+            var msg = GuandanJson.Parse(raw)
                 as Dictionary<string, object>;
-            if (env == null) continue;
-            if (!env.ContainsKey("__relay"))
+            if (msg == null) continue;
+            if (GuandanJson.GetString(msg, "type", "") == "error"
+                && GuandanJson.GetString(msg, "reason", "")
+                    == "bad_password")
             {
-                if (GuandanJson.GetString(env, "type", "") == "error"
-                    && GuandanJson.GetString(env, "reason", "")
-                        == "bad_password" && !IsHost())
-                {
-                    ErrorText = "房间密码不对";
-                    StatusText = "";
-                    if (_relay != null) { _relay.Close(); _relay = null; }
-                    _guestConn = null;
-                    State = "idle";
-                    OnlineMode = false;
-                    LobbyChanged();
-                    return;
-                }
-                // 服务器 joined 通知：房主建房时房间已有人 =
-                // 房间号撞了，自动换号重连（还没客人进来时）
-                if (IsHost() && OnlineMode && !InGame
-                    && _onlinePeers.Count == 0
-                    && GuandanJson.GetString(env, "type", "")
-                        == "joined"
-                    && GuandanJson.GetInt(env, "peers", 1) > 1)
-                {
-                    // 延迟 1.5 秒再判：客人刚加入时 join 信封
-                    // 可能还在队列后面，别误换号把客人甩掉
-                    _collisionCheckAtMs = Conn.NowMs() + 1500;
-                }
-                continue;
+                if (_onlineCreate && RetryOnlineCreate()) return;
+                ErrorText = "房间密码不对";
+                StatusText = "";
+                if (_relay != null) { _relay.Close(); _relay = null; }
+                _guestConn = null;
+                State = "idle";
+                MySeat = -1;
+                OnlineMode = false;
+                OnlineRoomCode = "";
+                _onlineCreate = false;
+                _onlineJoinDeadlineMs = 0;
+                RefreshSeatsPreview();
+                LobbyChanged();
+                return;
             }
-            string from = GuandanJson.GetString(env, "from", "");
-            string to = GuandanJson.GetString(env, "to", "");
-            object msgObj;
-            if (!env.TryGetValue("msg", out msgObj)) continue;
-            var msg = msgObj as Dictionary<string, object>;
-            if (msg == null || from == "" || from == _clientId)
-                continue;
-            if (IsHost())
+            if (_guestConn != null)
             {
-                if (to != "host") continue;
-                Conn conn;
-                if (!_onlinePeers.TryGetValue(from, out conn)
-                    || conn.Closed)
-                {
-                    // 新客人（或重连客人）：新虚拟 Conn 进 pending，
-                    // join 消息随后由 HostHandle 处理（token 接回座位）
-                    conn = new Conn(_relay, from, false);
-                    _onlinePeers[from] = conn;
-                    _pending.Add(conn);
-                }
-                conn.LastSeenMs = Conn.NowMs();
-                conn.Inbox.Enqueue(msg);
-            }
-            else if (_guestConn != null)
-            {
-                if (to != _clientId) continue;
                 _guestConn.LastSeenMs = Conn.NowMs();
                 _guestConn.Inbox.Enqueue(msg);
             }
-        }
-    }
-
-    // 房主中继闪断重连：同房间号重连，客人虚拟 Conn 保留，
-    // 20 秒心跳判死前恢复则对局不中断；6 次失败解散房间。
-    void OnlineRelayTick(long now)
-    {
-        if (!OnlineMode || !IsHost() || _relay == null) return;
-        if (_collisionCheckAtMs > 0 && now >= _collisionCheckAtMs)
-        {
-            _collisionCheckAtMs = 0;
-            if (!InGame && _onlinePeers.Count == 0
-                && _hostConns.Count == 0)
-            {
-                // 房间号撞了且没客人进来：自动换号
-                OnlineRoomCode = UnityEngine.Random
-                    .Range(100000, 1000000).ToString();
-                HostAddress = "房间号 " + OnlineRoomCode;
-                StatusText = "房间已创建，把房间号 "
-                    + OnlineRoomCode + " 发给朋友加入";
-                _relay.Close();
-                _relay = new OnlineRelay(RelayUrl(true), _clientId);
-                PublishLobby();
-                return;
-            }
-        }
-        if (_relay.Connected)
-        {
-            _relayReconnectTries = 0;
-            _relayReconnectAtMs = 0;
-            return;
-        }
-        if (!_relay.ClosedFlag) return; // 连接中
-        if (_relayReconnectAtMs == 0)
-        {
-            _relayReconnectTries++;
-            if (_relayReconnectTries > 6)
-            {
-                ErrorText = "与服务器断开，房间已结束";
-                TeardownHost();
-                return;
-            }
-            StatusText = "与服务器断开，正在重连（第 "
-                + _relayReconnectTries + " 次）…";
-            LobbyChanged();
-            _relayReconnectAtMs = now + 2000;
-        }
-        else if (now >= _relayReconnectAtMs)
-        {
-            _relayReconnectAtMs = 0;
-            _relay = new OnlineRelay(RelayUrl(true), _clientId);
-            // 虚拟 Conn 的 Relay 指向新中继，发送才走得通
-            foreach (var kv in _onlinePeers)
-                kv.Value.Relay = _relay;
-            if (_guestConn != null) _guestConn.Relay = _relay;
         }
     }
 
@@ -2305,6 +2370,8 @@ public class GuandanLan : MonoBehaviour
                             info.Name = GuandanJson.GetString(d, "name", "");
                             info.Players = GuandanJson.GetInt(d, "players", 0);
                             info.Locked = GuandanJson.GetBool(d, "locked", false);
+                            info.Started = GuandanJson.GetBool(d, "started", false);
+                            info.Seats = GuandanJson.GetInt(d, "seats", 0);
                         }
                         else
                         {
@@ -2319,7 +2386,9 @@ public class GuandanLan : MonoBehaviour
                 foreach (var r in OnlineRooms)
                     sb.Append(r.Code).Append(':').Append(r.Name)
                       .Append(':').Append(r.Players)
-                      .Append(r.Locked ? "L;" : ";");
+                      .Append(r.Locked ? "L" : "")
+                      .Append(r.Started ? "S" : "")
+                      .Append(':').Append(r.Seats).Append(';');
                 string sig = sb.ToString();
                 if (sig != _onlineRoomsSig)
                 {
@@ -2368,7 +2437,6 @@ public class GuandanLan : MonoBehaviour
         }
         PollDiscovery(now);
         DispatchOnline();
-        OnlineRelayTick(now);
         // 在线客人 join 超时：房间不存在/房主不在线时不无限等待
         if (OnlineMode && State == "connecting"
             && _onlineJoinDeadlineMs > 0
@@ -2378,7 +2446,7 @@ public class GuandanLan : MonoBehaviour
             ErrorText = "没找到这个房间，确认房间号正确、房主已创建";
             _guestConn.Close();
         }
-        if (IsHost() && (_server != null || OnlineMode))
+        if (IsHost() && _server != null)
         {
             try
             {
@@ -2420,12 +2488,18 @@ public class GuandanLan : MonoBehaviour
             if (!conn.JoinSent && conn.IsConnectedPeer())
             {
                 conn.JoinSent = true;
-                conn.SendMsg(new Dictionary<string, object>
+                var joinMsg = new Dictionary<string, object>
                 {
                     { "type", "join" }, { "nickname", Nickname },
                     { "token", _token }, { "proto", 1 },
-                    { "client", "unity" }, { "avatar", MyAvatarRequest() },
-                });
+                    { "client", "unity" },
+                    { "avatar", _onlineCreate
+                        ? "AvatarSelf" : MyAvatarRequest() },
+                };
+                if (_onlineCreate && _onlineCreateSettings != null)
+                    joinMsg["settings"] =
+                        _onlineCreateSettings.ToDict();
+                conn.SendMsg(joinMsg);
             }
             foreach (var msg in conn.PollMsgs()) GuestHandle(msg);
             if (_guestConn == conn && conn.Closed) GuestDisconnected();
@@ -2435,7 +2509,7 @@ public class GuandanLan : MonoBehaviour
             _reconnectAtMs = 0;
             if (State == "guest")
             {
-                if (OnlineMode) ConnectOnlineGuest();
+                if (OnlineMode) ConnectOnlineGuest(false);
                 else ConnectGuest();
             }
         }

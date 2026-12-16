@@ -573,9 +573,12 @@ public partial class Main
             return;
         var now = DateTime.Now;
         string timeTxt = string.Format("{0:D2}:{1:D2}", now.Hour, now.Minute);
-        bool online = Application.internetReachability !=
-                      NetworkReachability.NotReachable;
-        string netTxt = online ? "WiFi" : "无网络";
+        var reach = Application.internetReachability;
+        bool online = reach != NetworkReachability.NotReachable;
+        string netTxt = reach == NetworkReachability.ReachableViaLocalAreaNetwork
+            ? "WiFi"
+            : reach == NetworkReachability.ReachableViaCarrierDataNetwork
+                ? "流量" : "无网络";
         // 真实电量：batteryLevel 0..1，-1 = 未知（只画外框不造假）
         float level = SystemInfo.batteryLevel;
         int battPercent = level < 0f ? -1

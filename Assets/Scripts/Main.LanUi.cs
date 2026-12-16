@@ -685,7 +685,11 @@ public partial class Main : IGuandanNetGame
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
         else if (lan.State == "idle")
             Label(overlayLayer,
-                "首次联机请允许「本地网络」权限；误拒后到系统设置开启再重进",
+                #if UNITY_ANDROID
+                "首次联机确保与朋友连同一 WiFi；连不上时关掉 VPN 再重进"
+#else
+                "首次联机请允许「本地网络」权限；误拒后到系统设置开启再重进"
+#endif,
                 12, WithA(Cream, 0.65f), cx, ty, pw - 52f, 18)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
     }
@@ -786,7 +790,11 @@ public partial class Main : IGuandanNetGame
             Label(overlayLayer, "暂无附近房间", 20, WithA(subBlue, 0.95f),
                 658f, 248f, 400, 30);
             Label(overlayLayer,
-                "让朋友先创建房间；第一次联机记得允许「本地网络」权限",
+                #if UNITY_ANDROID
+                "让朋友先创建房间；确保与朋友连同一 WiFi"
+#else
+                "让朋友先创建房间；第一次联机记得允许「本地网络」权限"
+#endif,
                 14, WithA(subBlue, 0.7f), 658f, 280f, 460, 22);
         }
         int shown = Mathf.Min(3, rooms.Count);

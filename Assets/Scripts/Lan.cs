@@ -450,8 +450,13 @@ public class GuandanLan : MonoBehaviour
     public const float HeartbeatSec = 5.0f;
     public const float DeadSec = 20.0f;
     public const int MaxLineBytes = 1024 * 1024;
+#if UNITY_ANDROID
+    public const string Guidance =
+        "连不上：确认与朋友连同一 WiFi（访客网络/AP 隔离会导致连不上），并关掉 VPN 再重试。";
+#else
     public const string Guidance =
         "没有本地网络权限：请打开 设置 → 隐私与安全性 → 本地网络 → 打开「一起来掼蛋」，再回来重试。确认与朋友连同一 WiFi（访客网络/AP 隔离会导致连不上）。";
+#endif
 
     class Conn
     {

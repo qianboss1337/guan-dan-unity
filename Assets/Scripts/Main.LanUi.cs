@@ -566,8 +566,12 @@ public partial class Main : IGuandanNetGame
                     false, 15, () =>
                     {
                         LanClick();
+#if UNITY_WEBGL && !UNITY_EDITOR
+                        YiQiLaiGuanDanCopyText(lan.OnlineRoomCode);
+#else
                         GUIUtility.systemCopyBuffer =
                             lan.OnlineRoomCode;
+#endif
                         ShowToast("房间号已复制：" + lan.OnlineRoomCode);
                     });
         }

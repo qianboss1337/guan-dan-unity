@@ -2037,16 +2037,7 @@ public partial class Main
     {
         new ChangelogSection
         {
-            Version = "V1.5", Current = true,
-            Items = new[]
-            {
-                new[] { "🌐", "在线联机新增在线房间列表，点加入直接进房" },
-                new[] { "📶", "状态栏网络显示优化" },
-            },
-        },
-        new ChangelogSection
-        {
-            Version = "V1.4", Current = false,
+            Version = "V1.4", Current = true,
             Items = new[]
             {
                 new[] { "📥", "更新弹窗新增「下载更新 / 手动下载」" },

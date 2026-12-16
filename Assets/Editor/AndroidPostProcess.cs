@@ -95,7 +95,7 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
             string pkg = root.GetAttribute("package");
             XmlElement provider = doc.CreateElement("provider");
             provider.SetAttribute("name", AndroidNs,
-                "androidx.core.content.FileProvider");
+                "com.qianboss1337.yiqilaiguandan.unity.GuandanFileProvider");
             provider.SetAttribute("authorities", AndroidNs,
                 pkg + ".fileprovider");
             provider.SetAttribute("exported", AndroidNs, "false");

@@ -1407,7 +1407,7 @@ public partial class Main
             using (var file = new AndroidJavaObject(
                        "java.io.File", path))
             using (var provider = new AndroidJavaClass(
-                       "androidx.core.content.FileProvider"))
+                       "com.qianboss1337.yiqilaiguandan.unity.GuandanFileProvider"))
             using (var uri = provider.CallStatic<AndroidJavaObject>(
                        "getUriForFile", activity,
                        Application.identifier + ".fileprovider", file))

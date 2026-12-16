@@ -59,6 +59,13 @@ public partial class Main : IGuandanNetGame
     private string netRole = "none"; // none / host / guest
     private readonly List<int> netHumanSeats = new List<int>();
     private readonly List<int> netTrusteeSeats = new List<int>();
+    // 本地坐标：手动托管 / 断线托管（标志区分，Hayden 定）
+    private readonly List<int> netManualTrusteeSeats = new List<int>();
+    private readonly List<int> netDisconnectedSeats = new List<int>();
+    private bool lanEmoteOpen;        // 快捷表情面板展开
+    private bool lanSpectatorOpen;    // 观战名单面板展开
+    private string lanEmoteToast = ""; // 大厅/观战表情提示行
+    private float lanEmoteToastUntil;
     private int netMySeat;
     private int netEventSeq;
     private Dictionary<string, object> lastNetEvent;
@@ -224,6 +231,8 @@ public partial class Main : IGuandanNetGame
         netRole = "none";
         netHumanSeats.Clear();
         netTrusteeSeats.Clear();
+        netManualTrusteeSeats.Clear();
+        netDisconnectedSeats.Clear();
         netMySeat = 0;
         lastNetEvent = null;
         recentNetVoices.Clear();
@@ -564,7 +573,8 @@ public partial class Main : IGuandanNetGame
             ? "同一 WiFi 建房 · 朋友在「附近房间」点加入 · 空座位可添加 AI，满 4 座开始"
             : lan.Settings.Summary()
                 + (lan.SpectatorCount > 0
-                    ? " · 观战 " + lan.SpectatorCount + " 人" : ""),
+                    ? " · 观战 " + lan.SpectatorCount + " 人"
+                        + LanSpectatorNamesText() : ""),
             12.5f, WithA(Cream, 0.85f), x + 220f, py + 58f, 440, 18,
             TextAnchor.MiddleLeft)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -751,6 +761,41 @@ public partial class Main : IGuandanNetGame
                 NavyBtn(overlayLayer, "离开房间", cx + 305f, by,
                     130f, 44f, false, 14,
                     () => LanActivate("lan_leave"));
+        }
+
+        // 快捷表情（大厅底部左）+ 观战名单（底部右，邀请观战上方错开）
+        if (lan.State != "idle")
+        {
+            NavyBtn(overlayLayer, "表情", cx - 305f, by, 100f, 44f,
+                lanEmoteOpen, 15, () =>
+                {
+                    LanClick();
+                    lanEmoteOpen = !lanEmoteOpen;
+                    lanSpectatorOpen = false;
+                    BuildLanLobby();
+                });
+            if (lan.SpectatorCount > 0)
+                NavyBtn(overlayLayer,
+                    "观战 " + lan.SpectatorCount + " 人",
+                    cx + 305f, by - 52f, 130f, 38f,
+                    lanSpectatorOpen, 14, () =>
+                    {
+                        LanClick();
+                        lanSpectatorOpen = !lanSpectatorOpen;
+                        lanEmoteOpen = false;
+                        BuildLanLobby();
+                    });
+            if (lanEmoteToast != "" && time <= lanEmoteToastUntil)
+                Label(overlayLayer, lanEmoteToast, 14, GoldLight,
+                    cx, py + ph - 108f, 420, 20);
+            if (lanEmoteOpen)
+                LanEmotePanel(overlayLayer, cx - 210f, py + ph - 170f,
+                    () => BuildLanLobby());
+            if (lanSpectatorOpen)
+                LanSpectatorPanel(overlayLayer, cx + 210f,
+                    py + ph - 140f
+                        - Mathf.Max(1, lan.Spectators.Count) * 20f,
+                    () => BuildLanLobby());
         }
 
         // 状态/错误/自测日志（底部一行，不压按钮；自测行 12.5）
@@ -1661,11 +1706,23 @@ public partial class Main : IGuandanNetGame
 
     // 座位卡（照 main.gd _draw_lan_seat_card 6101 起，主机坐标）
 
-    // 牌桌右下额外按钮：观战切视角（返回占用宽度）
+    // 牌桌右下：快捷表情占最右下角，理牌/托管左移腾位
+    // （Hayden 定）；观战切视角/名单再往左。返回占用宽度。
     private float LanExtraTableButtons(float rightEdge, float barCy)
     {
         if (netRole == "none" || lan == null) return 0f;
         float used = 0f;
+        // 表情按钮（最右下角）
+        float ew = 64f;
+        Btn(tableStaticLayer, "表情", rightEdge - ew / 2f, barCy,
+            ew, 36f, lanEmoteOpen, 14.5f, () =>
+            {
+                LanClick();
+                lanEmoteOpen = !lanEmoteOpen;
+                lanSpectatorOpen = false;
+                RefreshTable();
+            });
+        used += ew + 8f;
         if (IsSpectatorView && RoomCfg.Spectate == "allow")
         {
             string label = "切视角";
@@ -1680,13 +1737,44 @@ public partial class Main : IGuandanNetGame
                 });
             used += w + 8f;
         }
-        if (IsSpectatorView)
+        if (lan.SpectatorCount > 0)
+        {
+            string label = "观战 " + lan.SpectatorCount;
+            float w = MeasureText(label, 14.5f) + 30f;
+            Btn(tableStaticLayer, label, rightEdge - used - w / 2f,
+                barCy, w, 36f, lanSpectatorOpen, 14.5f, () =>
+                {
+                    LanClick();
+                    lanSpectatorOpen = !lanSpectatorOpen;
+                    lanEmoteOpen = false;
+                    RefreshTable();
+                });
+            used += w + 8f;
+        }
+        else if (IsSpectatorView)
         {
             Label(tableStaticLayer, "观战中", 14.5f, GoldLight,
                 rightEdge - used - 30f, barCy, 70, 20);
             used += 70f;
         }
+        // 面板向上展开（右下角上方，不压操作组居中区）
+        if (lanEmoteOpen)
+            LanEmotePanel(tableStaticLayer, W - safeM - 166f,
+                SafeH - 48f - 87f, () => RefreshTable());
+        if (lanSpectatorOpen)
+            LanSpectatorPanel(tableStaticLayer, W - safeM - 162f,
+                SafeH - 48f - 70f
+                    - Mathf.Max(1, lan.Spectators.Count) * 20f,
+                () => RefreshTable());
         return used;
+    }
+
+    private string LanSpectatorNamesText()
+    {
+        if (lan == null || lan.Spectators.Count == 0) return "";
+        var names = new List<string>();
+        foreach (var sp in lan.Spectators) names.Add(sp.Nickname);
+        return "（" + string.Join("、", names.ToArray()) + "）";
     }
 
     private void LanSeatCard(int seat, float cx, float cy,
@@ -2005,6 +2093,8 @@ public partial class Main : IGuandanNetGame
             foreach (var seat in humanNames.Keys) netHumanSeats.Add(seat);
         netHumanSeats.Sort();
         netTrusteeSeats.Clear();
+        netManualTrusteeSeats.Clear();
+        netDisconnectedSeats.Clear();
         netMySeat = 0;
         LanResetMatchRules();
         mode = string.IsNullOrEmpty(m) ? "full" : m;
@@ -2168,6 +2258,9 @@ public partial class Main : IGuandanNetGame
         if (on)
         {
             if (!netTrusteeSeats.Contains(seat)) netTrusteeSeats.Add(seat);
+            if (!netManualTrusteeSeats.Contains(seat))
+                netManualTrusteeSeats.Add(seat);
+            broadcast = names[seat] + "开启托管";
             if ((phase == "my" || phase == "ai") && currentSeat == seat)
             {
                 phase = "ai";
@@ -2176,7 +2269,10 @@ public partial class Main : IGuandanNetGame
         }
         else
         {
-            netTrusteeSeats.Remove(seat);
+            netManualTrusteeSeats.Remove(seat);
+            if (!netDisconnectedSeats.Contains(seat))
+                netTrusteeSeats.Remove(seat);
+            broadcast = names[seat] + "取消托管";
             if ((phase == "my" || phase == "ai") && currentSeat == seat)
             {
                 aiThinkingSeat = -1;
@@ -2193,7 +2289,9 @@ public partial class Main : IGuandanNetGame
     {
         if (netRole != "host") return;
         if (!netTrusteeSeats.Contains(seat)) netTrusteeSeats.Add(seat);
-        broadcast = names[seat] + " 掉线，AI 托管继续";
+        if (!netDisconnectedSeats.Contains(seat))
+            netDisconnectedSeats.Add(seat);
+        broadcast = names[seat] + "断线，AI托管中";
         if ((phase == "my" || phase == "ai") && currentSeat == seat)
         {
             phase = "ai";
@@ -2206,8 +2304,10 @@ public partial class Main : IGuandanNetGame
     public void NetSeatReconnected(int seat)
     {
         if (netRole != "host") return;
-        netTrusteeSeats.Remove(seat);
-        broadcast = names[seat] + " 已重连";
+        netDisconnectedSeats.Remove(seat);
+        if (!netManualTrusteeSeats.Contains(seat))
+            netTrusteeSeats.Remove(seat);
+        broadcast = names[seat] + "回来了";
         if ((phase == "my" || phase == "ai") && currentSeat == seat)
         {
             aiThinkingSeat = -1;
@@ -2217,6 +2317,117 @@ public partial class Main : IGuandanNetGame
         }
         if (state == "table") RefreshTable();
         LanNetBroadcast();
+    }
+
+    // 快捷表情到达：座位走头像气泡（复用 bubble），观战/大厅走提示行
+    public void NetEmote(int seat, string name, string text,
+        bool spectator)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        if (!spectator && seat >= 0 && state == "table"
+            && lan != null && lan.InGame)
+        {
+            int local = netRole == "host"
+                ? seat : (seat - netMySeat + 4) % 4;
+            if (local >= 0 && local < 4) SetBubble(local, text);
+            return;
+        }
+        lanEmoteToast = (spectator ? "观战 " : "")
+            + (string.IsNullOrEmpty(name) ? "玩家" : name)
+            + "：" + text;
+        lanEmoteToastUntil = time + 2.5f;
+        if (overlay == "lan") BuildLanLobby();
+        else ShowToast(lanEmoteToast);
+    }
+
+    // 表情面板（大厅 overlay / 牌桌 bubble 层共用，深蓝金边同风格）
+    private void LanEmotePanel(Transform layer, float cx, float cy,
+        System.Action onSent)
+    {
+        float pw = 308f, ph = 158f;
+        Panel(layer, cx, cy, pw, ph, Gold, true, false, 16f);
+        Panel(layer, cx, cy, pw - 2.8f, ph - 2.8f,
+            new Color(0.04f, 0.10f, 0.22f, 0.97f), true, false, 14.6f);
+        Label(layer, "快捷表情", 14, GoldLight, cx - pw / 2f + 52f,
+            cy - ph / 2f + 18f, 90, 18, TextAnchor.MiddleLeft);
+        var texts = GuandanLan.EmoteTexts;
+        for (int i = 0; i < texts.Length; i++)
+        {
+            int col = i % 6, row = i / 6;
+            float bx = cx - pw / 2f + 30f + col * 50f;
+            float byy = cy - ph / 2f + 52f + row * 52f;
+            string captured = texts[i];
+            if (row == 0)
+            {
+                // 表情行：彩色 PNG + 透明命中钮
+                EmojiLabel(layer, captured, bx, byy, 34f);
+                HitButton(layer, bx, byy, 48f, 48f, () =>
+                {
+                    LanClick();
+                    if (lan != null && lan.SendEmote(captured))
+                    {
+                        lanEmoteOpen = false;
+                        if (onSent != null) onSent();
+                    }
+                    else ShowToast("发太快了，稍等一下");
+                });
+            }
+            else
+            {
+                NavyBtn(layer, captured, bx, byy, 48f, 38f, false, 12,
+                    () =>
+                    {
+                        LanClick();
+                        if (lan != null && lan.SendEmote(captured))
+                        {
+                            lanEmoteOpen = false;
+                            if (onSent != null) onSent();
+                        }
+                        else ShowToast("发太快了，稍等一下");
+                    });
+            }
+        }
+    }
+
+    // 观战名单面板：昵称+视角，房主可移除
+    private void LanSpectatorPanel(Transform layer, float cx, float cy,
+        System.Action onChanged)
+    {
+        var list = lan != null ? lan.Spectators
+            : new List<NetSpectatorInfo>();
+        float pw = 300f;
+        float ph = 64f + Mathf.Max(1, list.Count) * 40f;
+        Panel(layer, cx, cy, pw, ph, Gold, true, false, 16f);
+        Panel(layer, cx, cy, pw - 2.8f, ph - 2.8f,
+            new Color(0.04f, 0.10f, 0.22f, 0.97f), true, false, 14.6f);
+        Label(layer, "观战 " + list.Count + " 人", 15, GoldLight,
+            cx - pw / 2f + 58f, cy - ph / 2f + 20f, 110, 20,
+            TextAnchor.MiddleLeft);
+        if (list.Count == 0)
+            Label(layer, "暂无观战者", 13, WithA(Cream, 0.8f),
+                cx, cy + 12f, 200, 18);
+        for (int i = 0; i < list.Count; i++)
+        {
+            var sp = list[i];
+            float ry = cy - ph / 2f + 56f + i * 40f;
+            Label(layer, sp.Nickname, 14, Cream,
+                cx - pw / 2f + 66f, ry, 120, 18,
+                TextAnchor.MiddleLeft)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
+            Label(layer, "看座位 " + (sp.View + 1), 12,
+                WithA(Cream, 0.75f), cx + 28f, ry, 80, 16);
+            if (LanIsRoomHost())
+            {
+                int captured = sp.Id;
+                NavyBtn(layer, "移除", cx + pw / 2f - 42f, ry,
+                    64f, 30f, false, 12, () =>
+                    {
+                        LanClick();
+                        lan.KickSpectator(captured);
+                        if (onChanged != null) onChanged();
+                    });
+            }
+        }
     }
 
     public void NetRoomEnded(string text)
@@ -2344,6 +2555,8 @@ public partial class Main : IGuandanNetGame
         lastNetEvent = null;
         recentNetVoices.Clear();
         netTrusteeSeats.Clear();
+        netManualTrusteeSeats.Clear();
+        netDisconnectedSeats.Clear();
         guestAlarmSeats.Clear();
         lanAlarmSeats.Clear();
         fxT = -1f;
@@ -2417,6 +2630,10 @@ public partial class Main : IGuandanNetGame
             { "avatars", avatars },
             { "humanSeats", LanIntObjList(netHumanSeats) },
             { "trusteeSeats", LanIntObjList(netTrusteeSeats) },
+            { "manualTrusteeSeats",
+                LanIntObjList(netManualTrusteeSeats) },
+            { "disconnectedSeats",
+                LanIntObjList(netDisconnectedSeats) },
             { "onlineSeats", LanIntObjList(onlineSeats) },
             { "currentSeat", currentSeat },
             { "firstMarkSeat", firstMarkSeat },
@@ -3148,8 +3365,38 @@ public partial class Main : IGuandanNetGame
         foreach (int s in LanParseIntList(LanSnapGet(snap, "humanSeats")))
             netHumanSeats.Add(rot(s));
         netTrusteeSeats.Clear();
+        netManualTrusteeSeats.Clear();
+        netDisconnectedSeats.Clear();
         foreach (int s in LanParseIntList(LanSnapGet(snap, "trusteeSeats")))
             netTrusteeSeats.Add(rot(s));
+        foreach (int s in LanParseIntList(
+                     LanSnapGet(snap, "manualTrusteeSeats")))
+            netManualTrusteeSeats.Add(rot(s));
+        foreach (int s in LanParseIntList(
+                     LanSnapGet(snap, "disconnectedSeats")))
+            netDisconnectedSeats.Add(rot(s));
+        if (lan != null)
+        {
+            var specList = LanSnapGet(snap, "spectatorList")
+                as List<object>;
+            if (specList != null)
+            {
+                lan.Spectators = new List<NetSpectatorInfo>();
+                foreach (var item in specList)
+                {
+                    var d = item as Dictionary<string, object>;
+                    if (d == null) continue;
+                    lan.Spectators.Add(new NetSpectatorInfo
+                    {
+                        Id = GuandanJson.GetInt(d, "id", 0),
+                        Nickname = GuandanJson.GetString(
+                            d, "name", "观战者"),
+                        View = GuandanJson.GetInt(d, "view", 0),
+                    });
+                }
+                lan.SpectatorCount = lan.Spectators.Count;
+            }
+        }
         matchOver = GuandanJson.GetBool(snap, "matchOver", false);
         broadcast = GuandanJson.GetString(snap, "message", "");
         tributeNote = GuandanJson.GetString(snap, "tributeNote", "");

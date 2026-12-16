@@ -2388,7 +2388,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private float BadgeHalfW(int seat)
     {
         float textW = Mathf.Max(MeasureText(names[seat], 14f),
-            MeasureText("剩 " + counts[seat] + " 张", 11.5f));
+            MeasureText("剩 " + counts[seat] + " 张"
+                + (netDisconnectedSeats.Contains(seat)
+                    ? " · 断线托管"
+                    : netManualTrusteeSeats.Contains(seat)
+                        ? " · 托管中" : ""), 11.5f));
         float w = 18f + 42f + 8f + textW +
             (aiThinkingSeat == seat ? 24f : 0f);
         return w * 1.06f / 2f;
@@ -2401,9 +2405,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float avatar = compact ? 34f : 42f;
         float padH = compact ? 7f : 9f;
         float padV = compact ? 4f : 6f;
+        // 托管标志：手动「托管中」/断线「断线托管」（联机座位）
+        string trusteeFlag = netDisconnectedSeats.Contains(seat)
+            ? "断线托管"
+            : netManualTrusteeSeats.Contains(seat) ? "托管中" : "";
         // 名字14 / 剩X张11.5 实测字宽，不再字数估算
         float textW = Mathf.Max(MeasureText(names[seat], 14f),
-            MeasureText("剩 " + counts[seat] + " 张", 11.5f));
+            MeasureText("剩 " + counts[seat] + " 张"
+                + (trusteeFlag == "" ? "" : " · " + trusteeFlag),
+                11.5f));
         bool thinking = aiThinkingSeat == seat;
         float w = padH * 2f + avatar + 8f + textW + (thinking ? 24f : 0f);
         float h = avatar + padV * 2f;
@@ -2436,7 +2446,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         string remain = finished.Contains(seat)
             ? "已出完"
             : "剩 " + counts[seat] + " 张";
-        LabelLeft(tableStaticLayer, remain, 11.5f, WithA(Cream, 0.75f),
+        if (trusteeFlag != "") remain += " · " + trusteeFlag;
+        LabelLeft(tableStaticLayer, remain, 11.5f,
+            trusteeFlag == "断线托管"
+                ? new Color(1.0f, 0.62f, 0.52f)
+                : trusteeFlag != "" ? GoldLight
+                : WithA(Cream, 0.75f),
             tx, center.y + 9f);
         // 思考三金点呼吸（替代省略号）
         if (thinking)
@@ -3005,16 +3020,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             string text = bubbleText[seat];
             if (string.IsNullOrEmpty(text) || time > bubbleUntil[seat])
                 continue;
-            float w = MeasureText(text, 13.5f) + 24f;
+            bool isEmoji = text.Length <= 2
+                && EmojiTex(text) != null;
+            float w = isEmoji ? 44f : MeasureText(text, 13.5f) + 24f;
+            float bh = isEmoji ? 40f : 27f;
             Vector2 pos = positions[seat];
             if (seat == 2)
                 pos.x = Mathf.Max(pos.x, W / 2f + 40f + w / 2f);
-            Panel(bubbleLayer, pos.x, pos.y, w, 27f, Gold,
-                true, false, 13.5f);
-            Panel(bubbleLayer, pos.x, pos.y, w - 3.2f, 27f - 3.2f,
-                Color.white, true, false, 11.9f);
-            Label(bubbleLayer, text, 13.5f, new Color(0.12f, 0.14f, 0.20f),
-                pos.x, pos.y, w - 8f, 24);
+            Panel(bubbleLayer, pos.x, pos.y, w, bh, Gold,
+                true, false, bh / 2f);
+            Panel(bubbleLayer, pos.x, pos.y, w - 3.2f, bh - 3.2f,
+                Color.white, true, false, (bh - 3.2f) / 2f);
+            if (isEmoji)
+                EmojiLabel(bubbleLayer, text, pos.x, pos.y, 30f);
+            else
+                Label(bubbleLayer, text, 13.5f,
+                    new Color(0.12f, 0.14f, 0.20f),
+                    pos.x, pos.y, w - 8f, 24);
         }
     }
 

@@ -60,6 +60,8 @@ public interface IGuandanNetGame
     void NetReturnToRoom(string text);
     /// <summary>大厅状态变化，刷新 UI。</summary>
     void NetLobbyChanged();
+    /// <summary>快捷表情/短语（seat 主机坐标，观战 seat=-2）。</summary>
+    void NetEmote(int seat, string name, string text, bool spectator);
     /// <summary>播报栏文案（断线重连/操作被拒提示写这里）。</summary>
     string Broadcast { get; set; }
     /// <summary>四家当前手牌张数（自测张数同步检查用）。</summary>
@@ -113,6 +115,14 @@ public class NetSeatInfo
     {
         return new NetSeatInfo { Seat = seat, Kind = "empty" };
     }
+}
+
+/// <summary>观战者信息（lobby spectatorList 同步）。</summary>
+public class NetSpectatorInfo
+{
+    public int Id;
+    public string Nickname = "";
+    public int View;
 }
 
 /// <summary>附近房间（自动发现结果）。</summary>
@@ -924,6 +934,8 @@ public class GuandanLan : MonoBehaviour
     public bool IsSpectator;            // 客人侧：观战中（MySeat=-2）
     public int SpectatorPerspective;    // 观战视角座位（主机坐标）
     public int SpectatorCount;          // 房内观战人数（广播同步）
+    public List<NetSpectatorInfo> Spectators =
+        new List<NetSpectatorInfo>();   // 观战者名单（id/昵称/视角）
     public List<string> SelftestLines = new List<string>();
 
     string _token = "";
@@ -941,6 +953,12 @@ public class GuandanLan : MonoBehaviour
         new Dictionary<string, Conn>(); // token -> 观战连接
     readonly Dictionary<string, int> _spectatorView =
         new Dictionary<string, int>();  // token -> 视角座位
+    readonly Dictionary<string, string> _spectatorNames =
+        new Dictionary<string, string>(); // token -> 观战昵称（局域网）
+    readonly Dictionary<string, int> _spectatorIds =
+        new Dictionary<string, int>();    // token -> 观战编号（局域网）
+    int _spectatorSeq;
+    long _emoteAtMs; // 本机发表情限速（2 秒 1 条，与服务器一致）
     readonly HashSet<int> _inviteSeats = new HashSet<int>(); // 开了邀请观战的座位
     Conn _guestConn;
     // 在线联机状态（与局域网共用 hosting/guest 状态机）
@@ -1194,7 +1212,9 @@ public class GuandanLan : MonoBehaviour
         _seatReady.Clear(); _seatReady[0] = true;
         _seatAi.Clear();
         _spectatorConns.Clear(); _spectatorView.Clear();
+        _spectatorNames.Clear(); _spectatorIds.Clear();
         _inviteSeats.Clear(); SpectatorCount = 0;
+        Spectators.Clear();
         _hostConns.Clear();
         _pending.Clear();
         HostCandidates = new List<string>();
@@ -1553,7 +1573,9 @@ public class GuandanLan : MonoBehaviour
         foreach (var c in _pending) c.Close();
         _hostConns.Clear();
         _spectatorConns.Clear(); _spectatorView.Clear();
+        _spectatorNames.Clear(); _spectatorIds.Clear();
         _inviteSeats.Clear(); SpectatorCount = 0;
+        Spectators.Clear();
         _pending.Clear();
         _seatTokens.Clear();
         _seatNames.Clear();
@@ -1611,12 +1633,31 @@ public class GuandanLan : MonoBehaviour
                 : "还差 " + EmptyCount()
                   + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
         SpectatorCount = _spectatorConns.Count;
+        Spectators = new List<NetSpectatorInfo>();
+        var specWire = new List<object>();
+        foreach (var kv in _spectatorConns)
+        {
+            string sn; int sv, sid;
+            _spectatorNames.TryGetValue(kv.Key, out sn);
+            _spectatorView.TryGetValue(kv.Key, out sv);
+            _spectatorIds.TryGetValue(kv.Key, out sid);
+            Spectators.Add(new NetSpectatorInfo
+            {
+                Id = sid, Nickname = sn ?? "观战者", View = sv,
+            });
+            specWire.Add(new Dictionary<string, object>
+            {
+                { "id", sid }, { "name", sn ?? "观战者" },
+                { "view", sv },
+            });
+        }
         var msg = new Dictionary<string, object>
         {
             { "type", "lobby" }, { "seats", wire },
             { "mode", Mode }, { "started", InGame },
             { "settings", Settings.ToDict() },
             { "spectators", SpectatorCount },
+            { "spectatorList", specWire },
         };
         foreach (var kv in _hostConns) kv.Value.SendMsg(msg);
         foreach (var kv in _spectatorConns) kv.Value.SendMsg(msg);
@@ -1684,6 +1725,9 @@ public class GuandanLan : MonoBehaviour
                             break;
                         }
                 }
+                break;
+            case "emote":
+                HostEmote(c, GuandanJson.GetString(msg, "text", ""));
                 break;
             case "leave":
                 HostConnClosed(c);
@@ -1824,6 +1868,12 @@ public class GuandanLan : MonoBehaviour
         if (_spectatorConns.TryGetValue(token, out old)) old.Close();
         _spectatorConns[token] = c;
         _spectatorView[token] = view;
+        string specName = GuandanJson.GetString(
+            msg, "nickname", "观战者").Trim();
+        _spectatorNames[token] = specName.Length > 0
+            ? specName : "观战者";
+        if (!_spectatorIds.ContainsKey(token))
+            _spectatorIds[token] = ++_spectatorSeq;
         c.Seat = -2;
         _pending.Remove(c);
         c.SendMsg(new Dictionary<string, object>
@@ -1856,6 +1906,8 @@ public class GuandanLan : MonoBehaviour
             {
                 _spectatorConns.Remove(kv.Key);
                 _spectatorView.Remove(kv.Key);
+                _spectatorNames.Remove(kv.Key);
+                _spectatorIds.Remove(kv.Key);
                 PublishLobby();
                 return;
             }
@@ -1991,6 +2043,141 @@ public class GuandanLan : MonoBehaviour
         });
     }
 
+    // 快捷表情/短语白名单（与服务器 EMOTES 同表）
+    public static readonly string[] EmoteTexts =
+    {
+        "👍", "😂", "😡", "🎉", "😭", "🤔",
+        "打得好", "快点吧", "哈哈", "厉害", "别走", "再来一局",
+    };
+
+    /// <summary>发表情/短语：在线发服务器转发，局域网客人发房主、
+    /// 房主本地广播；2 秒限速（本地先拦，服务器/房主再拦）。</summary>
+    public bool SendEmote(string text)
+    {
+        bool ok = false;
+        foreach (var t in EmoteTexts) if (t == text) ok = true;
+        if (!ok) return false;
+        long now = Conn.NowMs();
+        if (now - _emoteAtMs < 2000) return false;
+        _emoteAtMs = now;
+        if (IsHost())
+        {
+            BroadcastEmote(0, Nickname, text, false);
+            return true;
+        }
+        if (_guestConn == null) return false;
+        _guestConn.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "emote" }, { "text", text },
+        });
+        return true;
+    }
+
+    void BroadcastEmote(int seat, string name, string text,
+        bool spectator)
+    {
+        var msg = new Dictionary<string, object>
+        {
+            { "type", "emote" }, { "seat", seat },
+            { "name", name }, { "text", text },
+            { "spectator", spectator },
+        };
+        foreach (var kv in _hostConns) kv.Value.SendMsg(msg);
+        foreach (var kv in _spectatorConns) kv.Value.SendMsg(msg);
+        if (Game != null) Game.NetEmote(seat, name, text, spectator);
+    }
+
+    // 局域网房主转发客人/观战表情（同样白名单+2 秒限速）
+    readonly Dictionary<string, long> _emoteAtByToken =
+        new Dictionary<string, long>();
+    void HostEmote(Conn c, string text)
+    {
+        bool ok = false;
+        foreach (var t in EmoteTexts) if (t == text) ok = true;
+        if (!ok) return;
+        string key = c.Seat >= 0 ? "seat" + c.Seat : "spec" + c.GetHashCode();
+        long now = Conn.NowMs(), last;
+        if (_emoteAtByToken.TryGetValue(key, out last)
+            && now - last < 2000) return;
+        _emoteAtByToken[key] = now;
+        if (c.Seat >= 0)
+        {
+            string name;
+            _seatNames.TryGetValue(c.Seat, out name);
+            BroadcastEmote(c.Seat, name ?? "玩家", text, false);
+        }
+        else
+        {
+            foreach (var kv in _spectatorConns)
+                if (kv.Value == c)
+                {
+                    string name;
+                    _spectatorNames.TryGetValue(kv.Key, out name);
+                    BroadcastEmote(-2, name ?? "观战者", text, true);
+                    break;
+                }
+        }
+    }
+
+    /// <summary>房主移除观战者（在线发服务器，局域网本地踢）。</summary>
+    public void KickSpectator(int id)
+    {
+        if (OnlineMode)
+        {
+            if (IsRoomHost() && _guestConn != null)
+                _guestConn.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "kickSpectator" }, { "id", id },
+                });
+            return;
+        }
+        if (!IsHost()) return;
+        foreach (var kv in new List<KeyValuePair<string, Conn>>(
+                     _spectatorConns))
+        {
+            int sid;
+            if (_spectatorIds.TryGetValue(kv.Key, out sid)
+                && sid == id)
+            {
+                kv.Value.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "kicked" },
+                    { "error", "你已被房主移出房间" },
+                });
+                _spectatorConns.Remove(kv.Key);
+                _spectatorView.Remove(kv.Key);
+                _spectatorNames.Remove(kv.Key);
+                _spectatorIds.Remove(kv.Key);
+                kv.Value.Close();
+                PublishLobby();
+                if (InGame) BroadcastSnapshot();
+                break;
+            }
+        }
+    }
+
+    static List<NetSpectatorInfo> ParseSpectatorList(
+        Dictionary<string, object> msg)
+    {
+        var outList = new List<NetSpectatorInfo>();
+        object v;
+        if (!msg.TryGetValue("spectatorList", out v)) return outList;
+        var list = v as List<object>;
+        if (list == null) return outList;
+        foreach (var item in list)
+        {
+            var d = item as Dictionary<string, object>;
+            if (d == null) continue;
+            outList.Add(new NetSpectatorInfo
+            {
+                Id = GuandanJson.GetInt(d, "id", 0),
+                Nickname = GuandanJson.GetString(d, "name", "观战者"),
+                View = GuandanJson.GetInt(d, "view", 0),
+            });
+        }
+        return outList;
+    }
+
     public void GuestSendPlay(List<int> cardIds)
     {
         if (_guestConn != null)
@@ -2094,6 +2281,9 @@ public class GuandanLan : MonoBehaviour
                     Settings = RoomSettings.FromDict(
                         setObj2 as Dictionary<string, object>);
                 SpectatorCount = GuandanJson.GetInt(msg, "spectators", 0);
+                Spectators = ParseSpectatorList(msg);
+                if (Spectators.Count > 0)
+                    SpectatorCount = Spectators.Count;
                 if (msg.ContainsKey("hostSeat"))
                     HostSeat = GuandanJson.GetInt(msg, "hostSeat", HostSeat);
                 foreach (var s in Seats)
@@ -2161,6 +2351,14 @@ public class GuandanLan : MonoBehaviour
                     RefreshSeatsPreview();
                 }
                 LobbyChanged();
+                break;
+            case "emote":
+                if (Game != null)
+                    Game.NetEmote(
+                        GuandanJson.GetInt(msg, "seat", -1),
+                        GuandanJson.GetString(msg, "name", ""),
+                        GuandanJson.GetString(msg, "text", ""),
+                        GuandanJson.GetBool(msg, "spectator", false));
                 break;
             case "kicked":
                 LastKicked = true;

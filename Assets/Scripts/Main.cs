@@ -1337,17 +1337,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
             case "globe":
             {
-                // 地球：外圈 + 横线 + 竖椭圆线（两条斜线近似经线）
+                // 地球：外圈 + 赤道横线 + 竖椭圆经线（压扁的圆环）
                 var ring = PanelIn(t, 0, 0, size, size, color, false);
                 ring.sprite = RoundedRingSprite(size / 2f, 1.8f * u);
                 ring.type = Image.Type.Simple;
-                PanelIn(t, 0, 0, size * 0.92f, 1.6f * u, color, false);
-                var mer1 = PanelIn(t, -size * 0.18f, 0, 1.6f * u,
-                    size * 0.92f, WithA(color, 0.85f), false);
-                mer1.transform.localRotation = Quaternion.Euler(0, 0, 18f);
-                var mer2 = PanelIn(t, size * 0.18f, 0, 1.6f * u,
-                    size * 0.92f, WithA(color, 0.85f), false);
-                mer2.transform.localRotation = Quaternion.Euler(0, 0, -18f);
+                PanelIn(t, 0, 0, size * 0.94f, 1.6f * u, color, false);
+                var mer = PanelIn(t, 0, 0, size * 0.46f, size,
+                    WithA(color, 0.9f), false);
+                mer.sprite = RoundedRingSprite(size / 2f, 1.6f * u);
+                mer.type = Image.Type.Simple;
                 break;
             }
             case "book":
@@ -1743,7 +1741,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         toastText = LabelIn(toastRoot.transform, text, 15f, GoldLight,
             0, 0, w - 8f, 32f);
         toastRoot.SetActive(true);
-        toastUntil = time + 4f;
+        toastUntil = time + 2f;
     }
 
     // ------------------------------------------------------------ 牌面

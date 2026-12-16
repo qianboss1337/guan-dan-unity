@@ -89,6 +89,11 @@ public partial class Main : IGuandanNetGame
     private bool lanOnlineMode; // 大厅走在线入口（房间页与局域网共用）
     private InputField lanCodeInput;
     private string lanCodeText = "";
+    private InputField lanRoomPwdInput;
+    private string lanRoomPwdText = "";
+    private InputField lanPwdInput;
+    private string lanPwdText = "";
+    private string lanPwdPromptCode = "";
     private static Sprite lanCrownSprite;
     // 附近房间发现页状态
     private bool lanManualOpen;          // 手动 IP 输入展开
@@ -459,6 +464,8 @@ public partial class Main : IGuandanNetGame
         if (lanIpInput != null) lanIpText = lanIpInput.text;
         if (lanCodeInput != null) lanCodeText = lanCodeInput.text;
         if (lanCustomInput != null) lanCustomText = lanCustomInput.text;
+        if (lanRoomPwdInput != null) lanRoomPwdText = lanRoomPwdInput.text;
+        if (lanPwdInput != null) lanPwdText = lanPwdInput.text;
     }
 
     // 联机大厅（照 main.gd _draw_lan 6168 起：面板 836×412 上限、围桌布局）
@@ -832,8 +839,10 @@ public partial class Main : IGuandanNetGame
         int oshown = Mathf.Min(2, orooms.Count);
         for (int i = 0; i < oshown; i++)
         {
-            string code = orooms[i].Key;
-            int peers = orooms[i].Value;
+            string code = orooms[i].Code;
+            int peers = orooms[i].Players;
+            string roomName = orooms[i].Name;
+            bool locked = orooms[i].Locked;
             float ry = 198f + i * 62f;
             Panel(overlayLayer, joinCx, ry, 450f, 54f,
                 WithA(Color.white, 0.09f), true, false, 16f);
@@ -842,17 +851,26 @@ public partial class Main : IGuandanNetGame
             LanEllipse(468f, ry, 38f, 38f, LanRoomAvatarColor(code));
             Label(overlayLayer, "房", 18, Color.white, 468f, ry + 1f,
                 38, 26);
-            LabelLeft(overlayLayer, "房间 " + code, 21, Color.white,
-                500f, ry - 12f);
-            LabelLeft(overlayLayer, peers + " 人在线", 15, subBlue,
-                500f, ry + 14f);
+            LabelLeft(overlayLayer,
+                roomName != "" ? roomName + "的房间" : "房间 " + code,
+                21, Color.white, 500f, ry - 12f);
+            LabelLeft(overlayLayer,
+                peers + " 人在线 · 房间号 " + code
+                    + (locked ? " · 有密码" : ""),
+                15, subBlue, 500f, ry + 14f);
             LanPillBtn(828f, ry, 92f, 34f, "加入", ink, goldBtn,
                 goldBtn, 18, () =>
                 {
                     LanCaptureInputs();
                     lan.Nickname = (lanNickText ?? "").Trim();
                     LanClick();
-                    lan.JoinOnlineRoom(code);
+                    if (locked)
+                    {
+                        lanPwdPromptCode = code;
+                        lanPwdText = "";
+                        BuildLanLobby();
+                    }
+                    else lan.JoinOnlineRoom(code);
                 }, true);
         }
         if (orooms.Count > oshown)
@@ -871,6 +889,39 @@ public partial class Main : IGuandanNetGame
             v => lanNickText = v);
         Label(overlayLayer, "空座位可添加 AI · 满 4 座开始", 14,
             WithA(subBlue, 0.7f), 658f, 417f, 460, 22);
+
+        if (lanPwdPromptCode != "")
+        {
+            Panel(overlayLayer, W / 2f, H / 2f, W, H,
+                new Color(0f, 0f, 0f, 0.55f), false);
+            Panel(overlayLayer, W / 2f, H / 2f, 420f, 210f,
+                new Color(0.07f, 0.15f, 0.30f, 0.98f), true, false, 22f);
+            LanStrokeRRect(W / 2f, H / 2f, 420f, 210f, 22f, 1.2f,
+                WithA(goldBtn, 0.75f));
+            Label(overlayLayer, "输入房间密码", 26, Color.white,
+                W / 2f, H / 2f - 70f, 360, 36);
+            lanPwdInput = LanMakeInput(W / 2f, H / 2f - 18f, 300f, 46f,
+                "房间密码", lanPwdText, 16, 20f, true,
+                v => lanPwdText = v);
+            LanPillBtn(W / 2f - 95f, H / 2f + 58f, 160f, 44f, "取消",
+                Color.white, WithA(Color.white, 0.10f),
+                WithA(Color.white, 0.35f), 19, () =>
+                {
+                    LanClick();
+                    lanPwdPromptCode = "";
+                    BuildLanLobby();
+                }, true);
+            LanPillBtn(W / 2f + 95f, H / 2f + 58f, 160f, 44f, "加入",
+                ink, goldBtn, goldBtn, 19, () =>
+                {
+                    LanCaptureInputs();
+                    lan.Nickname = (lanNickText ?? "").Trim();
+                    LanClick();
+                    string c = lanPwdPromptCode;
+                    lanPwdPromptCode = "";
+                    lan.JoinOnlineRoom(c, lanPwdText ?? "");
+                }, true);
+        }
     }
 
 
@@ -1167,6 +1218,13 @@ public partial class Main : IGuandanNetGame
             i => { d.AllowAi = i == 1; BuildLanLobby(); },
             ink, subBlue, goldBtn);
 
+        if (lanOnlineMode)
+        {
+            LabelLeft(overlayLayer, "房间密码", 15, subBlue, 55f, 320f);
+            lanRoomPwdInput = LanMakeInput(300f, 320f, 260f, 36f,
+                "可不填，填了朋友要输密码进房", lanRoomPwdText, 16,
+                15f, true, v => lanRoomPwdText = v);
+        }
         LabelLeft(overlayLayer, d.Summary(), 14,
             WithA(subBlue, 0.85f), 55f, 372f)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -1776,7 +1834,7 @@ public partial class Main : IGuandanNetGame
                 }
                 lanDraft.Sanitize();
                 bool created = lanOnlineMode
-                    ? lan.CreateOnlineRoom(lanDraft)
+                    ? lan.CreateOnlineRoom(lanDraft, lanRoomPwdText ?? "")
                     : lan.CreateRoom(lanDraft);
                 if (created) lanSettingsOpen = false;
                 else BuildLanLobby();
@@ -1786,8 +1844,20 @@ public partial class Main : IGuandanNetGame
                 lan.JoinManual(lanIpText ?? "");
                 break;
             case "online_join":
-                lan.JoinOnlineRoom(lanCodeText ?? "");
+            {
+                string code = (lanCodeText ?? "").Trim();
+                bool locked = false;
+                foreach (var r in lan.OnlineRooms)
+                    if (r.Code == code) locked = r.Locked;
+                if (locked)
+                {
+                    lanPwdPromptCode = code;
+                    lanPwdText = "";
+                    BuildLanLobby();
+                }
+                else lan.JoinOnlineRoom(code);
                 break;
+            }
             case "lan_ready":
                 lan.ToggleReady();
                 break;

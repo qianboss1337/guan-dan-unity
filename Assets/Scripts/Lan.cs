@@ -461,7 +461,7 @@ public class GuandanLan : MonoBehaviour
 {
     public const int BasePort = 39127;
     public const int DiscoveryPort = 39177; // 附近房间 UDP 发现端口
-    public const float HeartbeatSec = 2f;
+    public const float HeartbeatSec = 1f;
     public const float DeadSec = 20.0f;
     public const int MaxLineBytes = 1024 * 1024;
 #if UNITY_ANDROID
@@ -957,6 +957,36 @@ public class GuandanLan : MonoBehaviour
     // 在线联机状态（与局域网共用 hosting/guest 状态机）
     public bool OnlineMode;
     public string OnlineRoomCode = "";
+    public string OnlinePassword = "";
+    public struct OnlineRoomInfo
+    {
+        public string Code, Name;
+        public int Players;
+        public bool Locked;
+    }
+    static string Sha256Hex(string text)
+    {
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            byte[] hash = sha.ComputeHash(
+                System.Text.Encoding.UTF8.GetBytes(text ?? ""));
+            var sb = new StringBuilder();
+            foreach (byte b in hash) sb.Append(b.ToString("x2"));
+            return sb.ToString();
+        }
+    }
+    string RelayUrl(bool host)
+    {
+        string url = OnlineServerWs + OnlineRoomCode;
+        string pwd = string.IsNullOrEmpty(OnlinePassword)
+            ? "" : Sha256Hex(OnlinePassword);
+        if (host)
+            url += "?host=1&name=" + Uri.EscapeDataString(Nickname ?? "")
+                + (pwd == "" ? "" : "&pwd=" + pwd);
+        else if (pwd != "")
+            url += "?pwd=" + pwd;
+        return url;
+    }
     public const string OnlineServerWs =
         "ws://42.194.194.77:8989/ws/relay/";
     string _clientId = "";
@@ -1063,10 +1093,11 @@ public class GuandanLan : MonoBehaviour
     public bool CreateRoom() { return CreateRoom(null); }
 
     // 在线建房：随机 6 位房间号，连服务器中继，状态机与局域网一致
-    public bool CreateOnlineRoom(RoomSettings settings)
+    public bool CreateOnlineRoom(RoomSettings settings, string password = "")
     {
         string code = UnityEngine.Random.Range(100000, 1000000)
             .ToString();
+        OnlinePassword = (password ?? "").Trim();
         return CreateRoomInternal(settings, true, code);
     }
 
@@ -1101,8 +1132,7 @@ public class GuandanLan : MonoBehaviour
             _onlinePeers.Clear();
             _relayReconnectTries = 0;
             _relayReconnectAtMs = 0;
-            _relay = new OnlineRelay(
-                OnlineServerWs + roomCode, _clientId);
+            _relay = new OnlineRelay(RelayUrl(true), _clientId);
         }
         for (int p = BasePort; !online && p < BasePort + 50; p++)
         {
@@ -1558,7 +1588,11 @@ public class GuandanLan : MonoBehaviour
             {
                 long t = GuandanJson.GetLong(msg, "t", 0);
                 if (t > 0)
-                    LatencyMs = (int)(Conn.NowMs() - t);
+                {
+                    int rtt = (int)(Conn.NowMs() - t);
+                    LatencyMs = LatencyMs < 0 ? rtt
+                        : (LatencyMs * 2 + rtt) / 3;
+                }
                 break;
             }
         }
@@ -1773,7 +1807,7 @@ public class GuandanLan : MonoBehaviour
     }
 
     // 在线加入：输 6 位房间号，连服务器中继后发 join 给房主
-    public bool JoinOnlineRoom(string roomCode)
+    public bool JoinOnlineRoom(string roomCode, string password = "")
     {
         string name = Nickname.Trim();
         if (name.Length == 0)
@@ -1796,6 +1830,7 @@ public class GuandanLan : MonoBehaviour
         Nickname = name;
         SaveIdentity();
         StopDiscovery();
+        OnlinePassword = (password ?? "").Trim();
         OnlineMode = true;
         OnlineRoomCode = code;
         _clientId = MakeUuid();
@@ -1810,8 +1845,7 @@ public class GuandanLan : MonoBehaviour
         StatusText = "正在连接房间…";
         if (_guestConn != null) _guestConn.Close();
         if (_relay != null) { _relay.Close(); _relay = null; }
-        _relay = new OnlineRelay(
-            OnlineServerWs + OnlineRoomCode, _clientId);
+        _relay = new OnlineRelay(RelayUrl(false), _clientId);
         _guestConn = new Conn(_relay, "host", true);
         State = MySeat < 0 ? "connecting" : "guest";
         _onlineJoinDeadlineMs = State == "connecting"
@@ -2005,7 +2039,11 @@ public class GuandanLan : MonoBehaviour
             {
                 long t = GuandanJson.GetLong(msg, "t", 0);
                 if (t > 0)
-                    LatencyMs = (int)(Conn.NowMs() - t);
+                {
+                    int rtt = (int)(Conn.NowMs() - t);
+                    LatencyMs = LatencyMs < 0 ? rtt
+                        : (LatencyMs * 2 + rtt) / 3;
+                }
                 break;
             }
         }
@@ -2110,6 +2148,19 @@ public class GuandanLan : MonoBehaviour
             if (env == null) continue;
             if (!env.ContainsKey("__relay"))
             {
+                if (GuandanJson.GetString(env, "type", "") == "error"
+                    && GuandanJson.GetString(env, "reason", "")
+                        == "bad_password" && !IsHost())
+                {
+                    ErrorText = "房间密码不对";
+                    StatusText = "";
+                    if (_relay != null) { _relay.Close(); _relay = null; }
+                    _guestConn = null;
+                    State = "idle";
+                    OnlineMode = false;
+                    LobbyChanged();
+                    return;
+                }
                 // 服务器 joined 通知：房主建房时房间已有人 =
                 // 房间号撞了，自动换号重连（还没客人进来时）
                 if (IsHost() && OnlineMode && !InGame
@@ -2174,8 +2225,7 @@ public class GuandanLan : MonoBehaviour
                 StatusText = "房间已创建，把房间号 "
                     + OnlineRoomCode + " 发给朋友加入";
                 _relay.Close();
-                _relay = new OnlineRelay(
-                    OnlineServerWs + OnlineRoomCode, _clientId);
+                _relay = new OnlineRelay(RelayUrl(true), _clientId);
                 PublishLobby();
                 return;
             }
@@ -2204,8 +2254,7 @@ public class GuandanLan : MonoBehaviour
         else if (now >= _relayReconnectAtMs)
         {
             _relayReconnectAtMs = 0;
-            _relay = new OnlineRelay(
-                OnlineServerWs + OnlineRoomCode, _clientId);
+            _relay = new OnlineRelay(RelayUrl(true), _clientId);
             // 虚拟 Conn 的 Relay 指向新中继，发送才走得通
             foreach (var kv in _onlinePeers)
                 kv.Value.Relay = _relay;
@@ -2215,8 +2264,8 @@ public class GuandanLan : MonoBehaviour
 
 
     // 在线房间列表（所有人可见）：拉服务器 /api/rooms
-    public readonly List<KeyValuePair<string, int>> OnlineRooms =
-        new List<KeyValuePair<string, int>>();
+    public readonly List<OnlineRoomInfo> OnlineRooms =
+        new List<OnlineRoomInfo>();
     long _onlineRoomsAtMs;
     bool _onlineRoomsBusy;
     string _onlineRoomsSig = "";
@@ -2248,16 +2297,29 @@ public class GuandanLan : MonoBehaviour
                 if (parsed != null)
                     foreach (var kv in parsed)
                     {
-                        int n = 0;
-                        try { n = Convert.ToInt32(kv.Value); } catch { }
-                        if (kv.Key.Length == 6) OnlineRooms.Add(
-                            new KeyValuePair<string, int>(kv.Key, n));
+                        if (kv.Key.Length != 6) continue;
+                        var info = new OnlineRoomInfo { Code = kv.Key };
+                        var d = kv.Value as Dictionary<string, object>;
+                        if (d != null)
+                        {
+                            info.Name = GuandanJson.GetString(d, "name", "");
+                            info.Players = GuandanJson.GetInt(d, "players", 0);
+                            info.Locked = GuandanJson.GetBool(d, "locked", false);
+                        }
+                        else
+                        {
+                            try { info.Players = Convert.ToInt32(kv.Value); }
+                            catch { }
+                        }
+                        OnlineRooms.Add(info);
                     }
                 OnlineRooms.Sort((a, b) =>
-                    string.Compare(a.Key, b.Key, StringComparison.Ordinal));
+                    string.Compare(a.Code, b.Code, StringComparison.Ordinal));
                 var sb = new StringBuilder();
                 foreach (var r in OnlineRooms)
-                    sb.Append(r.Key).Append(':').Append(r.Value).Append(';');
+                    sb.Append(r.Code).Append(':').Append(r.Name)
+                      .Append(':').Append(r.Players)
+                      .Append(r.Locked ? "L;" : ";");
                 string sig = sb.ToString();
                 if (sig != _onlineRoomsSig)
                 {

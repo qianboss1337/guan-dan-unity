@@ -66,6 +66,44 @@ public partial class Main
         return Application.platform == RuntimePlatform.WebGLPlayer;
     }
 
+#if UNITY_IOS && !UNITY_EDITOR
+    [DllImport("__Internal")]
+    private static extern System.IntPtr YiQiLaiGuanDanRadioTech();
+#endif
+
+    // 蜂窝制式 5G/4G/3G/2G，读不到返回「流量」
+    private static string CarrierTechText()
+    {
+        try
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            System.IntPtr ptr = YiQiLaiGuanDanRadioTech();
+            if (ptr != System.IntPtr.Zero)
+            {
+                string tech = System.Runtime.InteropServices.Marshal
+                    .PtrToStringAnsi(ptr);
+                if (!string.IsNullOrEmpty(tech)) return tech;
+            }
+#elif UNITY_ANDROID && !UNITY_EDITOR
+            using (var player = new AndroidJavaClass(
+                       "com.unity3d.player.UnityPlayer"))
+            using (var activity = player.GetStatic<AndroidJavaObject>(
+                       "currentActivity"))
+            using (var tm = activity.Call<AndroidJavaObject>(
+                       "getSystemService", "phone"))
+            {
+                int type = tm.Call<int>("getDataNetworkType");
+                if (type == 20) return "5G";
+                if (type == 13) return "4G";
+                if (type >= 3 && type <= 12) return "3G";
+                if (type > 0) return "2G";
+            }
+#endif
+        }
+        catch (System.Exception) { }
+        return "流量";
+    }
+
 #if UNITY_WEBGL && !UNITY_EDITOR
     // Assets/Plugins/WebGL/OpenUrl.jslib：先试新标签，被弹窗拦截
     // 就同页跳转。Application.OpenURL 在 WebGL 里会被 Safari 等
@@ -578,7 +616,7 @@ public partial class Main
         string netTxt = reach == NetworkReachability.ReachableViaLocalAreaNetwork
             ? "WiFi"
             : reach == NetworkReachability.ReachableViaCarrierDataNetwork
-                ? "流量" : "无网络";
+                ? CarrierTechText() : "无网络";
         // 真实电量：batteryLevel 0..1，-1 = 未知（只画外框不造假）
         float level = SystemInfo.batteryLevel;
         int battPercent = level < 0f ? -1

@@ -24,17 +24,19 @@ mergeInto(LibraryManager.library, {
         || (window.unityInstance && window.unityInstance.Module
             && window.unityInstance.Module.WEBAudio
             && window.unityInstance.Module.WEBAudio.audioContext);
-      if (ctx && ctx.state === 'suspended') ctx.resume();
+      if (ctx && ctx.state !== 'running') ctx.resume();
       if (!window.__guandanAudioResumeHook) {
         window.__guandanAudioResumeHook = true;
         var resume = function () {
           try {
             var c = (typeof WEBAudio !== 'undefined'
                 && WEBAudio.audioContext);
-            if (c && c.state === 'suspended') c.resume();
+            if (c && c.state !== 'running') c.resume();
           } catch (e) {}
         };
-        document.addEventListener('visibilitychange', resume);
+        document.addEventListener('visibilitychange', function () {
+          resume(); setTimeout(resume, 300); setTimeout(resume, 1000);
+        });
         document.addEventListener('click', resume);
         document.addEventListener('touchend', resume);
       }

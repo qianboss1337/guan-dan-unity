@@ -175,7 +175,15 @@ public class GuandanSound : MonoBehaviour
             _appInBackground = false;
             if (BgmOn && _bgmPlayer != null)
             {
-                if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.UnPause();
+                if (_bgmWasPlayingBeforeFocusLoss)
+                {
+#if UNITY_WEBGL && !UNITY_EDITOR
+                    _bgmPlayer.Stop();
+                    _bgmPlayer.Play();
+#else
+                    _bgmPlayer.UnPause();
+#endif
+                }
                 // 后台期间才加载完/才打开开关的，回到前台补开播
                 else MaybeStartBgm();
             }

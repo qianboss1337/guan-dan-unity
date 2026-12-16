@@ -351,21 +351,66 @@ public partial class Main
             RefreshHand(); RefreshAction();
         }
 
-        Vector2 screen; int phase; // 0 down 1 move 2 up
-        if (Input.touchCount > 0)
+        Vector2 screen = Vector2.zero; int phase = -1; // 0 down 1 move 2 up
+        bool haveInput = false;
+        if (Input.touchCount > 0 || pressFinger != -999)
         {
-            var t = Input.GetTouch(0);
-            if (pressFinger == -999 && t.phase == TouchPhase.Began)
-                pressFinger = t.fingerId;
-            if (t.fingerId != pressFinger) return;
-            screen = t.position;
-            phase = t.phase == TouchPhase.Began ? 0
-                : (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) ? 2 : 1;
+            // 按 fingerId 跟踪按下那根手指：只读 GetTouch(0) 时，
+            // 第一根手指抬起、第二根还按着，GetTouch(0) 变成
+            // 第二根，id 对不上就永远等不到释放，peek/选牌卡死。
+            bool found = false;
+            Touch t = default(Touch);
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                var cand = Input.GetTouch(i);
+                if (pressFinger == -999)
+                {
+                    // 空闲时只认新按下的手指；其余手指（先抬起
+                    // 那根的同伴等）不接管，也不落到鼠标模拟
+                    if (pressKind == "" &&
+                        cand.phase == TouchPhase.Began)
+                    {
+                        pressFinger = cand.fingerId;
+                        t = cand; found = true; break;
+                    }
+                }
+                else if (cand.fingerId == pressFinger)
+                {
+                    t = cand; found = true; break;
+                }
+            }
+            if (!found)
+            {
+                if (pressFinger != -999)
+                {
+                    // 跟踪的手指已消失却没收到 Ended/Canceled
+                    // （多指抬起顺序/切后台丢帧）：取消本次按压
+                    // 收尾，不当短按处理，防误选牌/误不出
+                    pressFinger = -999;
+                    SetPeek(false);
+                    pressKind = "";
+                    slideLast = -1;
+                    return;
+                }
+                if (pressKind == "") return; // 同伴手指不接管
+                // pressKind 非空且无跟踪手指 = 鼠标按压中，
+                // 落到下面鼠标处理，免漏掉鼠标释放
+            }
+            else
+            {
+                haveInput = true;
+                screen = t.position;
+                phase = t.phase == TouchPhase.Began ? 0
+                    : (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) ? 2 : 1;
+            }
         }
-        else if (Input.GetMouseButtonDown(0)) { screen = Input.mousePosition; phase = 0; }
-        else if (Input.GetMouseButtonUp(0)) { screen = Input.mousePosition; phase = 2; }
-        else if (Input.GetMouseButton(0) && pressKind != "") { screen = Input.mousePosition; phase = 1; }
-        else return;
+        if (!haveInput)
+        {
+            if (Input.GetMouseButtonDown(0)) { screen = Input.mousePosition; phase = 0; }
+            else if (Input.GetMouseButtonUp(0)) { screen = Input.mousePosition; phase = 2; }
+            else if (Input.GetMouseButton(0) && pressKind != "") { screen = Input.mousePosition; phase = 1; }
+            else return;
+        }
 
         Vector2 pos = ScreenToPt(screen);
         if (phase == 0) OnPress(pos, screen);

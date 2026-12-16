@@ -84,6 +84,11 @@ public partial class Main : IGuandanNetGame
     private Dictionary<string, object> settlementInfo;
     private int guestLastEventSeq;
     private int guestLastVoiceSeq;
+    // 已处理的语音序号跌落边界（旧纪元最大序号）：服务器
+    // 本应跨局单调不清零（局域网房主 netEventSeq/netVoiceSeq
+    // 同样从不清零）；万一对端序号回退（旧服务器新局清零/
+    // 房间重建），靠它区分首次回退与重复快照，不吞不重复。
+    private int guestVoiceBoundaryMark = -1;
     private int guestDealSeq = -1;
     private int dealSeqCounter;
     private Dictionary<string, object> pendingGuestSnapshot;
@@ -106,6 +111,8 @@ public partial class Main : IGuandanNetGame
     private string lanNickText = "";
     private string lanIpText = "";
     private bool lanOnlineMode; // 大厅走在线入口（房间页与局域网共用）
+    private float lanOnlineRoomsT; // 在线入口页房间列表自动刷新计时
+    private bool lanLobbyRebuildPending; // 输入中暂缓的大厅重建
     private InputField lanCodeInput;
     private string lanCodeText = "";
     private InputField lanRoomPwdInput;
@@ -247,6 +254,7 @@ public partial class Main : IGuandanNetGame
         recentNetVoices.Clear();
         guestLastEventSeq = 0;
         guestLastVoiceSeq = 0;
+        guestVoiceBoundaryMark = -1;
         guestDealSeq = -1;
         settlementInfo = null;
         lanSettlementShown = false;
@@ -502,6 +510,7 @@ public partial class Main : IGuandanNetGame
     private void BuildLanLobby()
     {
         LanInit();
+        lanLobbyRebuildPending = false;
         LanCaptureInputs();
         Clear(overlayLayer);
         lanNickInput = null;
@@ -909,6 +918,9 @@ public partial class Main : IGuandanNetGame
             WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 17,
             () => { LanCaptureInputs(); LanClick();
                 lan.RefreshOnlineRooms(true); }, true);
+        if (lan.OnlineRoomsError != "")
+            Label(overlayLayer, lan.OnlineRoomsError, 13,
+                new Color(1.0f, 0.62f, 0.52f), 745f, 150f, 120, 20);
         var orooms = lan.OnlineRooms;
         if (orooms.Count == 0)
         {
@@ -1885,7 +1897,9 @@ public partial class Main : IGuandanNetGame
             if (kind == "empty" && lan.Settings.AllowAi)
                 NavyBtn(overlayLayer, "+ AI", bcx, bcy, 64f, 32f, true, 14,
                     () => LanActivate("lan_ai_add", captured));
-            else if (kind == "ai" && lan.Settings.AllowAi)
+            // 已添加的 AI 随时可移除：关掉「允许人机」只禁新加，
+            // 不能把已有 AI 锁死在座位上（HostRemoveAi 本就不查）
+            else if (kind == "ai")
                 NavyBtn(overlayLayer, "移除", bcx, bcy, 64f, 32f, false, 13,
                     () => LanActivate("lan_ai_remove", captured));
             else if (kind == "human" && lan.OnlineMode)
@@ -2084,7 +2098,19 @@ public partial class Main : IGuandanNetGame
 
     public void NetLobbyChanged()
     {
-        if (overlay == "lan") BuildLanLobby();
+        if (overlay != "lan") return;
+        // 在线入口页自动刷新房间列表时，用户正输昵称/房间号/
+        // 密码就暂缓重建（重建会丢输入焦点），失焦后 LanUpdate
+        // 补建；列表数据本身已更新，不影响按房间号加入
+        if (lanOnlineMode && lan != null && lan.State == "idle"
+            && ((lanNickInput != null && lanNickInput.isFocused)
+                || (lanCodeInput != null && lanCodeInput.isFocused)
+                || (lanPwdInput != null && lanPwdInput.isFocused)))
+        {
+            lanLobbyRebuildPending = true;
+            return;
+        }
+        BuildLanLobby();
     }
 
     // 房主开局（照 main.gd _net_host_start）：真人座位用昵称/头像，
@@ -2738,6 +2764,7 @@ public partial class Main : IGuandanNetGame
             { "voices", new List<object>(recentNetVoices.ConvertAll(
                 v => (object)v)) },
             { "dealSeq", dealSeqCounter },
+            { "hostSeat", 0 }, // 局域网房主恒 0 号座，防客人残留在线 hostSeat
             { "settings", RoomCfg.ToDict() },
             { "roundsPlayed", lanRoundsPlayed },
             { "spectators", lan != null ? lan.SpectatorCount : 0 },
@@ -3711,12 +3738,54 @@ public partial class Main : IGuandanNetGame
                 var v = item as Dictionary<string, object>;
                 if (v != null) voices.Add(v);
             }
+        // 序号回退防御：voices 是最近 24 条追加序列表。列表内
+        // 出现序号跌落 = 新纪元条目接在旧纪元后面（对端清零
+        // 又没清列表），只处理跌落之后的条目；整表序号都比
+        // 已播的小 = 列表已清的新纪元。首次回退把去重序号
+        // 清零重播新纪元条目，边界标记保证重复快照不重播。
+        int voiceStart = 0;
+        int voicePrevSeq = -1;
+        int voiceBoundaryPrev = -1;
+        int voiceMaxSeq = 0;
+        for (int i = 0; i < voices.Count; i++)
+        {
+            int s = GuandanJson.GetInt(voices[i], "seq", 0);
+            if (s <= 0) continue;
+            if (s > voiceMaxSeq) voiceMaxSeq = s;
+            if (voicePrevSeq > 0 && s < voicePrevSeq)
+            {
+                voiceStart = i;
+                voiceBoundaryPrev = voicePrevSeq;
+            }
+            voicePrevSeq = s;
+        }
+        if (voiceStart > 0)
+        {
+            // 已播序号还在旧纪元范围（窗口 24 内）且这个边界
+            // 没处理过（或又一轮回退到了同一边界值）才清零；
+            // 重复快照时已播序号是新纪元的小序号，不再清零
+            if (guestLastVoiceSeq >= voiceBoundaryPrev - 24
+                && guestLastVoiceSeq <= voiceBoundaryPrev
+                && (voiceBoundaryPrev != guestVoiceBoundaryMark
+                    || guestLastVoiceSeq == voiceBoundaryPrev))
+            {
+                guestVoiceBoundaryMark = voiceBoundaryPrev;
+                guestLastVoiceSeq = 0;
+            }
+            voices = voices.GetRange(voiceStart,
+                voices.Count - voiceStart);
+        }
+        else if (voiceMaxSeq > 0
+            && voiceMaxSeq < guestLastVoiceSeq)
+        {
+            guestLastVoiceSeq = 0;
+        }
         voices.Sort((a, b) => GuandanJson.GetInt(a, "seq", 0)
             .CompareTo(GuandanJson.GetInt(b, "seq", 0)));
         foreach (var v in voices)
         {
             int seq = GuandanJson.GetInt(v, "seq", 0);
-            if (seq > guestLastVoiceSeq)
+            if (seq > 0 && seq > guestLastVoiceSeq)
             {
                 guestLastVoiceSeq = seq;
                 int local = rot(GuandanJson.GetInt(v, "seat", 0));
@@ -3728,12 +3797,16 @@ public partial class Main : IGuandanNetGame
             }
         }
 
-        // 出牌事件音效/特效去重
+        // 出牌事件音效/特效去重（序号回退同语音：清零去重，
+        // 重复快照序号相等不重播）
         var ev = LanSnapGet(snap, "event") as Dictionary<string, object>;
-        if (ev != null
-            && GuandanJson.GetInt(ev, "seq", 0) > guestLastEventSeq)
+        int evSeq = ev != null
+            ? GuandanJson.GetInt(ev, "seq", 0) : 0;
+        if (evSeq > 0 && evSeq < guestLastEventSeq)
+            guestLastEventSeq = 0;
+        if (ev != null && evSeq > guestLastEventSeq)
         {
-            guestLastEventSeq = GuandanJson.GetInt(ev, "seq", 0);
+            guestLastEventSeq = evSeq;
             if (GuandanJson.GetString(ev, "kind", "") == "play")
             {
                 var cs = cardsOf(LanParseIntList(
@@ -3900,6 +3973,24 @@ public partial class Main : IGuandanNetGame
         // 离开联机页就停发现扫描（防其他关浮层路径漏停）
         if (overlay != "lan" && lan != null && lan.DiscoveryActive)
             lan.StopDiscovery();
+        // 在线入口页：房间列表每 4 秒自动刷新（RefreshOnlineRooms
+        // 自带 3 秒节流与忙碌守卫；列表没变化不重建大厅）
+        if (overlay == "lan" && lanOnlineMode && lan != null
+            && lan.State == "idle" && !lanSettingsOpen)
+        {
+            lanOnlineRoomsT += dt;
+            if (lanOnlineRoomsT >= 4f)
+            {
+                lanOnlineRoomsT = 0f;
+                lan.RefreshOnlineRooms();
+            }
+            if (lanLobbyRebuildPending
+                && (lanNickInput == null || !lanNickInput.isFocused)
+                && (lanCodeInput == null || !lanCodeInput.isFocused)
+                && (lanPwdInput == null || !lanPwdInput.isFocused))
+                BuildLanLobby();
+        }
+        else lanOnlineRoomsT = 0f;
         // 附近房间页：刷新图标搜索时旋转（点刷新加速），绿点呼吸
         if (overlay == "lan" && lan != null && lan.DiscoveryActive)
         {

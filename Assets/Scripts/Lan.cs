@@ -683,9 +683,14 @@ public class GuandanLan : MonoBehaviour
         public volatile bool ClosedFlag;
         readonly ConcurrentQueue<string> _inbox =
             new ConcurrentQueue<string>();
+        // 发送有序链：Send/Close 都按调用顺序排队执行。旧实现
+        // 每条 Send 各起一个 Task 抢信号量，调度顺序不保证，
+        // 解散房间时 closeRoom 可能排在 Close 后面被丢掉。
+        readonly object _sendGate = new object();
+        bool _closing;
 #if !UNITY_WEBGL
         ClientWebSocket _ws;
-        readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
+        Task _sendTail = Task.CompletedTask;
         CancellationTokenSource _cts;
 #endif
 
@@ -758,74 +763,90 @@ public class GuandanLan : MonoBehaviour
 
         public void Send(Dictionary<string, object> msg)
         {
-            if (ClosedFlag) return;
             string text = GuandanJson.Stringify(msg);
-#if UNITY_WEBGL
-            YiQiLaiGuanDanWsSend(text);
-#else
-            Task.Run(async () =>
+            lock (_sendGate)
             {
-                await _sendLock.WaitAsync();
-                try
+                if (_closing || ClosedFlag) return;
+#if UNITY_WEBGL
+                // 网页版 JS 发送是同步调用，调用顺序即发送顺序
+                YiQiLaiGuanDanWsSend(text);
+#else
+                // 挂到发送链尾：严格按调用顺序逐条发，
+                // closeRoom/leave 不会被后面的 Close 抢先
+                _sendTail = _sendTail.ContinueWith(async _ =>
                 {
-                    if (_ws != null
-                        && _ws.State == WebSocketState.Open)
+                    try
                     {
-                        byte[] data = Encoding.UTF8.GetBytes(text);
-                        await _ws.SendAsync(
-                            new ArraySegment<byte>(data),
-                            WebSocketMessageType.Text, true,
-                            CancellationToken.None);
+                        var ws = _ws;
+                        if (ws != null
+                            && ws.State == WebSocketState.Open)
+                        {
+                            byte[] data =
+                                Encoding.UTF8.GetBytes(text);
+                            using (var timeout =
+                                new CancellationTokenSource(8000))
+                                await ws.SendAsync(
+                                    new ArraySegment<byte>(data),
+                                    WebSocketMessageType.Text, true,
+                                    timeout.Token);
+                        }
                     }
-                }
-                catch (Exception)
-                {
-                    Connected = false;
-                    ClosedFlag = true;
-                }
-                finally { _sendLock.Release(); }
-            });
+                    catch (Exception)
+                    {
+                        Connected = false;
+                        ClosedFlag = true;
+                    }
+                }, TaskScheduler.Default).Unwrap();
 #endif
+            }
         }
 
-        // 关闭：先等已排队的发送发完（leave/hostClosed 不丢），
-        // 最多等 800ms，再关 socket。
+        // 关闭：排在已入队发送之后执行（closeRoom/leave 先发），
+        // 等发送链最多 800ms，再关 socket；之后 Send 一律丢弃。
         public void Close()
         {
-            if (ClosedFlag && !Connected) return;
-            ClosedFlag = true;
-            Connected = false;
-#if UNITY_WEBGL
-            if (Current == this) Current = null;
-            YiQiLaiGuanDanWsClose();
-#else
-            var ws = _ws;
-            var cts = _cts;
-            Task.Run(async () =>
+            lock (_sendGate)
             {
-                try
+                if (_closing) return;
+                _closing = true;
+                ClosedFlag = true;
+                Connected = false;
+#if UNITY_WEBGL
+                if (Current == this) Current = null;
+                YiQiLaiGuanDanWsClose();
+#else
+                var ws = _ws;
+                var cts = _cts;
+                var tail = _sendTail;
+                _sendTail = Task.Run(async () =>
                 {
-                    if (await _sendLock.WaitAsync(800))
+                    // 等已排队发送发完，最多 800ms：正常情况
+                    // closeRoom/leave 先到服务器；发送卡住时
+                    // 到时直接关 socket，不无限等
+                    try
                     {
-                        try
-                        {
-                            if (ws != null && ws.State
-                                == WebSocketState.Open)
-                                await ws.CloseAsync(
-                                    WebSocketCloseStatus.NormalClosure,
-                                    "", CancellationToken.None);
-                        }
-                        catch (Exception) { }
-                        _sendLock.Release();
+                        await Task.WhenAny(tail, Task.Delay(800));
                     }
-                }
-                catch (Exception) { }
-                try { if (cts != null) cts.Cancel(); }
-                catch (Exception) { }
-                try { if (ws != null) ws.Dispose(); }
-                catch (Exception) { }
-            });
+                    catch (Exception) { }
+                    try
+                    {
+                        if (ws != null && ws.State
+                            == WebSocketState.Open)
+                            using (var timeout =
+                                new CancellationTokenSource(800))
+                                await ws.CloseAsync(
+                                    WebSocketCloseStatus
+                                        .NormalClosure,
+                                    "", timeout.Token);
+                    }
+                    catch (Exception) { }
+                    try { if (cts != null) cts.Cancel(); }
+                    catch (Exception) { }
+                    try { if (ws != null) ws.Dispose(); }
+                    catch (Exception) { }
+                });
 #endif
+            }
         }
     }
 
@@ -1154,9 +1175,16 @@ public class GuandanLan : MonoBehaviour
             _guestConn.Close();
             _guestConn = null;
         }
-        OnlineRoomCode = UnityEngine.Random.Range(100000, 1000000)
-            .ToString();
+        string oldCode = OnlineRoomCode;
+        do
+        {
+            OnlineRoomCode = UnityEngine.Random
+                .Range(100000, 1000000).ToString();
+        } while (OnlineRoomCode == oldCode); // 换号不能换回同一个
         MySeat = -1;
+        HostSeat = -1;
+        MyReady = false;
+        IsSpectator = false;
         InGame = false;
         ConnectOnlineGuest(true);
         return true;
@@ -1584,6 +1612,7 @@ public class GuandanLan : MonoBehaviour
         _seatAi.Clear();
         State = "idle";
         MySeat = -1;
+        HostSeat = 0;
         InGame = false;
         HostAddress = "";
         HostCandidates = new List<string>();
@@ -1655,6 +1684,7 @@ public class GuandanLan : MonoBehaviour
         {
             { "type", "lobby" }, { "seats", wire },
             { "mode", Mode }, { "started", InGame },
+            { "hostSeat", 0 }, // 局域网房主恒 0 号座
             { "settings", Settings.ToDict() },
             { "spectators", SpectatorCount },
             { "spectatorList", specWire },
@@ -2011,6 +2041,9 @@ public class GuandanLan : MonoBehaviour
         if (_relay != null) { _relay.Close(); _relay = null; }
         _relay = new OnlineRelay(OnlineUrl(create));
         _guestConn = new Conn(_relay);
+        // 新进房先清掉上一房间的 hostSeat，等 welcome 下发；
+        // 重连（MySeat 已有）保留，免房主按钮闪没
+        if (MySeat < 0) HostSeat = -1;
         State = MySeat < 0 ? "connecting" : "guest";
         _onlineJoinDeadlineMs = State == "connecting"
             ? Conn.NowMs() + 12000 : 0;
@@ -2028,6 +2061,7 @@ public class GuandanLan : MonoBehaviour
         try { connectResult = client.BeginConnect(_guestHost, _guestPort, null, null); }
         catch (Exception) { /* Conn 标记 Closed，Update 里判连接失败 */ }
         _guestConn = new Conn(client, connectResult);
+        HostSeat = 0; // 局域网房主恒 0 号座，清在线残留
         State = MySeat < 0 ? "connecting" : "guest";
         _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
         LobbyChanged();
@@ -2324,10 +2358,16 @@ public class GuandanLan : MonoBehaviour
                 break;
             }
             case "error":
-                // 建房撞号（满座/对局中/密码不对）：换号重试
-                if (_onlineCreate && State == "connecting"
-                    && RetryOnlineCreate()) break;
-                ErrorText = GuandanJson.GetString(msg, "error", "操作被拒绝");
+            case "create_error":
+                // 建房撞号：服务器拒绝建房（房间已存在/满座/
+                // 对局中/密码不对，reason 形态不限）一律换号
+                // 重试；重试用尽才走下面的报错收尾
+                if (_onlineCreate && RetryOnlineCreate()) break;
+                _onlineCreate = false;
+                ErrorText = GuandanJson.GetString(msg, "error", "");
+                if (ErrorText == "")
+                    ErrorText = GuandanJson.GetString(msg, "reason", "")
+                        == "bad_password" ? "房间密码不对" : "操作被拒绝";
                 if (Game != null) Game.Broadcast = ErrorText;
                 if (State == "connecting")
                 {
@@ -2339,6 +2379,7 @@ public class GuandanLan : MonoBehaviour
                     }
                     State = "idle";
                     MySeat = -1;
+                    HostSeat = 0;
                     if (_relay != null)
                     {
                         _relay.Close();
@@ -2476,6 +2517,7 @@ public class GuandanLan : MonoBehaviour
         _onlineJoinDeadlineMs = 0;
         State = "idle";
         MySeat = -1;
+        HostSeat = 0;
         MyReady = false;
         IsSpectator = false;
         InGame = false;
@@ -2487,8 +2529,9 @@ public class GuandanLan : MonoBehaviour
 
     // ---------- 轮询驱动 ----------
 
-    // 主线程分发服务器消息（裸 JSON）：密码不对单独处理
-    // （建房撞号换号重试 / 加入提示），其余入队 guest 处理。
+    // 主线程分发服务器消息（裸 JSON）：密码不对与建房撞号
+    // 拒绝单独处理（建房换号重试 / 加入提示），其余入队
+    // guest 处理（GuestHandle 的 error 分支同样覆盖撞号）。
     void DispatchOnline()
     {
         if (_relay == null) return;
@@ -2498,17 +2541,27 @@ public class GuandanLan : MonoBehaviour
             var msg = GuandanJson.Parse(raw)
                 as Dictionary<string, object>;
             if (msg == null) continue;
-            if (GuandanJson.GetString(msg, "type", "") == "error"
-                && GuandanJson.GetString(msg, "reason", "")
-                    == "bad_password")
+            string reason = GuandanJson.GetString(msg, "reason", "");
+            bool badPassword =
+                GuandanJson.GetString(msg, "type", "") == "error"
+                && reason == "bad_password";
+            // 服务器拒绝撞号建房的新形态：reason 标明房间已
+            // 存在/号码被占/建房失败（type 不限）
+            bool createReject = _onlineCreate
+                && (reason == "room_exists" || reason == "code_taken"
+                    || reason == "room_taken"
+                    || reason == "create_failed");
+            if (badPassword || createReject)
             {
                 if (_onlineCreate && RetryOnlineCreate()) return;
-                ErrorText = "房间密码不对";
+                ErrorText = _onlineCreate
+                    ? "建房失败，请重新创建" : "房间密码不对";
                 StatusText = "";
                 if (_relay != null) { _relay.Close(); _relay = null; }
                 _guestConn = null;
                 State = "idle";
                 MySeat = -1;
+                HostSeat = 0;
                 OnlineMode = false;
                 OnlineRoomCode = "";
                 _onlineCreate = false;
@@ -2529,6 +2582,7 @@ public class GuandanLan : MonoBehaviour
     // 在线房间列表（所有人可见）：拉服务器 /api/rooms
     public readonly List<OnlineRoomInfo> OnlineRooms =
         new List<OnlineRoomInfo>();
+    public string OnlineRoomsError = ""; // 拉取失败提示（旧列表保留）
     long _onlineRoomsAtMs;
     bool _onlineRoomsBusy;
     string _onlineRoomsSig = "";
@@ -2552,32 +2606,33 @@ public class GuandanLan : MonoBehaviour
         {
             req.timeout = 5;
             yield return req.SendWebRequest();
-            if (req.result == UnityWebRequest.Result.Success)
+            var parsed = req.result == UnityWebRequest.Result.Success
+                ? GuandanJson.Parse(req.downloadHandler.text)
+                    as Dictionary<string, object>
+                : null;
+            if (parsed != null)
             {
-                var parsed = GuandanJson.Parse(req.downloadHandler.text)
-                    as Dictionary<string, object>;
                 OnlineRooms.Clear();
-                if (parsed != null)
-                    foreach (var kv in parsed)
+                foreach (var kv in parsed)
+                {
+                    if (kv.Key.Length != 6) continue;
+                    var info = new OnlineRoomInfo { Code = kv.Key };
+                    var d = kv.Value as Dictionary<string, object>;
+                    if (d != null)
                     {
-                        if (kv.Key.Length != 6) continue;
-                        var info = new OnlineRoomInfo { Code = kv.Key };
-                        var d = kv.Value as Dictionary<string, object>;
-                        if (d != null)
-                        {
-                            info.Name = GuandanJson.GetString(d, "name", "");
-                            info.Players = GuandanJson.GetInt(d, "players", 0);
-                            info.Locked = GuandanJson.GetBool(d, "locked", false);
-                            info.Started = GuandanJson.GetBool(d, "started", false);
-                            info.Seats = GuandanJson.GetInt(d, "seats", 0);
-                        }
-                        else
-                        {
-                            try { info.Players = Convert.ToInt32(kv.Value); }
-                            catch { }
-                        }
-                        OnlineRooms.Add(info);
+                        info.Name = GuandanJson.GetString(d, "name", "");
+                        info.Players = GuandanJson.GetInt(d, "players", 0);
+                        info.Locked = GuandanJson.GetBool(d, "locked", false);
+                        info.Started = GuandanJson.GetBool(d, "started", false);
+                        info.Seats = GuandanJson.GetInt(d, "seats", 0);
                     }
+                    else
+                    {
+                        try { info.Players = Convert.ToInt32(kv.Value); }
+                        catch { }
+                    }
+                    OnlineRooms.Add(info);
+                }
                 OnlineRooms.Sort((a, b) =>
                     string.Compare(a.Code, b.Code, StringComparison.Ordinal));
                 var sb = new StringBuilder();
@@ -2588,9 +2643,23 @@ public class GuandanLan : MonoBehaviour
                       .Append(r.Started ? "S" : "")
                       .Append(':').Append(r.Seats).Append(';');
                 string sig = sb.ToString();
-                if (sig != _onlineRoomsSig)
+                bool hadError = OnlineRoomsError != "";
+                OnlineRoomsError = "";
+                if (sig != _onlineRoomsSig || hadError)
                 {
                     _onlineRoomsSig = sig;
+                    LobbyChanged();
+                }
+            }
+            else
+            {
+                // 拉取失败/数据坏：保留旧列表并提示，不冒充
+                // 「暂无房间」；提示没变化不重复重建大厅
+                string err = OnlineRooms.Count > 0
+                    ? "刷新失败·旧列表" : "列表刷新失败";
+                if (OnlineRoomsError != err)
+                {
+                    OnlineRoomsError = err;
                     LobbyChanged();
                 }
             }
@@ -2699,7 +2768,13 @@ public class GuandanLan : MonoBehaviour
                         _onlineCreateSettings.ToDict();
                 conn.SendMsg(joinMsg);
             }
-            foreach (var msg in conn.PollMsgs()) GuestHandle(msg);
+            foreach (var msg in conn.PollMsgs())
+            {
+                GuestHandle(msg);
+                // 处理中途换了连接（建房撞号换号重试/离房）：
+                // 旧连接残余消息不再处理，防串到新房间状态
+                if (_guestConn != conn) break;
+            }
             if (_guestConn == conn && conn.Closed) GuestDisconnected();
         }
         else if (_reconnectAtMs > 0 && now >= _reconnectAtMs)

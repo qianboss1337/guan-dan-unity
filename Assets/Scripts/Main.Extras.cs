@@ -71,6 +71,8 @@ public partial class Main
     private static extern System.IntPtr YiQiLaiGuanDanRadioTech();
 #endif
 
+    private static bool phonePermAsked;
+
     // 蜂窝制式 5G/4G/3G/2G，读不到返回「流量」
     private static string CarrierTechText()
     {
@@ -88,8 +90,23 @@ public partial class Main
             if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(
                     "android.permission.READ_PHONE_STATE"))
             {
-                UnityEngine.Android.Permission.RequestUserPermission(
-                    "android.permission.READ_PHONE_STATE");
+                // 状态栏每 2 秒轮询到这里：电话权限只请求一次
+                // （落盘标记，重启也不再弹）；用户拒绝后显示
+                // 「流量」，之后在系统设置里授权会自动读到制式
+                if (!phonePermAsked)
+                {
+                    phonePermAsked = PlayerPrefs.GetInt(
+                        "phone_perm_asked", 0) == 1;
+                    if (!phonePermAsked)
+                    {
+                        phonePermAsked = true;
+                        PlayerPrefs.SetInt("phone_perm_asked", 1);
+                        PlayerPrefs.Save();
+                        UnityEngine.Android.Permission
+                            .RequestUserPermission(
+                                "android.permission.READ_PHONE_STATE");
+                    }
+                }
                 return "流量";
             }
             using (var player = new AndroidJavaClass(

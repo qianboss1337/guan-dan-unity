@@ -116,6 +116,11 @@ public class AiContext
     public bool PartnerWinning = false;
     public int PartnerRemaining = 27;
     public int OpponentMinRemaining = 27;
+    // 下家（出牌顺序紧跟自己的对手）剩余张数，0 = 未知（未知时
+    // 退回 OpponentMinRemaining 保守判定）。送队友单张守卫用：
+    // 队友剩 2、下家剩 1 时不领小单（下家会先走完/截胡）。
+    // 给 Seat + RemainingCounts 时自动推导，覆盖本字段。
+    public int NextOpponentRemaining = 0;
     public int ThinkMs = 0;
     public int? Seat = null;
     public int? LastSeat = null;
@@ -230,6 +235,7 @@ public static class GuandanEngine
         public bool PartnerWinning;
         public int PartnerRemaining;
         public int OpponentMin;
+        public int NextOpponent;
         public int ThinkMs;
     }
 
@@ -582,6 +588,122 @@ public static class GuandanEngine
         return Classify(cards, levelRank).Valid;
     }
 
+    /// <summary>按出牌意图判定牌型。唯一真歧义是两张逢人配的 6 张：
+    /// 33 44 ♥8 ♥8（级 8）既可作连对 334455（main 5），也可作
+    /// 钢板 333444（main 4）。Classify 无意图时默认连对（领出
+    /// 口径，成本最低不误判）；intentType="trioSeq" 时按钢板
+    /// 判定。意图与牌型不符（该牌组构不成意图牌型）返回
+    /// Valid=false，不自动改判其他牌型。intentType 空 = Classify。</summary>
+    public static ComboInfo ClassifyAs(IList<Card> cards, object levelRank,
+        string intentType)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo info = ClassifyAsI(ToInternal(cards), level, intentType);
+        if (info == null) return Invalid(cards.Count);
+        info.Name = ComboName(info.Type, info.Count);
+        return info;
+    }
+
+    /// <summary>一手牌的全部合法牌型解释（默认解释在前）。普通牌
+    /// 只有 1 个；两张逢人配的连对/钢板歧义牌返回 2 个
+    /// [pairSeq, trioSeq]。非法牌返回空列表。</summary>
+    public static List<ComboInfo> ClassifyAll(IList<Card> cards,
+        object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<ComboInfo> outList = new List<ComboInfo>();
+        foreach (ComboInfo info in ClassifyAllI(ToInternal(cards), level))
+        {
+            info.Name = ComboName(info.Type, info.Count);
+            outList.Add(info);
+        }
+        return outList;
+    }
+
+    /// <summary>按上家牌型判定跟牌意图：上家钢板且所选牌可构成
+    /// 钢板时按钢板判定（能管钢板时按钢板算），上家连对时按
+    /// 连对；prev 空（领出）默认连对。意图解释不存在时退回
+    /// 默认 Classify（如拿普通牌跟炸弹，仍返回其本身牌型）。
+    /// 出牌落定/播报/存 lastPlayInfo 必须用本入口（或把意图
+    /// type 随协议下发），否则钢板会被记成连对、下一手链断掉。</summary>
+    public static ComboInfo ClassifyForPrev(IList<Card> cards, object prev,
+        object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo info = ClassifyForPrevI(ToInternal(cards), level,
+            PrevInfo(prev, level));
+        if (info == null) return Invalid(cards.Count);
+        info.Name = ComboName(info.Type, info.Count);
+        return info;
+    }
+
+    /// <summary>ClassifyAs 的协议层别名（联机意图字段 intentType）。</summary>
+    public static ComboInfo ClassifyWithIntent(IList<Card> cards,
+        object levelRank, string intentType)
+    {
+        return ClassifyAs(cards, levelRank, intentType);
+    }
+
+    /// <summary>按意图牌型判定 cards 能否压过 prev；意图非法/牌组
+    /// 构不成意图牌型返回 false，prev 空（领出）合法恒可。</summary>
+    public static bool CanBeatWithIntent(IList<Card> cards, object prev,
+        object levelRank, string intentType)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo info = ClassifyAsI(ToInternal(cards), level, intentType);
+        if (info == null) return false;
+        ComboInfo prevInfo = PrevInfo(prev, level);
+        IList<Card> prevArr = prev as IList<Card>;
+        if (prevArr != null && prevArr.Count > 0 && prevInfo == null)
+            return false;
+        return CanBeatI(info, prevInfo);
+    }
+
+    private static ComboInfo ClassifyAsI(List<ICard> cards, int level,
+        string intentType)
+    {
+        if (string.IsNullOrEmpty(intentType))
+            return ClassifyI(cards, level);
+        foreach (ComboInfo info in ClassifyAllI(cards, level))
+            if (info.Type == intentType) return info;
+        return null;
+    }
+
+    private static List<ComboInfo> ClassifyAllI(List<ICard> cards, int level)
+    {
+        List<ComboInfo> outList = new List<ComboInfo>();
+        ComboInfo def = ClassifyI(cards, level);
+        if (def == null) return outList;
+        outList.Add(def);
+        // 6 张连对/钢板歧义：默认连对在前，补钢板解释。
+        // 其余牌型无第二解释（同花顺已优先于顺子、炸弹优先）。
+        if (cards.Count == 6 && def.Type == "pairSeq")
+        {
+            int w = 0;
+            Dictionary<int, int> counts = new Dictionary<int, int>();
+            foreach (ICard c in cards)
+            {
+                if (c.Suit == 1 && c.Rank == level) w++;
+                else if (c.Joker == 0)
+                    counts[c.Rank] = (counts.ContainsKey(c.Rank)
+                        ? counts[c.Rank] : 0) + 1;
+            }
+            List<int> ranks = new List<int>(counts.Keys);
+            ranks.Sort();
+            int ts = SeqInfo(counts, ranks, w, 2, 3);
+            if (ts >= 0) outList.Add(Info("trioSeq", ts, 6, 0.0));
+        }
+        return outList;
+    }
+
+    private static ComboInfo ClassifyForPrevI(List<ICard> cards, int level,
+        ComboInfo prev)
+    {
+        if (prev == null) return ClassifyI(cards, level);
+        ComboInfo asPrev = ClassifyAsI(cards, level, prev.Type);
+        return asPrev != null ? asPrev : ClassifyI(cards, level);
+    }
+
     private static ComboInfo ClassifyI(List<ICard> cards, int level)
     {
         if (cards.Count == 0) return null;
@@ -833,7 +955,9 @@ public static class GuandanEngine
     public static bool CanBeat(IList<Card> cards, object prev, object levelRank)
     {
         int level = LevelToInt(levelRank);
-        ComboInfo info = ClassifyI(ToInternal(cards), level);
+        // 跟牌意图随上家牌型：上家钢板时歧义牌按钢板判定能否管
+        ComboInfo info = ClassifyForPrevI(ToInternal(cards), level,
+            PrevInfo(prev, level));
         if (info == null) return false;
         // prev 非空但非法：视为不可压（调用方不应传入非法桌面牌）
         IList<Card> prevArr = prev as IList<Card>;
@@ -847,8 +971,11 @@ public static class GuandanEngine
     public static int Compare(object a, object b, object levelRank)
     {
         int level = LevelToInt(levelRank);
-        ComboInfo ia = PrevInfo(a, level);
         ComboInfo ib = PrevInfo(b, level);
+        IList<Card> aCards = a as IList<Card>;
+        ComboInfo ia = aCards != null && ib != null
+            ? ClassifyForPrevI(ToInternal(aCards), level, ib)
+            : PrevInfo(a, level);
         if (ia == null || ib == null) return 0;
         if (CanBeatI(ia, ib)) return 1;
         if (CanBeatI(ib, ia)) return -1;
@@ -899,9 +1026,30 @@ public static class GuandanEngine
         return Origs(OrderedI(ToInternal(cards), level));
     }
 
-    private static List<ICard> OrderedI(List<ICard> cards, int level)
+    /// <summary>按意图牌型排组内顺序（歧义牌按钢板出时逢人配摆
+    /// 钢板位置，而不是连对位置）。</summary>
+    public static List<Card> OrderedGroupAs(IList<Card> cards,
+        object levelRank, string intentType)
     {
-        ComboInfo info = ClassifyI(cards, level);
+        int level = LevelToInt(levelRank);
+        return Origs(OrderedI(ToInternal(cards), level, intentType));
+    }
+
+    /// <summary>按上家牌型排跟牌组内顺序，领出（prev 空）默认连对。</summary>
+    public static List<Card> OrderedGroupForPrev(IList<Card> cards,
+        object prev, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo last = PrevInfo(prev, level);
+        return Origs(OrderedI(ToInternal(cards), level,
+            last == null ? null : last.Type));
+    }
+
+    private static List<ICard> OrderedI(List<ICard> cards, int level,
+        string intentType = null)
+    {
+        ComboInfo info = ClassifyAsI(cards, level, intentType)
+            ?? ClassifyI(cards, level);
         if (info == null) return SortI(cards, level);
         List<ICard> wilds = new List<ICard>();
         List<ICard> naturals = new List<ICard>();
@@ -1084,7 +1232,7 @@ public static class GuandanEngine
         int level = LevelToInt(levelRank);
         List<List<Card>> outList = new List<List<Card>>();
         foreach (Cand entry in GenCombosI(ToInternal(hand), level, new Dictionary<int, int>()))
-            outList.Add(Origs(OrderedI(entry.Cards, level)));
+            outList.Add(Origs(OrderedI(entry.Cards, level, entry.Info.Type)));
         return outList;
     }
 
@@ -1103,19 +1251,23 @@ public static class GuandanEngine
     {
         List<Cand> combos = new List<Cand>();
         HashSet<string> seen = new HashSet<string>();
-        Action<List<ICard>> add = (cs) =>
+        // intent 非空时按意图牌型生成候选：两张逢人配的歧义牌
+        // 连对/钢板两个候选都要保留（跟钢板时只有钢板解释能管），
+        // 去重键带牌型，同组牌不同解释不互相吞掉。
+        Action<List<ICard>, string> addAs = (cs, intent) =>
         {
             if (cs.Count == 0) return;
+            ComboInfo info = ClassifyAsI(cs, level, intent);
+            if (info == null) return;
             List<int> ids = new List<int>();
             foreach (ICard c in cs) ids.Add(c.Id);
             ids.Sort();
-            string key = string.Join(",", ids);
+            string key = string.Join(",", ids) + "|" + info.Type;
             if (seen.Contains(key)) return;
-            ComboInfo info = ClassifyI(cs, level);
-            if (info == null) return;
             seen.Add(key);
             combos.Add(new Cand { Cards = cs, Info = info });
         };
+        Action<List<ICard>> add = (cs) => addAs(cs, null);
 
         List<ICard> wilds = new List<ICard>();
         List<ICard> jokers = new List<ICard>();
@@ -1261,11 +1413,14 @@ public static class GuandanEngine
                 add(Concat(pick2, Slice(wilds, 0, missing2)));
         }
 
-        // 连对 / 钢板：逐窗口每点取所需张数，缺口逢人配补
+        // 连对 / 钢板：逐窗口每点取所需张数，缺口逢人配补。
+        // 按窗口意图生成，歧义牌两解释都进候选池（领出侧再
+        // 剔除钢板解释，默认连对，见 FilterLeadCandidates）。
         foreach (int[] spec in new[] { new[] { 3, 2 }, new[] { 2, 3 } })
         {
             int groups = spec[0];
             int each = spec[1];
+            string seqIntent = groups == 3 ? "pairSeq" : "trioSeq";
             int s = 1;
             while (s <= 15 - groups)
             {
@@ -1281,7 +1436,7 @@ public static class GuandanEngine
                     need += each - take;
                 }
                 if (need <= wilds.Count)
-                    add(Concat(pick, Slice(wilds, 0, need)));
+                    addAs(Concat(pick, Slice(wilds, 0, need)), seqIntent);
                 s++;
             }
         }
@@ -1566,6 +1721,25 @@ public static class GuandanEngine
         return false;
     }
 
+    /// <summary>不拆炸弹类整组的候选（一手走完除外，与提示同
+    /// 口径）。AI 候选池先过这层，拆炸弹拼普通牌型不进决策。</summary>
+    private static List<Cand> IntactCandidates(List<Cand> cands,
+        GroupedTiers grouped, int handSize)
+    {
+        return cands.FindAll(c => c.Cards.Count == handSize
+            || !BreaksBombGroup(c.Cards, grouped));
+    }
+
+    /// <summary>领出口径过滤：两张逢人配歧义牌领出默认连对，
+    /// 剔除其钢板解释候选（钢板解释只在跟钢板时用）。普通
+    /// 钢板（构不成连对）不受影响，照常可领。</summary>
+    private static List<Cand> FilterLeadCandidates(List<Cand> cands, int level)
+    {
+        return cands.FindAll(c => !(c.Info.Type == "trioSeq"
+            && c.Cards.Count == 6
+            && ClassifyAsI(c.Cards, level, "pairSeq") != null));
+    }
+
     /// <summary>拆牌代价（v2.0.32）：候选部分动了某个成型组合列就按组合价值罚分；
     /// 整组出/整组拼组/散牌不罚。逢人配另计小价；三带二带王对计大价。</summary>
     private static int BreakPenalty(List<ICard> cards, GroupedTiers grouped,
@@ -1662,7 +1836,7 @@ public static class GuandanEngine
     {
         List<Cand> outList = new List<Cand>(cands);
         HashSet<string> seen = new HashSet<string>();
-        foreach (Cand c in cands) seen.Add(IdKey(c.Cards));
+        foreach (Cand c in cands) seen.Add(IdKey(c.Cards) + "|" + c.Info.Type);
         Dictionary<int, ICard> byId = new Dictionary<int, ICard>();
         foreach (ICard c in hand) byId[c.Id] = c;
         foreach (GroupTier g in grouped.Groups)
@@ -1672,10 +1846,10 @@ public static class GuandanEngine
             foreach (int id in g.Ids)
                 if (byId.ContainsKey(id)) cards.Add(byId[id]);
             if (cards.Count != g.Count) continue;
-            if (seen.Contains(IdKey(cards))) continue;
             ComboInfo info = ClassifyI(cards, level);
             if (info == null) continue;
-            seen.Add(IdKey(cards));
+            if (seen.Contains(IdKey(cards) + "|" + info.Type)) continue;
+            seen.Add(IdKey(cards) + "|" + info.Type);
             outList.Add(new Cand { Cards = cards, Info = info });
         }
         return outList;
@@ -1726,6 +1900,10 @@ public static class GuandanEngine
         bool partnerWinning = context.PartnerWinning;
         int partnerRemaining = context.PartnerRemaining;
         int opponentMin = context.OpponentMinRemaining;
+        // 下家剩余：显式给的优先，未知（0）退回对手最少张数
+        // 保守判定（与旧提示口径一致，不会误送单张）
+        int nextOpponent = context.NextOpponentRemaining > 0
+            ? context.NextOpponentRemaining : opponentMin;
         if (context.Seat.HasValue && context.RemainingCounts != null)
         {
             int seat = context.Seat.Value;
@@ -1739,6 +1917,9 @@ public static class GuandanEngine
                 foreach (int s in new[] { (seat + 1) % 4, (seat + 3) % 4 })
                     if (!finished.Contains(s)) opp.Add(counts[s]);
                 opponentMin = opp.Count > 0 ? MinOf(opp) : 27;
+                int next = (seat + 1) % 4;
+                // 下家已出完则轮次跳过他、直达队友，不构成截胡
+                nextOpponent = finished.Contains(next) ? 27 : counts[next];
             }
             if (context.LastSeat.HasValue)
                 partnerWinning = context.LastSeat.Value == (seat + 2) % 4;
@@ -1748,6 +1929,7 @@ public static class GuandanEngine
             PartnerWinning = partnerWinning,
             PartnerRemaining = partnerRemaining,
             OpponentMin = opponentMin,
+            NextOpponent = nextOpponent,
             ThinkMs = context.ThinkMs,
         };
     }
@@ -1761,40 +1943,60 @@ public static class GuandanEngine
 
     // ---------------------------------------------------------------- 领出/跟牌
 
-    private static List<ICard> FindLeadI(List<ICard> hand, int level, int partnerRemaining)
+    private static List<ICard> FindLeadI(List<ICard> hand, int level,
+        int partnerRemaining, int nextOpponentRemaining = 27)
     {
         Candidates res = CandidatesOf(hand, level);
         if (res.Cands.Count == 0)
             return hand.Count > 0
                 ? new List<ICard> { hand[0] }
                 : new List<ICard>();
-        return LeadFrom(res.Cands, res.Grouped, hand.Count, level, partnerRemaining);
+        return LeadFrom(res.Cands, res.Grouped, hand.Count, level,
+            partnerRemaining, nextOpponentRemaining);
     }
 
-    private static List<ICard> LeadFrom(List<Cand> cands, GroupedTiers grouped,
-        int handSize, int level, int partnerRemaining)
+    private static List<ICard> LeadFrom(List<Cand> allCands, GroupedTiers grouped,
+        int handSize, int level, int partnerRemaining,
+        int nextOpponentRemaining = 27)
     {
+        // 领出默认连对：歧义牌钢板解释不进领出池
+        List<Cand> cands = FilterLeadCandidates(allCands, level);
         List<Cand> finishing = cands.FindAll(c => c.Cards.Count == handSize);
         if (finishing.Count > 0)
             return BestByCost(finishing, grouped, level, false).Cards;
-        if (partnerRemaining > 0 && partnerRemaining <= 2)
+        // 送队友小单张守卫：队友剩 ≤2 且下家剩 1 时不领小单
+        // （下家紧跟出手，会先走完或截胡；队友剩 2 下家剩 1
+        // 正是此情形）。送单也不拆炸弹，与提示同口径；无不
+        // 拆炸弹单张时落到普通领出。
+        if (partnerRemaining > 0 && partnerRemaining <= 2
+            && nextOpponentRemaining != 1)
         {
-            List<Cand> singles = cands.FindAll(c => c.Info.Type == "single");
+            List<Cand> singles = IntactCandidates(
+                cands.FindAll(c => c.Info.Type == "single"),
+                grouped, handSize);
             if (singles.Count > 0)
                 return BestByCost(singles, grouped, level, false).Cards;
         }
-        List<Cand> nonBomb = cands.FindAll(c => !c.Info.IsBomb);
-        List<Cand> pool = nonBomb.Count > 0 ? nonBomb : cands;
+        // 不拆炸弹，与提示领出同口径：非炸弹不拆组优先，其次
+        // 整组炸弹，实在无候选（手牌全在炸弹类列里）才放行原池，
+        // 领出不能不出牌。
+        List<Cand> intact = IntactCandidates(cands, grouped, handSize);
+        List<Cand> nonBomb = intact.FindAll(c => !c.Info.IsBomb);
+        List<Cand> wholeBombs = intact.FindAll(c => c.Info.IsBomb);
+        List<Cand> pool = nonBomb.Count > 0 ? nonBomb
+            : (wholeBombs.Count > 0 ? wholeBombs : cands);
         return BestByCost(pool, grouped, level, true).Cards;
     }
 
-    /// <summary>AI 领出（Swift AI.findLead）：一手走完优先；队友剩 ≤2 张出最小
-    /// 单张送队友；否则成型组合优先、少拆炸弹，不轻易领炸弹。</summary>
+    /// <summary>AI 领出（Swift AI.findLead）：一手走完优先；队友剩 ≤2 张且
+    /// 下家不剩 1 张时出最小单张送队友；否则成型组合优先、不拆
+    /// 炸弹（与提示同口径），不轻易领炸弹。歧义牌领出默认连对。</summary>
     public static List<Card> FindLead(IList<Card> hand, object levelRank,
-        int partnerRemaining = 27)
+        int partnerRemaining = 27, int nextOpponentRemaining = 27)
     {
         int level = LevelToInt(levelRank);
-        return Origs(OrderedI(FindLeadI(ToInternal(hand), level, partnerRemaining), level));
+        return Origs(OrderedI(FindLeadI(ToInternal(hand), level,
+            partnerRemaining, nextOpponentRemaining), level));
     }
 
     private static List<ICard> FindFollowI(List<ICard> hand, ComboInfo last, int level,
@@ -1814,6 +2016,17 @@ public static class GuandanEngine
         List<Cand> finishing = cands.FindAll(c => c.Cards.Count == handSize);
         if (finishing.Count > 0)
             return BestByCost(finishing, grouped, level, false).Cards;
+        // 不拆炸弹，与提示跟牌同口径：拆炸弹拼的管法不进候选；
+        // 只有拆炸弹能管时，残局封堵（对手 ≤2/自己 ≤6/桌面
+        // 炸弹且对手 ≤4）才放行，否则宁可不出、保留炸弹整组。
+        List<Cand> intact = IntactCandidates(cands, grouped, handSize);
+        if (intact.Count == 0)
+        {
+            bool bombWorth = opponentMin <= 2 || handSize <= 6
+                || (last.IsBomb && opponentMin <= 4);
+            if (!bombWorth) return new List<ICard>();
+        }
+        else cands = intact;
         if (partnerWinning)
         {
             if (partnerRemaining <= 10) return new List<ICard>();
@@ -1846,12 +2059,15 @@ public static class GuandanEngine
     {
         int level = LevelToInt(levelRank);
         ComboInfo last = PrevInfo(prev, level);
-        if (last == null)
-            return FindLead(hand, levelRank, ParseContext(context).PartnerRemaining);
         Ctx ctx = ParseContext(context);
+        if (last == null)
+            return FindLead(hand, levelRank, ctx.PartnerRemaining,
+                ctx.NextOpponent);
         List<ICard> picked = FindFollowI(ToInternal(hand), last, level,
             ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
-        return picked.Count > 0 ? Origs(OrderedI(picked, level)) : new List<Card>();
+        return picked.Count > 0
+            ? Origs(OrderedI(picked, level, last.Type))
+            : new List<Card>();
     }
 
     // ---------------------------------------------------------------- 提示
@@ -1863,6 +2079,8 @@ public static class GuandanEngine
             res.Grouped, level);
         if (last != null)
             cands = cands.FindAll(c => CanBeatI(c.Info, last));
+        else
+            cands = FilterLeadCandidates(cands, level);
         if (cands.Count == 0) return new List<List<ICard>>();
         return DedupSorted(cands, res.Grouped, level, last == null);
     }
@@ -1873,13 +2091,16 @@ public static class GuandanEngine
     {
         int level = LevelToInt(levelRank);
         List<List<Card>> outList = new List<List<Card>>();
-        foreach (List<ICard> cs in HintI(ToInternal(hand), PrevInfo(prev, level), level))
-            outList.Add(Origs(OrderedI(cs, level)));
+        ComboInfo last = PrevInfo(prev, level);
+        foreach (List<ICard> cs in HintI(ToInternal(hand), last, level))
+            outList.Add(Origs(OrderedI(cs, level,
+                last == null ? null : last.Type)));
         return outList;
     }
 
     private static HintAdvice HintAdviceI(List<ICard> hand, ComboInfo last, int level,
-        bool partnerWinning, int partnerRemaining, int opponentMin)
+        bool partnerWinning, int partnerRemaining, int opponentMin,
+        int nextOpponent = 27)
     {
         // Combos 先存内部牌，公开 HintAdvice 再换回原 Card（见下方包装）
         List<List<ICard>> combosI = new List<List<ICard>>();
@@ -1890,7 +2111,8 @@ public static class GuandanEngine
         List<Cand> allCands = WithGroupedCandidates(res.Cands, hand,
             grouped, level);
         if (allCands.Count == 0)
-            return MakeAdvice(combosI, passAdvice, note, level);
+            return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
         List<Cand> finishing = allCands.FindAll(c =>
             c.Cards.Count == hand.Count
             && (last == null || CanBeatI(c.Info, last)));
@@ -1901,13 +2123,15 @@ public static class GuandanEngine
             if (beatable.Count == 0)
             {
                 passAdvice = "没有能管住的牌，建议点「不出」";
-                return MakeAdvice(combosI, passAdvice, note, level);
+                return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
             }
             if (finishing.Count == 0 && partnerWinning
                 && partnerRemaining <= 10 && partnerRemaining > 0)
             {
                 passAdvice = "队友正赢，建议点「不出」让队友走";
-                return MakeAdvice(combosI, passAdvice, note, level);
+                return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
             }
             // 提示不拆炸弹：拆炸弹/同花顺/天王炸整组拼出的普通牌型
             // （如 AAA44 拆两个四炸管 QQQKK）不进候选；一手走完除外。
@@ -1922,7 +2146,8 @@ public static class GuandanEngine
             if (breaksBombOnly && !bombWorth)
             {
                 passAdvice = "管牌需拆炸弹，建议点「不出」";
-                return MakeAdvice(combosI, passAdvice, note, level);
+                return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
             }
             List<Cand> usable = breaksBombOnly ? beatable : intact;
             List<Cand> nonBomb = usable.FindAll(c => !c.Info.IsBomb);
@@ -1941,13 +2166,18 @@ public static class GuandanEngine
         }
         else
         {
+            // 领出默认连对：歧义牌钢板解释不进提示池
+            allCands = FilterLeadCandidates(allCands, level);
+            finishing = FilterLeadCandidates(finishing, level);
             if (finishing.Count > 0)
             {
                 combosI = DedupSorted(finishing, grouped, level, false);
                 note = "可以一手出完！";
-                return MakeAdvice(combosI, passAdvice, note, level);
+                return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
             }
-            if (partnerRemaining > 0 && partnerRemaining <= 2 && opponentMin != 1)
+            if (partnerRemaining > 0 && partnerRemaining <= 2
+                && nextOpponent != 1)
             {
                 // 送队友也不拆炸弹：单张/其余候选都先剔除拆炸弹组的
                 List<Cand> singles = allCands.FindAll(c =>
@@ -1961,7 +2191,8 @@ public static class GuandanEngine
                     combosI = DedupSorted(singles, grouped, level, false);
                     combosI.AddRange(DedupSorted(rest, grouped, level, true));
                     note = "队友只剩 " + partnerRemaining + " 张，出小牌送队友";
-                    return MakeAdvice(combosI, passAdvice, note, level);
+                    return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
                 }
                 // 无不拆炸弹的单张可送：落到下面普通领出（整组优先）
             }
@@ -2004,15 +2235,16 @@ public static class GuandanEngine
             combosI = combos;
             if (string.IsNullOrEmpty(note)) note = "可以一手出完！";
         }
-        return MakeAdvice(combosI, passAdvice, note, level);
+        return MakeAdvice(combosI, passAdvice, note, level,
+                last == null ? null : last.Type);
     }
 
     private static HintAdvice MakeAdvice(List<List<ICard>> combosI, string passAdvice,
-        string note, int level)
+        string note, int level, string intentType = null)
     {
         HintAdvice advice = new HintAdvice { PassAdvice = passAdvice, Note = note };
         foreach (List<ICard> cs in combosI)
-            advice.Combos.Add(Origs(OrderedI(cs, level)));
+            advice.Combos.Add(Origs(OrderedI(cs, level, intentType)));
         return advice;
     }
 
@@ -2031,7 +2263,8 @@ public static class GuandanEngine
         int level = LevelToInt(levelRank);
         Ctx ctx = ParseContext(context);
         return HintAdviceI(ToInternal(hand), PrevInfo(prev, level), level,
-            ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
+            ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin,
+            ctx.NextOpponent);
     }
 
     /// <summary>提示第 hintStep 组（连点轮换，超出取模）；无可提示返回空数组。</summary>
@@ -2085,7 +2318,7 @@ public static class GuandanEngine
         else
         {
             baseCards = LeadFrom(allCands, grouped, handI.Count, level,
-                ctx.PartnerRemaining);
+                ctx.PartnerRemaining, ctx.NextOpponent);
         }
 
         Func<Cand, int> baseCost = (c) =>
@@ -2100,7 +2333,8 @@ public static class GuandanEngine
         bool partnerFeed = last == null && baseCards.Count == 1
             && handI.Count > 1
             && ctx.PartnerRemaining >= 1
-            && ctx.PartnerRemaining <= 2;
+            && ctx.PartnerRemaining <= 2
+            && ctx.NextOpponent != 1;
         if (baseCards.Count == 0 || allCands.Count == 0
             || baseCards.Count >= handI.Count || partnerFeed)
         {
@@ -2116,7 +2350,8 @@ public static class GuandanEngine
             return new DecideResult
             {
                 Cards = baseCards.Count > 0
-                    ? Origs(OrderedI(baseCards, level))
+                    ? Origs(OrderedI(baseCards, level,
+                        last == null ? null : last.Type))
                     : new List<Card>(),
                 Evaluated = allCands.Count,
                 Passes = passes0,
@@ -2133,6 +2368,13 @@ public static class GuandanEngine
             return last == null || CanBeatI(c.Info, last);
         });
         if (pool.Count == 0) pool = allCands;
+        // 前瞻池与门槛结论同口径：领出剔歧义钢板解释；不拆
+        // 炸弹（跟牌只有拆炸弹能管且残局放行时门槛已放行，
+        // 此时 intact 为空保留原池；领出无不拆候选时同理）
+        if (last == null) pool = FilterLeadCandidates(pool, level);
+        List<Cand> intactPool = IntactCandidates(pool, grouped,
+            handI.Count);
+        if (intactPool.Count > 0) pool = intactPool;
         // 对手剩 1 张领出不送单张封堵（与 hintAdvice 一致；有其他
         // 非单张可选时才排除单张）
         if (last == null && ctx.OpponentMin == 1)
@@ -2245,7 +2487,8 @@ public static class GuandanEngine
         }
         return new DecideResult
         {
-            Cards = Origs(OrderedI(shortlist[bestIdx].Cards, level)),
+            Cards = Origs(OrderedI(shortlist[bestIdx].Cards, level,
+                last == null ? null : last.Type)),
             Evaluated = allCands.Count,
             Passes = passes,
             ElapsedMs = sw.ElapsedMilliseconds,

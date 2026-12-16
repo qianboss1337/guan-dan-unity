@@ -4129,6 +4129,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             PartnerWinning = lastPlaySeat == partner,
             PartnerRemaining = partnerRemaining,
             OpponentMinRemaining = opponentMin,
+            NextOpponentRemaining = finished.Contains((seat + 1) % 4)
+                ? 27 : hands[(seat + 1) % 4].Count,
         };
     }
 
@@ -4221,12 +4223,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void DoPlay(int seat, List<Card> cards)
     {
-        var info = GuandanEngine.Classify(cards, roundLevel);
+        bool wasBeat = lastPlaySeat >= 0 && lastPlaySeat != seat;
+        // 意图随上家：跟钢板时歧义 6 张按钢板落定，领出默认连对
+        var info = GuandanEngine.ClassifyForPrev(cards,
+            wasBeat ? lastPlayInfo : null, roundLevel);
         if (!info.Valid) return;
         aiThinkingSeat = -1;
         aiHasPending = false;
         firstMarkSeat = -1;
-        bool wasBeat = lastPlaySeat >= 0 && lastPlaySeat != seat;
         int remaining = hands[seat].Count - cards.Count;
         if (info.IsBomb)
         {
@@ -4455,7 +4459,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bool firstHint = hintStep == 0;
         hintStep++;
         SelectCards(pick);
-        var info = GuandanEngine.Classify(pick, roundLevel);
+        var info = GuandanEngine.ClassifyForPrev(pick, prev, roundLevel);
         broadcast = "提示：" + info.Name + "（再点一次提示换一组合）";
         if (advice.Note != "" && firstHint)
             broadcast = advice.Note + " 提示：" + info.Name;

@@ -84,7 +84,11 @@ public partial class Main
             {
                 string tech = System.Runtime.InteropServices.Marshal
                     .PtrToStringAnsi(ptr);
-                if (!string.IsNullOrEmpty(tech)) return tech;
+                // 原生层未知制式返回空串；这里再白名单兜底，
+                // 未知一律「流量」，不误报 2G
+                if (tech == "5G" || tech == "4G" || tech == "3G"
+                    || tech == "2G")
+                    return tech;
             }
 #elif UNITY_ANDROID && !UNITY_EDITOR
             if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(
@@ -119,6 +123,7 @@ public partial class Main
                 // 5G NSA 时 getDataNetworkType 常报 LTE，真实制式看
                 // TelephonyDisplayInfo override（3/4/5 都是 5G），
                 // GuandanRadioTech.java 注册监听缓存，读不到退回原判定
+                int type = -1;
                 try
                 {
                     using (var radio = new AndroidJavaClass(
@@ -127,16 +132,33 @@ public partial class Main
                     {
                         int ov = radio.CallStatic<int>(
                             "getOverrideType", activity);
+                        // override: 3/4/5 = NR 系 5G；
+                        // 1=LTE_CA、2=LTE_ADVANCED_PRO 是 4G
                         if (ov == 3 || ov == 4 || ov == 5)
                             return "5G";
+                        if (ov == 1 || ov == 2) return "4G";
+                        // 按默认数据卡读制式（双卡不取错卡）
+                        type = radio.CallStatic<int>(
+                            "getDataNetworkType", activity);
                     }
                 }
                 catch (System.Exception) { }
-                int type = tm.Call<int>("getDataNetworkType");
+                if (type < 0) type = tm.Call<int>("getDataNetworkType");
+                // TelephonyManager NETWORK_TYPE_* 全映射：
+                // 20 NR=5G；13 LTE/19 LTE_CA=4G；
+                // 3 UMTS/5,6,12 EVDO/8 HSDPA/9 HSUPA/10 HSPA/
+                // 14 EHRPD/15 HSPAP/17 TD_SCDMA=3G；
+                // 1 GPRS/2 EDGE/4 CDMA/7 1xRTT/11 IDEN/16 GSM=2G；
+                // 0 UNKNOWN/18 IWLAN/其余未知 = 流量，不兜底 2G
                 if (type == 20) return "5G";
-                if (type == 13) return "4G";
-                if (type >= 3 && type <= 12) return "3G";
-                if (type > 0) return "2G";
+                if (type == 13 || type == 19) return "4G";
+                if (type == 3 || type == 5 || type == 6 || type == 8
+                    || type == 9 || type == 10 || type == 12
+                    || type == 14 || type == 15 || type == 17)
+                    return "3G";
+                if (type == 1 || type == 2 || type == 4 || type == 7
+                    || type == 11 || type == 16)
+                    return "2G";
             }
 #endif
         }
@@ -181,9 +203,79 @@ public partial class Main
     private static Texture2D EmojiTex(string emoji)
     {
         if (string.IsNullOrEmpty(emoji)) return null;
-        int code = char.ConvertToUtf32(emoji, 0);
+        // 异常 emote（孤立代理字符等）不能崩：ConvertToUtf32
+        // 对孤立高代理会抛异常，先校验代理对再转换
+        int code;
+        if (char.IsHighSurrogate(emoji[0]))
+        {
+            if (emoji.Length < 2 || !char.IsLowSurrogate(emoji[1]))
+                return null;
+            code = char.ConvertToUtf32(emoji[0], emoji[1]);
+        }
+        else if (char.IsLowSurrogate(emoji[0]))
+        {
+            return null;
+        }
+        else
+        {
+            code = emoji[0];
+        }
         return Resources.Load<Texture2D>(
             "emoji_" + code.ToString("x"));
+    }
+
+    // 昵称/房名首字安全截取：emoji 代理对整取（Substring(0,1)
+    // 会截出孤立代理字符显示豆腐块）、带变体选择符/肤色/ZWJ
+    // 组合的整串取完；空串或首字孤立代理返回 fallback。
+    // 头像首字调用点（Main.LanUi.cs 两处 Substring(0,1)）应改用本方法。
+    private static string SafeFirstChar(string text, string fallback)
+    {
+        if (string.IsNullOrEmpty(text)) return fallback;
+        int len = 0;
+        while (len < text.Length)
+        {
+            char c = text[len];
+            int unit;
+            if (char.IsHighSurrogate(c))
+            {
+                if (len + 1 >= text.Length
+                    || !char.IsLowSurrogate(text[len + 1]))
+                    return len == 0 ? fallback : text.Substring(0, len);
+                unit = 2;
+            }
+            else if (char.IsLowSurrogate(c))
+            {
+                return len == 0 ? fallback : text.Substring(0, len);
+            }
+            else unit = 1;
+            len += unit;
+            // 跟随的变体选择符/肤色修饰符并入同一字
+            while (len < text.Length)
+            {
+                if (text[len] == '\uFE0F') { len++; continue; }
+                if (len + 1 < text.Length
+                    && char.IsHighSurrogate(text[len])
+                    && char.IsLowSurrogate(text[len + 1]))
+                {
+                    int cp = char.ConvertToUtf32(text[len], text[len + 1]);
+                    if (cp >= 0x1F3FB && cp <= 0x1F3FF)
+                    {
+                        len += 2;
+                        continue;
+                    }
+                }
+                break;
+            }
+            // ZWJ 连接的下一字并入（如家庭 emoji）
+            if (len < text.Length && text[len] == '\u200D'
+                && len + 1 < text.Length)
+            {
+                len++;
+                continue;
+            }
+            break;
+        }
+        return len > 0 ? text.Substring(0, len) : fallback;
     }
 
     private Text EmojiLabel(Transform parent, string emoji, float cx,
@@ -874,9 +966,10 @@ public partial class Main
     // ------------------------------------------------------------ 更新检测
     // 多源并行查 version-unity.json，取最高版本判定。
     // 2026-12-14 实测 jsDelivr 分支缓存会返回旧版本号（V1.0 检
-    // 测不到 V1.1），故某源返回的版本不高于当前版时不能直接判
-    // 定「已是最新」，必须等其余源也回来、取最高版本再判定；
-    // 任一源已高于当前版则立即判定弹窗并中止其余请求。
+    // 测不到 V1.1），故不能先到先得：必须等全部源回来（或
+    // 各自 6 秒硬超时）、取最高版本再判定，先回的源报 V1.6、
+    // 后回的源报 V1.7 时以 V1.7 为准。同版本取源序靠前者
+    // （服务器优先）。代价是手动检查最坏等满 6 秒。
     // 2026-12-15 朋友 V1.1 手动检查一直「检查中」：旧版两源串
     // 行、各 15 秒超时、全失败再重试 3 轮，最坏要等近 3 分钟，
     // 且 raw.githubusercontent 国内常连不上。现改为多源并行
@@ -908,6 +1001,33 @@ public partial class Main
         "https://ghfast.top/https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
         "https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
     };
+    // 下载/手动下载域名白名单（更新源下发的 apk/ipa/url 字段
+    // 逐个校验，不在名单内一律丢弃退回拼装地址，防版本文件
+    // 被篡改后把用户引到任意站点下包）：
+    //   qian.baqian.space / 42.194.194.77  Hayden 服务器
+    //   github.com / raw.githubusercontent.com /
+    //   objects.githubusercontent.com /
+    //   release-assets.githubusercontent.com  GitHub 系
+    //   cdn/fastly/gcore.jsdelivr.net、cdn.statically.io、
+    //   ghfast.top  现有镜像源域名
+    // 协议只认 https；唯一例外 42.194.194.77 可 http（IP 直连
+    // 无证书，安卓安装有签名校验兜底）。
+    private static readonly string[] UpdateHostWhitelist =
+    {
+        "qian.baqian.space",
+        "42.194.194.77",
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "cdn.jsdelivr.net",
+        "fastly.jsdelivr.net",
+        "gcore.jsdelivr.net",
+        "cdn.statically.io",
+        "ghfast.top",
+    };
+    private const long UpdatePkgMinBytes = 10L * 1024 * 1024;
+    private const long UpdatePkgMaxBytes = 512L * 1024 * 1024;
     private const float UpdateTimeout = 6f; // 单源硬超时（秒）
     private static readonly float[] UpdateRetryDelays = { 5f, 15f };
     private const string UpdateFallbackUrl =
@@ -924,6 +1044,8 @@ public partial class Main
     private string updateUrl = "";
     private string updateApkUrl = "";
     private string updateIpaUrl = "";
+    private string updateApkSha256 = ""; // 版本文件下发才校验
+    private string updateIpaSha256 = "";
     private bool updateDownloading;
     private float updateDlProgress; // 0..1，-1 表示未知总量
     private string updateDlStatus = "";
@@ -938,6 +1060,7 @@ public partial class Main
     private readonly List<UnityWebRequest> updateActiveReqs =
         new List<UnityWebRequest>();
     private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
+    private int updateBestSourceIdx = int.MaxValue; // 同版本取源序靠前
     private float updateRetryWait = -1f;
     private string updateStatus = ""; // checking / latest / failed / newer
     private double updateLastStart;   // Time.realtimeSinceStartup
@@ -955,8 +1078,10 @@ public partial class Main
         public string version;
         public string notes;
         public string url;
-        public string apk; // 安卓包直链（应用内下载）
-        public string ipa; // iOS 包直链（应用内下载存文件）
+        public string apk; // 安卓包直链（应用内下载，可相对路径）
+        public string ipa; // iOS 包直链（应用内下载存文件，可相对路径）
+        public string apk_sha256; // 可选：下发则下载后强校验
+        public string ipa_sha256;
         public string tag_name; // 兼容 GitHub API 格式字段（仅解析，不请求）
         public string body;
         public string html_url;
@@ -1079,25 +1204,29 @@ public partial class Main
         StartUpdateRound();
     }
 
-    // 一轮并行查询：各源同时发，谁先报新版谁赢；全回来取最高
+    // 一轮并行查询：各源同时发，等全部回来（或各自超时）取
+    // 最高版本判定，不先到先得；同版本取源序靠前者
     private void StartUpdateRound()
     {
         updateGen++;
         int gen = updateGen;
         updateBestData = null;
+        updateBestSourceIdx = int.MaxValue;
         updatePendingSources = UpdateSources.Length;
         updateInflight = true;
         string stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             .ToString();
-        foreach (string src in UpdateSources)
+        for (int i = 0; i < UpdateSources.Length; i++)
         {
             // 加时间戳防 CDN/中间缓存返回旧版本（jsDelivr 分支
             // 缓存忽略参数，靠多源取最高兜底）
-            StartCoroutine(UpdateRequestRoutine(gen, src + "?t=" + stamp));
+            StartCoroutine(UpdateRequestRoutine(gen, i,
+                UpdateSources[i] + "?t=" + stamp));
         }
     }
 
-    private IEnumerator UpdateRequestRoutine(int gen, string url)
+    private IEnumerator UpdateRequestRoutine(int gen, int sourceIdx,
+        string url)
     {
         string text = null;
         var req = UnityWebRequest.Get(url);
@@ -1135,25 +1264,19 @@ public partial class Main
             try { data = JsonUtility.FromJson<UpdateVersionData>(text); }
             catch (Exception) { data = null; }
         }
-        if (data != null && ParseUpdateTag(data) != "")
+        // 只认格式合法的 tag（非法 tag 的源数据整份丢弃，
+        // 不计入判定）；不先到先得，全部源回来后取最高版
+        if (data != null && IsValidUpdateTag(ParseUpdateTag(data)))
         {
             string tag = ParseUpdateTag(data);
-            if (IsNewerVersion(tag))
+            int cmp = updateBestData == null ? 1
+                : CompareVersions(tag, ParseUpdateTag(updateBestData));
+            if (cmp > 0 || (cmp == 0
+                && sourceIdx < updateBestSourceIdx))
             {
-                // 已确认有新版，立即判定并中止其余源
-                updateGen++;
-                foreach (var r in updateActiveReqs) r.Abort();
-                updateActiveReqs.Clear();
-                updateInflight = false;
-                updateBestData = null;
-                HandleUpdateData(data);
-                yield break;
-            }
-            // 不高于当前版：可能是该源缓存的旧数据，先记下，
-            // 等其余源回来取最高版本再判定
-            if (updateBestData == null ||
-                CompareVersions(tag, ParseUpdateTag(updateBestData)) > 0)
                 updateBestData = data;
+                updateBestSourceIdx = sourceIdx;
+            }
         }
         updatePendingSources--;
         if (updatePendingSources > 0) yield break;
@@ -1195,6 +1318,70 @@ public partial class Main
         return tag.Trim();
     }
 
+    // tag 格式：V<数字>(.<数字>){1,3}，如 V1.5 / V1.5.1。
+    // tag 会拼进下载 URL 与本地文件名，不合格式一律拒绝，
+    // 防 ../ 路径穿越与任意字符串注入。
+    private static bool IsValidUpdateTag(string tag)
+    {
+        if (string.IsNullOrEmpty(tag) || tag.Length > 16) return false;
+        if (tag[0] != 'V' && tag[0] != 'v') return false;
+        string[] parts = tag.Substring(1).Split('.');
+        if (parts.Length < 2 || parts.Length > 4) return false;
+        foreach (string part in parts)
+        {
+            if (part.Length == 0 || part.Length > 4) return false;
+            foreach (char c in part)
+                if (!char.IsDigit(c)) return false;
+        }
+        return true;
+    }
+
+    // 更新源下发的链接规范化 + 白名单校验。相对直链
+    // （/download/V1.6/YiQiLaiGuanDan.apk 或 download/...）
+    // 按 Hayden 服务器域名补全为绝对 URL；协议相对
+    // （//host/...）补 https。校验不过返回 ""，调用方退回
+    // 拼装地址/兜底地址。
+    private static string NormalizeUpdateUrl(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        string url = raw.Trim();
+        // scheme 式注入（javascript: 等冒号在首个斜杠前）直接拒绝
+        int colon = url.IndexOf(':');
+        int slash = url.IndexOf('/');
+        if (colon >= 0 && (slash < 0 || colon < slash)
+            && !url.Contains("://"))
+            return "";
+        if (url.StartsWith("//")) url = "https:" + url;
+        else if (url.StartsWith("/"))
+            url = "https://qian.baqian.space" + url;
+        else if (!url.Contains("://"))
+            url = "https://qian.baqian.space/"
+                + url.TrimStart('/');
+        Uri uri;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return "";
+        string host = uri.Host.ToLowerInvariant();
+        bool hostOk = false;
+        foreach (string h in UpdateHostWhitelist)
+            if (host == h) { hostOk = true; break; }
+        if (!hostOk) return "";
+        if (uri.Scheme == "https") return uri.AbsoluteUri;
+        // 唯一 http 例外：服务器 IP 直连（无证书）
+        if (uri.Scheme == "http" && host == "42.194.194.77")
+            return uri.AbsoluteUri;
+        return "";
+    }
+
+    private static string NormalizeSha256(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        string v = raw.Trim().ToLowerInvariant();
+        if (v.Length != 64) return "";
+        foreach (char c in v)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                return "";
+        return v;
+    }
+
     private void HandleUpdateData(UpdateVersionData data)
     {
         string tag = ParseUpdateTag(data);
@@ -1204,16 +1391,22 @@ public partial class Main
             updateTag = tag;
             updateNotes = (!string.IsNullOrEmpty(data.notes)
                 ? data.notes : (data.body ?? "")).Trim();
-            updateUrl = (!string.IsNullOrEmpty(data.url)
-                ? data.url : (data.html_url ?? "")).Trim();
-            // 应用内下载直链：版本文件给了就用，没给按 Release
-            // 附件固定地址拼（附件名固定 YiQiLaiGuanDan.apk/.ipa）
+            // 下发链接逐个规范化+白名单校验，相对直链补全为
+            // 绝对 URL；校验不过退回拼装/兜底地址
+            updateUrl = NormalizeUpdateUrl(
+                !string.IsNullOrEmpty(data.url)
+                    ? data.url : (data.html_url ?? ""));
+            if (updateUrl == "") updateUrl = UpdateFallbackUrl;
             string dlBase = "https://github.com/qianboss1337/" +
                 "guan-dan-unity/releases/download/" + tag + "/";
-            updateApkUrl = (!string.IsNullOrEmpty(data.apk)
-                ? data.apk : dlBase + "YiQiLaiGuanDan.apk").Trim();
-            updateIpaUrl = (!string.IsNullOrEmpty(data.ipa)
-                ? data.ipa : dlBase + "YiQiLaiGuanDan.ipa").Trim();
+            updateApkUrl = NormalizeUpdateUrl(data.apk);
+            if (updateApkUrl == "")
+                updateApkUrl = dlBase + "YiQiLaiGuanDan.apk";
+            updateIpaUrl = NormalizeUpdateUrl(data.ipa);
+            if (updateIpaUrl == "")
+                updateIpaUrl = dlBase + "YiQiLaiGuanDan.ipa";
+            updateApkSha256 = NormalizeSha256(data.apk_sha256);
+            updateIpaSha256 = NormalizeSha256(data.ipa_sha256);
             updateStatus = "newer";
             // 有新版每次冷启动都弹；本次启动内已弹过则回前台
             // 重查不重复弹，手动检查照样弹
@@ -1249,20 +1442,86 @@ public partial class Main
     {
         string ext = Application.platform ==
             RuntimePlatform.Android ? ".apk" : ".ipa";
-        return System.IO.Path.Combine(Application.persistentDataPath,
-            "YiQiLaiGuanDan-" + updateTag + ext);
+        // tag 已过格式校验；这里再兜底，非法 tag 不拼进文件名
+        // （防 ../ 路径穿越写到持久目录外）
+        string safeTag = IsValidUpdateTag(updateTag) ? updateTag : "update";
+        string name = "YiQiLaiGuanDan-" + safeTag + ext;
+        string path = System.IO.Path.Combine(
+            Application.persistentDataPath, name);
+        // 双保险：最终文件名必须与预期一致、目录必须是持久目录
+        if (System.IO.Path.GetFileName(path) != name)
+            path = System.IO.Path.Combine(
+                Application.persistentDataPath,
+                "YiQiLaiGuanDan-update" + ext);
+        return path;
+    }
+
+    private string UpdateExpectedSha256()
+    {
+        return Application.platform == RuntimePlatform.Android
+            ? updateApkSha256 : updateIpaSha256;
+    }
+
+    // 更新包完整性校验：大小区间 + ZIP 魔数（APK/IPA 都是
+    // ZIP，PK\x03\x04）+ 版本文件下发了 sha256 时强校验。
+    // 校验不过的包一律删除，不复用坏缓存。
+    private bool ValidateUpdatePackage(string path)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(path)) return false;
+            long len = new System.IO.FileInfo(path).Length;
+            if (len < UpdatePkgMinBytes || len > UpdatePkgMaxBytes)
+                return false;
+            using (var fs = System.IO.File.OpenRead(path))
+            {
+                byte[] magic = new byte[4];
+                if (fs.Read(magic, 0, 4) != 4) return false;
+                if (magic[0] != (byte)'P' || magic[1] != (byte)'K'
+                    || magic[2] != 3 || magic[3] != 4)
+                    return false;
+            }
+            string expected = UpdateExpectedSha256();
+            if (!string.IsNullOrEmpty(expected))
+            {
+                using (var fs = System.IO.File.OpenRead(path))
+                using (var sha = System.Security.Cryptography
+                           .SHA256.Create())
+                {
+                    byte[] hash = sha.ComputeHash(fs);
+                    var sb = new System.Text.StringBuilder();
+                    foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                    if (sb.ToString() != expected) return false;
+                }
+            }
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
+
+    private static void DeleteUpdatePackage(string path)
+    {
+        try
+        {
+            if (System.IO.File.Exists(path))
+                System.IO.File.Delete(path);
+        }
+        catch (Exception) { }
     }
 
     private void StartUpdateDownload()
     {
         if (updateDownloading) return;
         string path = UpdatePackagePath();
-        // 已下好的包直接装/提示，不重复下载
-        if (System.IO.File.Exists(path) &&
-            new System.IO.FileInfo(path).Length > 10 * 1024 * 1024)
+        // 已下好的包校验通过才复用；坏包删掉重新下，不复用
+        if (System.IO.File.Exists(path))
         {
-            FinishUpdateDownload(path);
-            return;
+            if (ValidateUpdatePackage(path))
+            {
+                FinishUpdateDownload(path);
+                return;
+            }
+            DeleteUpdatePackage(path);
         }
         string primary = Application.platform ==
             RuntimePlatform.Android ? updateApkUrl : updateIpaUrl;
@@ -1314,6 +1573,11 @@ public partial class Main
             float lastUi = 0f;
             while (!op.isDone)
             {
+                if (req.downloadedBytes > (ulong)UpdatePkgMaxBytes)
+                {
+                    req.Abort(); // 超包大小上限，防塞满磁盘
+                    break;
+                }
                 if (req.downloadedBytes != lastBytes)
                 {
                     lastBytes = req.downloadedBytes;
@@ -1342,13 +1606,10 @@ public partial class Main
                 yield return null;
             ok = op.isDone &&
                 req.result == UnityWebRequest.Result.Success &&
-                System.IO.File.Exists(path) &&
-                new System.IO.FileInfo(path).Length > 10 * 1024 * 1024;
+                ValidateUpdatePackage(path);
             req.Dispose();
-            if (!ok && System.IO.File.Exists(path))
-            {
-                try { System.IO.File.Delete(path); } catch (Exception) { }
-            }
+            // 失败/校验不过的包立即删除，换源重下，不留坏缓存
+            if (!ok) DeleteUpdatePackage(path);
         }
         updateDownloading = false;
         if (ok)
@@ -1393,7 +1654,10 @@ public partial class Main
         BuildUpdatePrompt();
         if (!AndroidInstallApk(path))
         {
-            updateDlStatus = "打开安装失败，请用手动下载";
+            // 安装拉起失败：删缓存包，下次重新下载，
+            // 不复用可能已损坏的包反复失败
+            DeleteUpdatePackage(path);
+            updateDlStatus = "打开安装失败，请重试下载或用手动下载";
             BuildUpdatePrompt();
         }
 #elif UNITY_IOS && !UNITY_EDITOR
@@ -1561,6 +1825,8 @@ public partial class Main
             }
             if (c == 0xFE0F || (c >= 0x2600 && c <= 0x27BF))
                 continue;
+            // 孤立代理字符直接丢弃，不带进 UI 文本
+            if (char.IsSurrogate(txt[i])) continue;
             sb.Append(txt[i]);
         }
         return sb.ToString();
@@ -1571,16 +1837,29 @@ public partial class Main
     {
         var lines = new List<string>();
         string cur = "";
-        foreach (char c in txt)
+        // 按码点单元走，代理对不拆到两行（孤立代理跳过）
+        for (int i = 0; i < txt.Length; i++)
         {
-            if (cur != "" && MeasureText(cur + c, size) > maxW)
+            string unit;
+            if (char.IsHighSurrogate(txt[i]) && i + 1 < txt.Length
+                && char.IsLowSurrogate(txt[i + 1]))
+            {
+                unit = txt.Substring(i, 2);
+                i++;
+            }
+            else if (char.IsSurrogate(txt[i]))
+            {
+                continue;
+            }
+            else unit = txt[i].ToString();
+            if (cur != "" && MeasureText(cur + unit, size) > maxW)
             {
                 lines.Add(cur);
-                cur = c.ToString();
+                cur = unit;
             }
             else
             {
-                cur += c;
+                cur += unit;
             }
         }
         if (cur != "") lines.Add(cur);

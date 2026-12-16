@@ -120,6 +120,10 @@ public partial class Main : IGuandanNetGame
     private InputField lanPwdInput;
     private string lanPwdText = "";
     private string lanPwdPromptCode = "";
+    private int lanOnlineRoomsPage; // 在线房间列表分页（每页 2 行）
+    private int lanBadPwdSeenSeq;   // 已处理的 bad_password 序号
+    private readonly string[] lanTableComboType =
+        new string[4]; // 房主侧各座桌面牌型（含钢板意图）
     private static Sprite lanCrownSprite;
     // 附近房间发现页状态
     private bool lanManualOpen;          // 手动 IP 输入展开
@@ -257,8 +261,19 @@ public partial class Main : IGuandanNetGame
         if (lanSound != null) lanSound.Speak(seat, key);
     }
 
+    // 清人物语音队列（跨局/跨房/回房间）：Sound 无公开清队列
+    // 接口，借 SetSfx(false) 清队列+停当前条，再按设置恢复。
+    // 协调者若给 Sound 加 ClearVoiceQueue() 可替换本实现。
+    private void LanClearVoiceQueue()
+    {
+        if (lanSound == null) return;
+        lanSound.SetSfx(false);
+        LanSyncSound();
+    }
+
     private void LanResetNet()
     {
+        LanClearVoiceQueue();
         lanLobbyPinnedInGame = false;
         lanInviteOn = false;
         lanSettingsOpen = false;
@@ -339,8 +354,15 @@ public partial class Main : IGuandanNetGame
             return LanDealNoShuffle(level);
         List<List<Card>> best = null;
         double bestScore = double.MaxValue;
-        for (int trial = 0; trial < 200; trial++)
+        // 试发上限 120 + 时间预算约 6ms（至少试 24 次）：
+        // 快设备试满保质量，慢设备到时即停不卡主线程；
+        // 均衡度取已试中的最优，质量随试次单调不降。
+        float dealDeadline = Time.realtimeSinceStartup + 0.006f;
+        for (int trial = 0; trial < 120; trial++)
         {
+            if (trial >= 24 && (trial & 7) == 0
+                && Time.realtimeSinceStartup > dealDeadline)
+                break;
             var hands = GuandanEngine.Deal(level);
             var scores = new double[4];
             for (int seat = 0; seat < 4; seat++)
@@ -369,6 +391,7 @@ public partial class Main : IGuandanNetGame
     private static double LanHandPowerScore(List<Card> hand, int level)
     {
         double score = 0;
+        string levelText = GuandanEngine.RankText(level);
         var byRank = new Dictionary<string, int>();
         foreach (var c in hand)
         {
@@ -380,7 +403,7 @@ public partial class Main : IGuandanNetGame
                 byRank.TryGetValue(c.Rank, out n);
                 byRank[c.Rank] = n + 1;
                 if (c.Rank == "A") score += 3;
-                else if (c.Rank == GuandanEngine.RankText(level))
+                else if (c.Rank == levelText)
                     score += 2;
             }
         }
@@ -459,7 +482,10 @@ public partial class Main : IGuandanNetGame
     // 模拟炸弹约 1.9 组/手、同花顺不低于随机。服务器同规则。
     private List<List<Card>> LanDealNoShuffle(int level)
     {
+        // 收牌堆一次性消费：用过即清，同一堆不重复发第二局
+        // （重开/改发牌类型再切回也不会复用旧堆）
         List<Card> pile = lanLastCollect;
+        lanLastCollect = null;
         if (pile == null || pile.Count != 108)
             pile = LanSimulateCollectPile(level);
         if (pile.Count != 108) // 兜底：牌堆异常退回随机发牌
@@ -1008,6 +1034,10 @@ public partial class Main : IGuandanNetGame
             NavyBtn(overlayLayer, "离开房间", cx + 95f, by, 170f, 44f,
                 false, 16, () => LanActivate("lan_leave"));
         }
+        // 邀请观战开关以 lan 广播状态为准（客人侧 inviteSeats
+        // 同步后按钮跟随，不只靠本地 lanInviteOn）
+        if (lan.MySeat >= 0 && lan.State != "idle")
+            lanInviteOn = lan.InviteSpectatorOn(lan.MySeat);
         if (!lan.InGame && lan.Settings.Spectate == "first"
             && (lan.State == "hosting"
                 || (lan.State == "guest" && !lan.IsSpectator))
@@ -1187,15 +1217,26 @@ public partial class Main : IGuandanNetGame
             Label(overlayLayer, "让朋友先创建房间，或在下面输房间号加入",
                 14, WithA(subBlue, 0.7f), joinCx, 243f, 460, 22);
         }
-        int oshown = Mathf.Min(2, orooms.Count);
+        // 分页显示全部房间（每页 2 行照现有行高，活跃序已
+        // 在 Lan.cs 排好）；页码越界自动钳回
+        const int onlinePageSize = 2;
+        int onlinePages = Mathf.Max(1,
+            (orooms.Count + onlinePageSize - 1) / onlinePageSize);
+        if (lanOnlineRoomsPage >= onlinePages)
+            lanOnlineRoomsPage = onlinePages - 1;
+        if (lanOnlineRoomsPage < 0) lanOnlineRoomsPage = 0;
+        int oStart = lanOnlineRoomsPage * onlinePageSize;
+        int oshown = Mathf.Min(onlinePageSize,
+            orooms.Count - oStart);
         for (int i = 0; i < oshown; i++)
         {
-            string code = orooms[i].Code;
-            int peers = orooms[i].Players;
-            string roomName = orooms[i].Name;
-            bool locked = orooms[i].Locked;
-            string roomState = orooms[i].Started ? " · 对局中"
-                : orooms[i].Seats >= 4 ? " · 已满" : "";
+            string code = orooms[oStart + i].Code;
+            int peers = orooms[oStart + i].Players;
+            string roomName = orooms[oStart + i].Name;
+            bool locked = orooms[oStart + i].Locked;
+            string roomState = orooms[oStart + i].Started
+                ? " · 对局中"
+                : orooms[oStart + i].Seats >= 4 ? " · 已满" : "";
             float ry = 198f + i * 62f;
             Panel(overlayLayer, joinCx, ry, 450f, 54f,
                 WithA(Color.white, 0.09f), true, false, 16f);
@@ -1204,7 +1245,7 @@ public partial class Main : IGuandanNetGame
             LanEllipse(468f, ry, 38f, 38f,
                 LanRoomAvatarColor(roomName != "" ? roomName : code));
             Label(overlayLayer,
-                roomName != "" ? roomName.Substring(0, 1) : "房",
+                SafeFirstChar(roomName, "房"),
                 18, Color.white, 468f, ry + 1f, 38, 26);
             LabelLeft(overlayLayer,
                 roomName != "" ? roomName + "的房间" : "房间 " + code,
@@ -1231,10 +1272,34 @@ public partial class Main : IGuandanNetGame
                     else lan.JoinOnlineRoom(code);
                 }, true);
         }
-        if (orooms.Count > oshown)
-            Label(overlayLayer, "还有 " + (orooms.Count - oshown)
-                + " 个房间", 13, WithA(subBlue, 0.75f), joinCx, 322f,
-                300, 20);
+        if (orooms.Count > onlinePageSize)
+        {
+            LanPillBtn(joinCx - 150f, 322f, 92f, 30f, "‹ 上一页",
+                Color.white, WithA(Color.white, 0.10f),
+                WithA(Color.white, 0.35f), 15, () =>
+                {
+                    LanCaptureInputs();
+                    LanClick();
+                    if (lanOnlineRoomsPage > 0)
+                        lanOnlineRoomsPage--;
+                    BuildLanLobby();
+                }, lanOnlineRoomsPage > 0);
+            Label(overlayLayer,
+                "第 " + (lanOnlineRoomsPage + 1) + "/"
+                    + onlinePages + " 页 · 共 " + orooms.Count
+                    + " 个房间",
+                13, WithA(subBlue, 0.85f), joinCx, 322f, 200, 20);
+            LanPillBtn(joinCx + 150f, 322f, 92f, 30f, "下一页 ›",
+                Color.white, WithA(Color.white, 0.10f),
+                WithA(Color.white, 0.35f), 15, () =>
+                {
+                    LanCaptureInputs();
+                    LanClick();
+                    if (lanOnlineRoomsPage < onlinePages - 1)
+                        lanOnlineRoomsPage++;
+                    BuildLanLobby();
+                }, lanOnlineRoomsPage < onlinePages - 1);
+        }
         lanCodeInput = LanMakeInput(590f, 362f, 280f, 46f,
             "6 位房间号", lanCodeText, 6, 21f, true,
             v => lanCodeText = v);
@@ -1535,6 +1600,9 @@ public partial class Main : IGuandanNetGame
             lanCustomInput = LanMakeInput(660f, 320f, 130f, 34f,
                 "输入数字", lanCustomText, 3, 15f, true,
                 v => lanCustomText = v);
+            LabelLeft(overlayLayer,
+                d.RuleMode == "rounds" ? "填 1-99" : "填 1-600",
+                12, WithA(subBlue, 0.75f), 735f, 320f);
         }
 
         LanSettingRow(500f, 128f, "观战",
@@ -1638,8 +1706,7 @@ public partial class Main : IGuandanNetGame
             ? LanRoomAvatarColor(room.Name)
             : new Color(0.39f, 0.45f, 0.55f);
         LanEllipse(458f, cy, 40f, 40f, avatarColor);
-        string initial = room.Name.Length > 0
-            ? room.Name.Substring(0, 1) : "玩";
+        string initial = SafeFirstChar(room.Name, "玩");
         Label(overlayLayer, initial, 20, Color.white, 458f, cy + 1f,
             40, 28);
         LabelLeft(overlayLayer, room.Name + "的房间", 22,
@@ -2224,7 +2291,16 @@ public partial class Main : IGuandanNetGame
                 lan.CreateRoom();
                 break;
             case "lan_open_settings":
-                // 进房改设置时草稿先同步当前房间设置
+                // 先查状态：已进房且不是可改设置的房主不开页，
+                // 不动 lanDraft/Settings
+                if (lan.State != "idle"
+                    && !LanEditingRoomSettings())
+                {
+                    lan.ErrorText = "只有房主在开局前能改房间设置";
+                    BuildLanLobby();
+                    break;
+                }
+                lan.ErrorText = "";
                 if (LanEditingRoomSettings())
                     lanDraft = lan.Settings.Clone();
                 lanSettingsOpen = true;
@@ -2232,20 +2308,44 @@ public partial class Main : IGuandanNetGame
                 break;
             case "lan_create_confirm":
             {
-                int customVal;
-                if (int.TryParse((lanCustomText ?? "").Trim(),
-                        out customVal))
+                // 先查状态再改任何 Settings/草稿：进房后身份
+                // 已变（非房主/已开局）直接拒绝，不落草稿
+                bool editingRoom = LanEditingRoomSettings();
+                if (lan.State != "idle" && !editingRoom)
                 {
-                    if (lanDraft.RuleMode == "rounds"
-                        && lanDraft.Rounds != 3 && lanDraft.Rounds != 6
-                        && lanDraft.Rounds != 9)
-                        lanDraft.Rounds = customVal;
-                    if (lanDraft.RuleMode == "time"
-                        && lanDraft.Minutes != 30 && lanDraft.Minutes != 60)
-                        lanDraft.Minutes = customVal;
+                    lanSettingsOpen = false;
+                    lan.ErrorText = "只有房主在开局前能改房间设置";
+                    BuildLanLobby();
+                    break;
                 }
+                // 自定义局数/分钟非法输入明确提示，不静默钳值
+                bool customRounds = lanDraft.RuleMode == "rounds"
+                    && lanDraft.Rounds != 3 && lanDraft.Rounds != 6
+                    && lanDraft.Rounds != 9;
+                bool customMinutes = lanDraft.RuleMode == "time"
+                    && lanDraft.Minutes != 30
+                    && lanDraft.Minutes != 60;
+                if (customRounds || customMinutes)
+                {
+                    int customVal;
+                    bool parsed = int.TryParse(
+                        (lanCustomText ?? "").Trim(), out customVal);
+                    int maxVal = customRounds ? 99 : 600;
+                    if (!parsed || customVal < 1
+                        || customVal > maxVal)
+                    {
+                        lan.ErrorText = customRounds
+                            ? "自定义局数填 1-99 的数字"
+                            : "自定义分钟填 1-600 的数字";
+                        BuildLanLobby();
+                        break;
+                    }
+                    if (customRounds) lanDraft.Rounds = customVal;
+                    else lanDraft.Minutes = customVal;
+                }
+                lan.ErrorText = "";
                 lanDraft.Sanitize();
-                if (LanEditingRoomSettings())
+                if (editingRoom)
                 {
                     // 在线发服务器同步全房；局域网房主本地改并
                     // 大厅广播（客人 lobby 消息套用新设置）
@@ -2360,16 +2460,41 @@ public partial class Main : IGuandanNetGame
         return netSelftestFast && lan != null && lan.SelftestRunning;
     }
 
+    private bool LanAnyInputFocused()
+    {
+        return (lanNickInput != null && lanNickInput.isFocused)
+            || (lanIpInput != null && lanIpInput.isFocused)
+            || (lanCodeInput != null && lanCodeInput.isFocused)
+            || (lanPwdInput != null && lanPwdInput.isFocused)
+            || (lanRoomPwdInput != null
+                && lanRoomPwdInput.isFocused)
+            || (lanCustomInput != null && lanCustomInput.isFocused);
+    }
+
     public void NetLobbyChanged()
     {
         if (overlay != "lan") return;
-        // 在线入口页自动刷新房间列表时，用户正输昵称/房间号/
-        // 密码就暂缓重建（重建会丢输入焦点），失焦后 LanUpdate
-        // 补建；列表数据本身已更新，不影响按房间号加入
-        if (lanOnlineMode && lan != null && lan.State == "idle"
-            && ((lanNickInput != null && lanNickInput.isFocused)
-                || (lanCodeInput != null && lanCodeInput.isFocused)
-                || (lanPwdInput != null && lanPwdInput.isFocused)))
+        // 手动输已锁房号密码不对：弹密码框重试（不只靠列表
+        // locked 标记，手动输号同样覆盖）
+        if (lan != null && lan.BadPasswordSeq != lanBadPwdSeenSeq)
+        {
+            lanBadPwdSeenSeq = lan.BadPasswordSeq;
+            if (lan.BadPasswordCode != "")
+            {
+                lanOnlineMode = true;
+                lanCodeText = lan.BadPasswordCode;
+                lanPwdPromptCode = lan.BadPasswordCode;
+                lanPwdText = "";
+                BuildLanLobby();
+                return;
+            }
+        }
+        // 入口页（附近房间/在线/设置）刷新重建时，用户正输
+        // 昵称/IP/房间号/密码/自定义数字就暂缓重建（重建会
+        // 丢输入焦点与光标），失焦后 LanUpdate 补建；数据
+        // 本身已更新，不影响加入
+        if (lan != null && lan.State == "idle"
+            && LanAnyInputFocused())
         {
             lanLobbyRebuildPending = true;
             return;
@@ -2384,6 +2509,7 @@ public partial class Main : IGuandanNetGame
         Dictionary<int, string> aiNames, Dictionary<int, string> aiAvatars)
     {
         netSelftestFast = selftest;
+        LanClearVoiceQueue();
         pendingGuestSnapshot = null;
         lanGuestDealWait = false;
         netRole = "host";
@@ -2509,7 +2635,8 @@ public partial class Main : IGuandanNetGame
     }
 
     // 客人出牌意图（照 main.gd _net_remote_play），返回错误文案
-    public string NetRemotePlay(int seat, List<int> cardIds)
+    public string NetRemotePlay(int seat, List<int> cardIds,
+        string intentType = "")
     {
         if (netRole != "host" || (phase != "my" && phase != "ai"))
             return "现在不能出牌";
@@ -2530,10 +2657,16 @@ public partial class Main : IGuandanNetGame
                 cards.Add(card);
             }
         if (cards.Count == 0) return "手牌数据不对";
-        var info = GuandanEngine.Classify(cards, roundLevel);
-        if (!info.Valid) return "这不是合法牌型";
+        // 意图牌型：客人跟钢板带 intentType=trioSeq 时按钢板
+        // 判定；不带/非法意图按默认（连对）兼容旧客户端
+        string intent = intentType == "trioSeq"
+            || intentType == "pairSeq" ? intentType : "";
+        var info = GuandanEngine.ClassifyWithIntent(
+            cards, roundLevel, intent);
+        if (info == null || !info.Valid) return "这不是合法牌型";
         if (lastPlaySeat >= 0 && lastPlaySeat != seat
-            && !GuandanEngine.CanBeat(cards, lastPlayInfo, roundLevel))
+            && !GuandanEngine.CanBeatWithIntent(cards,
+                lastPlayInfo, roundLevel, intent))
             return "管不住上家的" + (lastPlayInfo != null
                 ? lastPlayInfo.Name : "");
         DoPlay(seat, cards);
@@ -2929,6 +3062,7 @@ public partial class Main : IGuandanNetGame
         lanSettlementPending = false;
         lastNetEvent = null;
         recentNetVoices.Clear();
+        LanClearVoiceQueue();
         netTrusteeSeats.Clear();
         netManualTrusteeSeats.Clear();
         netDisconnectedSeats.Clear();
@@ -2983,6 +3117,7 @@ public partial class Main : IGuandanNetGame
             tablePlays.Add(new Dictionary<string, object>
             {
                 { "seat", s }, { "cardIds", ids },
+                { "comboType", lanTableComboType[s] ?? "" },
             });
         }
         var handIds = new List<object>();
@@ -3042,6 +3177,8 @@ public partial class Main : IGuandanNetGame
             foreach (var c in playedCards[lastPlaySeat])
                 lids.Add(c.Id.HasValue ? c.Id.Value : -1);
             snap["lastPlayIds"] = lids;
+            snap["lastPlayType"] =
+                lanTableComboType[lastPlaySeat] ?? "";
         }
         if (settlementInfo != null) snap["settlement"] = settlementInfo;
         if (lastNetEvent != null) snap["event"] = lastNetEvent;
@@ -3150,6 +3287,9 @@ public partial class Main : IGuandanNetGame
         lanSettlementPending = false;
         lanAlarmSeats.Clear();
         lanGreetPending = true;
+        LanClearVoiceQueue(); // 上一局排队语音不带到新局
+        for (int seat = 0; seat < 4; seat++)
+            lanTableComboType[seat] = null;
         LanNetBroadcast();
     }
 
@@ -3251,11 +3391,38 @@ public partial class Main : IGuandanNetGame
     private bool LanGuestSendPlay(List<Card> cards)
     {
         if (netRole != "guest" || lan == null) return false;
+        // 歧义牌型意图：6 张既可连对又可钢板时，跟上家钢板
+        // 按钢板意图发送并本地按钢板校验；领出/跟连对默认
+        // 连对不带字段、不弹选择。Engine 约定入口：
+        // ClassifyWithIntent(cards, level, intentType) 与
+        // CanBeatWithIntent(cards, prev, level, intentType)。
+        string intent = "";
+        if (cards != null && cards.Count == 6
+            && lastPlaySeat >= 0 && lastPlaySeat != 0
+            && lastPlayInfo != null
+            && lastPlayInfo.Type == "trioSeq")
+        {
+            var asTrio = GuandanEngine.ClassifyWithIntent(
+                cards, roundLevel, "trioSeq");
+            if (asTrio != null && asTrio.Valid)
+            {
+                intent = "trioSeq";
+                if (!GuandanEngine.CanBeatWithIntent(cards,
+                        lastPlayInfo, roundLevel, intent))
+                {
+                    SndError();
+                    broadcast = "管不住 " + names[lastPlaySeat]
+                        + " 的钢板，换大一点的牌或点「不出」";
+                    RefreshStatic();
+                    return true; // 已拦截，不发意图
+                }
+            }
+        }
         LanClick();
         var ids = new List<int>();
         foreach (var c in cards)
             if (c.Id.HasValue) ids.Add(c.Id.Value);
-        lan.GuestSendPlay(ids);
+        lan.GuestSendPlay(ids, intent);
         return true;
     }
 
@@ -3286,7 +3453,7 @@ public partial class Main : IGuandanNetGame
 
     // ------------------------------------------------------------ 事件/语音/气泡
     private void LanRecordEvent(string kind, int seat, List<Card> cards,
-        string bubble)
+        string bubble, string comboType = "")
     {
         if (netRole != "host") return;
         netEventSeq++;
@@ -3298,6 +3465,7 @@ public partial class Main : IGuandanNetGame
         {
             { "seq", netEventSeq }, { "kind", kind }, { "seat", seat },
             { "cardIds", ids }, { "bubble", bubble },
+            { "comboType", comboType ?? "" },
         };
     }
 
@@ -3420,6 +3588,19 @@ public partial class Main : IGuandanNetGame
     private void LanOnPlay(int seat, List<Card> cards, ComboInfo info)
     {
         if (info == null || cards == null) return;
+        // 跟钢板出歧义 6 张：DoPlay 默认判连对，这里按钢板
+        // 意图重判，语音/气泡/桌面牌型/事件都按钢板走
+        if (cards.Count == 6 && lastPlaySeat >= 0
+            && lastPlaySeat != seat && lastPlayInfo != null
+            && lastPlayInfo.Type == "trioSeq"
+            && info.Type == "pairSeq")
+        {
+            var asTrio = GuandanEngine.ClassifyWithIntent(
+                cards, roundLevel, "trioSeq");
+            if (asTrio != null && asTrio.Valid) info = asTrio;
+        }
+        if (seat >= 0 && seat < 4)
+            lanTableComboType[seat] = info.Type;
         // 不洗牌收牌记录：打出的牌按出牌顺序进收牌堆（组内
         // 顺序即打出顺序）。只本地权威路径走到这里（单机/局
         // 域网房主 DoPlay，含远程真人 NetRemotePlay 转 DoPlay
@@ -3507,7 +3688,7 @@ public partial class Main : IGuandanNetGame
             LanSyncSound();
             if (lanSound != null) lanSound.Alarm();
         }
-        LanRecordEvent("play", seat, cards, bubble);
+        LanRecordEvent("play", seat, cards, bubble, info.Type);
     }
 
     // DoPass 钩子：照 main.gd _do_pass 的不出台词池（同座位不连说同一句）
@@ -3665,6 +3846,9 @@ public partial class Main : IGuandanNetGame
         bool bypassDealHold)
     {
         if (snap == null) return;
+        // 整帧范围校验，非法丢弃不套用（Lan.cs 同步校验，
+        // 这里防 pending/合成帧等其它入口）
+        if (!GuandanLan.ValidateSnapshot(snap)) return;
         if (!bypassDealHold)
         {
             float elapsed = Time.realtimeSinceStartup - guestDealStartedAt;
@@ -3793,7 +3977,8 @@ public partial class Main : IGuandanNetGame
                         Id = GuandanJson.GetInt(d, "id", 0),
                         Nickname = GuandanJson.GetString(
                             d, "name", "观战者"),
-                        View = GuandanJson.GetInt(d, "view", 0),
+                        View = Mathf.Clamp(
+                            GuandanJson.GetInt(d, "view", 0), 0, 3),
                     });
                 }
                 lan.SpectatorCount = lan.Spectators.Count;
@@ -3850,6 +4035,11 @@ public partial class Main : IGuandanNetGame
         }
 
         string snapPhase = GuandanJson.GetString(snap, "phase", "playing");
+        // 剩张警报跨过判定用：套用前各家张数
+        var prevCounts = new int[4];
+        for (int local = 0; local < 4; local++)
+            prevCounts[local] = local < hands.Count
+                ? hands[local].Count : 0;
         int snapDealSeq = GuandanJson.GetInt(snap, "dealSeq", -1);
         bool newDeal = snapDealSeq != guestDealSeq;
         if (newDeal)
@@ -3861,6 +4051,7 @@ public partial class Main : IGuandanNetGame
             trustee = false;
             guestAlarmSeats.Clear();
             lanAlarmSeats.Clear();
+            LanClearVoiceQueue(); // 跨局清上一局排队语音
             dealT = 0f;
             dealCountShown = -1;
             dealHandShown = false;
@@ -3922,8 +4113,13 @@ public partial class Main : IGuandanNetGame
                     LanSnapGet(tp, "cardIds")));
                 playedCards[local] = cs;
                 passFlag[local] = cs.Count == 0;
-                comboName[local] = cs.Count > 0
-                    ? GuandanEngine.Classify(cs, roundLevel).Name : "";
+                string tpType = GuandanJson.GetString(
+                    tp, "comboType", "");
+                var tpInfo = cs.Count > 0
+                    ? GuandanEngine.ClassifyWithIntent(cs,
+                        roundLevel, tpType) : null;
+                comboName[local] = tpInfo != null
+                    ? tpInfo.Name : "";
             }
         var lastIds = LanParseIntList(LanSnapGet(snap, "lastPlayIds"));
         int snapLastSeat = GuandanJson.GetInt(snap, "lastPlaySeat", -1);
@@ -3931,7 +4127,11 @@ public partial class Main : IGuandanNetGame
         {
             var cs = cardsOf(lastIds);
             lastPlaySeat = rot(snapLastSeat);
-            lastPlayInfo = GuandanEngine.Classify(cs, roundLevel);
+            // 上家牌型意图随快照下发（lastPlayType），歧义
+            // 6 张按钢板/连对原意判定；缺失按默认连对兼容
+            lastPlayInfo = GuandanEngine.ClassifyWithIntent(cs,
+                roundLevel, GuandanJson.GetString(
+                    snap, "lastPlayType", ""));
         }
         else
         {
@@ -4078,7 +4278,9 @@ public partial class Main : IGuandanNetGame
             if (seq > 0 && seq > guestLastVoiceSeq)
             {
                 guestLastVoiceSeq = seq;
-                int local = rot(GuandanJson.GetInt(v, "seat", 0));
+                int voiceSeat = GuandanJson.GetInt(v, "seat", -1);
+                int local = voiceSeat >= 0 && voiceSeat <= 3
+                    ? rot(voiceSeat) : -1;
                 string voiceKey = LanMapServerVoiceKey(
                     GuandanJson.GetString(v, "key", ""));
                 LanSyncSound();
@@ -4101,8 +4303,10 @@ public partial class Main : IGuandanNetGame
             {
                 var cs = cardsOf(LanParseIntList(
                     LanSnapGet(ev, "cardIds")));
-                var info = GuandanEngine.Classify(cs, roundLevel);
-                if (info.Valid)
+                var info = GuandanEngine.ClassifyWithIntent(cs,
+                    roundLevel, GuandanJson.GetString(
+                        ev, "comboType", ""));
+                if (info != null && info.Valid)
                 {
                     // 客人只出牌声+炸弹声，震动由 Bomb() 内部带一次
                     LanPlayComboSound(info, cs.Count, true);
@@ -4117,11 +4321,14 @@ public partial class Main : IGuandanNetGame
             }
         }
 
-        // 剩 10 张警报
+        // 剩 10 张警报：跨过判定（11->9 等跳过 10 也响，
+        // 与房主侧 LanOnPlay 一致），每局每家一次
         if (snapPhase == "playing")
         {
             for (int local = 0; local < 4; local++)
-                if (hands[local].Count == 10
+                if (prevCounts[local] > 10
+                    && hands[local].Count <= 10
+                    && hands[local].Count > 0
                     && !guestAlarmSeats.Contains(local))
                 {
                     guestAlarmSeats.Add(local);
@@ -4168,6 +4375,8 @@ public partial class Main : IGuandanNetGame
         if (string.IsNullOrEmpty(key)) return "";
         switch (key)
         {
+            case "pDW": case "tDW": return "sDW";
+            case "pXW": case "tXW": return "sXW";
             case "full": return "sandaier";
             case "straight": return "shunzi";
             case "pairseq": return "liandui";
@@ -4182,8 +4391,10 @@ public partial class Main : IGuandanNetGame
             int face;
             if (int.TryParse(key.Substring(1), out face))
             {
-                if (face == 99) return key[0] + "XW";
-                if (face == 100) return key[0] + "DW";
+                // 王牌只有单张语音键 sXW/sDW：对王/三王同样
+                // 映射到它，pXW/tDW 等键不存在会被静默丢弃
+                if (face == 99) return "sXW";
+                if (face == 100) return "sDW";
                 if (face >= 2 && face <= 14)
                     return key[0] + GuandanEngine.RankText(face);
                 return "";
@@ -4196,18 +4407,23 @@ public partial class Main : IGuandanNetGame
     private void LanGuestSettlementStrings(
         Dictionary<string, object> info, int r)
     {
+        if (info == null || r < 0 || r > 3) return;
         bool win = GuandanJson.GetInt(info, "winTeam", 0) == r % 2;
         string[] rankNames = { "头游", "二游", "三游", "末游" };
         string rankLine = "";
         var fin = LanParseIntList(LanSnapGet(info, "finished"));
+        var finSeen = new HashSet<int>();
         for (int i = 0; i < fin.Count && i < 4; i++)
         {
+            if (fin[i] < 0 || fin[i] > 3 || !finSeen.Add(fin[i]))
+                continue; // 非法/重复座位跳过不崩
             int local = (fin[i] - r + 4) % 4;
             rankLine += rankNames[i] + " " + names[local]
                 + (local % 2 == 0 ? "（我方）" : "（对方）");
             if (i < 3) rankLine += " · ";
         }
-        int bombN = GuandanJson.GetInt(info, "bombCount", 0);
+        int bombN = Mathf.Clamp(
+            GuandanJson.GetInt(info, "bombCount", 0), 0, 20);
         int mult = Mathf.Min(32, (int)Mathf.Pow(2f, bombN));
         if (GuandanJson.GetBool(info, "matchWin", false))
         {
@@ -4274,13 +4490,14 @@ public partial class Main : IGuandanNetGame
                 lanOnlineRoomsT = 0f;
                 lan.RefreshOnlineRooms();
             }
-            if (lanLobbyRebuildPending
-                && (lanNickInput == null || !lanNickInput.isFocused)
-                && (lanCodeInput == null || !lanCodeInput.isFocused)
-                && (lanPwdInput == null || !lanPwdInput.isFocused))
-                BuildLanLobby();
         }
         else lanOnlineRoomsT = 0f;
+        // 输入中暂缓的大厅重建：失焦后补建（附近房间页昵称
+        // 输入同样覆盖，不只在线页）
+        if (lanLobbyRebuildPending && overlay == "lan"
+            && lan != null && lan.State == "idle"
+            && !LanAnyInputFocused())
+            BuildLanLobby();
         // 附近房间页：刷新图标搜索时旋转（点刷新加速），绿点呼吸
         if (overlay == "lan" && lan != null && lan.DiscoveryActive)
         {

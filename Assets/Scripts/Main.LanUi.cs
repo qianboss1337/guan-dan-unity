@@ -173,6 +173,9 @@ public partial class Main : IGuandanNetGame
     private void LanClick()
     {
         LanSyncSound();
+        // 网页版声音要用户手势解锁：联机按钮点击就是手势，
+        // 不解锁人物语音不预加载、整局没声音
+        if (lanSound != null) lanSound.StartBgm();
         if (lanSound != null) lanSound.Click();
     }
 

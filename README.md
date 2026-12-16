@@ -7,24 +7,25 @@
 <p align="center">作者：qian<br>Author: qian</p>
 
 <p align="center">
-  <b>在 iPhone 上打掼蛋。</b>单机 AI 对局与同 WiFi 局域网联机，
+  <b>iPhone、安卓、网页都能打掼蛋。</b>单机 AI 对局、同 WiFi 局域网联机、跨网络在线联机，
   两副牌、逢人配、炸弹、进贡还贡、升级打 A，规则完整，真随机洗牌不控牌。
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.3-blue?logo=github" alt="最新版本 V1.3">
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.3"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%2038MB-brightgreen" alt="下载 IPA 38MB"></a>
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.4-blue?logo=github" alt="最新版本 V1.4">
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.4"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
   <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-orange" alt="许可证 GPL-3.0">
-  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone-purple" alt="平台 iPhone">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone%20%2F%20Android%20%2F%20Web-purple" alt="平台 iPhone / Android / Web">
   <a href="https://t.me/qianboss1337"><img src="https://img.shields.io/badge/Telegram-%40qianboss1337-26A5E4?logo=telegram&logoColor=white" alt="Telegram @qianboss1337"></a>
   <a href="https://discord.com/users/690141142372581427"><img src="https://img.shields.io/badge/Discord-Q1an-5865F2?logo=discord&logoColor=white" alt="Discord Q1an"></a>
 </p>
 
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.3"><b>下载 App</b></a> ·
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.4"><b>下载 App</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·
   <a href="#更新日志">更新日志</a>
@@ -36,7 +37,8 @@
 
 - **快速开始**：只打一副牌，打完立即结算，轻松短局。
 - **完整对局**：升级打 A，进贡、还贡、抗贡、接风全有，经典长局。
-- **局域网联机**：同 WiFi 建房，分享 IP:端口给朋友加入；空座可手动加 AI 补位，真人可点准备，座位满房主开局；掉线自动托管代打，重连回来继续打。联机固定完整对局。
+- **在线联机**：输 6 位房间号跨网络对战，也可从在线房间列表点「加入」直接进房；支持房间密码、观战、快捷表情/短语，断线自动托管、重连回来继续打。iPhone、安卓、网页版房间互通。
+- **局域网联机**：同 WiFi 建房，附近房间自动发现点「加入」直连，也可手动输入 IP:端口；空座可手动加 AI 补位，真人可点准备，座位满房主开局；掉线自动托管代打，重连回来继续打。联机固定完整对局。
 
 出牌逆时针，下家在右手边。每回合 15 秒倒计时，无牌可管会自动提示。
 
@@ -47,14 +49,20 @@
 - 🌀 **漂浮牌**：首页 9 张漂浮牌随机飘动、可拖动，按住金色光晕高亮，金色粒子在牌后拖尾。
 - 🃏 **8 套椭圆牌桌**：皇家深蓝、翡翠竹韵、朱砂祥云、紫夜星河、黑金曜石、青花瓷韵、丝绒酒红、深海听涛，设置里切换并记住。
 - 👥 **AI 头像随机**：男 4 女 4 共 8 个真人头像，每局随机抽取不重复，名字和语音跟性别匹配。
-- 🔊 **真人语音**：424 条人物语音播报牌型，炸弹报具体张数，还有唢呐锣鼓 BGM，静音开关下也能出声。
+- 🔊 **真人语音**：424 条人物语音播报牌型，炸弹报具体张数，还有唢呐锣鼓 BGM；背景音乐 / 音效 / 人物语音音量可分别调节。
 - 📳 **原生轻触感震动**：按钮轻触、炸弹更强，设置里可关。
 - ⚡ **120 帧**：iPhone 高刷屏满帧运行，发牌动画流畅不掉帧。
-- 🔔 **新版本检测**：打开游戏自动检查，有新版弹窗提示，一键去下载；设置里也可手动检查。
+- 🔔 **应用内更新**：打开游戏自动检查新版，弹窗可直接「下载更新」或「手动下载」；安卓下载完自动安装，iOS 存到「文件」；设置里也可手动检查。
 - 🧭 **启动往左转**：打开自动横屏，灵动岛在左，左右自由翻转；支持 iOS 游戏模式。
-- 🔋 状态栏显示真实时间、电量、网络状态和帧率。
+- 🔋 状态栏显示真实时间、电量、网络状态、帧率和联机延迟。
 
 ## 更新日志
+
+### V1.4
+● 更新弹窗新增「下载更新 / 手动下载」
+● 安卓下载完自动安装，iOS 存到「文件」
+● 新增在线联机，输房间号跨网络对战
+● 状态栏新增联机延迟显示
 
 ### V1.3
 - 🔊 新增音量自定义调节
@@ -72,19 +80,19 @@
 
 ## 说明
 
-- iOS 版为未签名 IPA（约 38 MB），需侧载安装；网页版已上线，安卓版后续推出。
+- iOS 版为未签名 IPA（约 39 MB），需侧载安装；安卓版为 APK（约 47 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩。
 - 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
 - 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战。
-- 更新检测查 Unity 版自己的 `version-unity.json`，不做游戏内热更新。
-- 本仓库为公开仓库；局域网双机联机等以真机实测为准。
+- 更新检测多源并行查 Unity 版自己的 `version-unity.json`，取最高版本弹窗；不做游戏内热更新。
+- 本仓库为公开仓库；联机等功能以真机实测为准。
 
 ## 开发
 
-- 引擎：Unity 6.3 LTS（6000.3.30f1），uGUI 界面，Bundle ID `com.qianboss1337.yiqilaiguandan.unity`。
-- 结构：`Assets/Scripts/Main.cs` 首页、牌桌、设置、规则等主界面，`Main.Extras.cs` 启动动画、漂浮牌、下雪、状态栏、更新检测，`Main.Input.cs` 滑动选牌，`Main.LanUi.cs` 联机界面，`Engine.cs` 规则，`Ai.cs` AI，`Lan.cs` 局域网联机，`Sound.cs` 声音、语音与震动。
-- iOS 原生插件在 `Assets/Plugins/iOS/`（音频会话、轻触感震动）；打包入口 `Assets/Editor/BuildiOS.cs`，Info.plist 后处理 `Assets/Editor/iOSPostProcess.cs`。
+- 引擎：Unity 6.3 LTS（6000.3.30f1），uGUI 界面，Bundle ID `com.qianboss1337.yiqilaiguandan.unity`，安卓包名与 iOS Bundle ID 一致。
+- 结构：`Assets/Scripts/Main.cs` 首页、牌桌、设置、规则等主界面，`Main.Extras.cs` 启动动画、漂浮牌、下雪、状态栏、更新检测，`Main.Input.cs` 滑动选牌，`Main.LanUi.cs` 联机界面，`Engine.cs` 规则，`Ai.cs` AI，`Lan.cs` 局域网与在线联机，`Sound.cs` 声音、语音与震动。
+- iOS 原生插件在 `Assets/Plugins/iOS/`（音频会话、轻触感震动）；打包入口 `Assets/Editor/BuildiOS.cs`、`BuildAndroid.cs`，Info.plist 后处理 `Assets/Editor/iOSPostProcess.cs`。
 - 仓库中二进制素材以 `.b64` 文本存放，打包时由 workflow 解码还原。
-- 打包：GitHub Actions 手动运行 `build-ios` workflow（macOS 运行器），用仓库 Secrets `UNITY_EMAIL` / `UNITY_PASSWORD` 在线激活 Unity Personal，导出 Xcode 工程后未签名打包为 `YiQiLaiGuanDan.ipa`。Secrets 只填在仓库设置里，不要写进代码。
+- 打包：GitHub Actions 手动运行 `build-ios`（macOS 运行器）、`build-android`（Linux 运行器）或 `build-webgl` workflow，用仓库 Secrets `UNITY_EMAIL` / `UNITY_PASSWORD` 在线激活 Unity Personal；安卓签名钥匙加密存放，口令只放 Secrets。Secrets 只填在仓库设置里，不要写进代码。
 
 ## 许可
 

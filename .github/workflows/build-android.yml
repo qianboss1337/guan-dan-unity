@@ -9,11 +9,29 @@ on:
           - arm
           - x86_64
         default: arm
+      version:
+        description: '版本（current=当前 main，V1.0/V1.1/V1.2=旧版本补安卓包）'
+        type: choice
+        options:
+          - current
+          - V1.0
+          - V1.1
+          - V1.2
+        default: current
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version == 'current' && 'main' || inputs.version }}
+          fetch-depth: 0
+      - name: Overlay Android adaptation for old versions
+        if: inputs.version != 'current'
+        run: |
+          git fetch origin main
+          git checkout origin/main -- Assets/Editor/BuildAndroid.cs Assets/Editor/AndroidPostProcess.cs Assets/Editor/iOSPostProcess.cs Packages/manifest.json ci/android-keystore.enc.b64 ci/android-backport.py
+          python3 ci/android-backport.py
       - name: Decode binary assets
         run: |
           for f in Assets/Resources/*.b64; do
@@ -56,6 +74,8 @@ jobs:
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
+          GUANDAN_VERSION: ${{ inputs.version == 'current' && '1.3' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
+          GUANDAN_VERSION_CODE: ${{ inputs.version == 'current' && '130' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:

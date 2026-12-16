@@ -32,7 +32,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
-#if UNITY_IOS && !UNITY_EDITOR
+#if (UNITY_IOS || UNITY_WEBGL) && !UNITY_EDITOR
 using System.Runtime.InteropServices;
 #endif
 using UnityEngine;
@@ -61,6 +61,19 @@ public class GuandanSound : MonoBehaviour
     bool _bgmLoadRequested;
     bool _bgmWasPlayingBeforeFocusLoss;
     bool _appInBackground; // 后台状态机，Focus/Pause 重复回调幂等
+    // WebGL 专用：切后台后置位，回前台/下一次点击强制重播 BGM。
+    // iOS Safari 切后台会把 AudioContext 置 interrupted，此时
+    // AudioSource.isPlaying 可能仍为 true 却无声，靠 isPlaying
+    // 判断「要不要恢复」不可靠，必须无条件 Stop+Play 一次。
+    bool _webglBgmNeedsResume;
+    float _webglWatchdogAt; // Update 看门狗节流（realtime）
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+    // Assets/Plugins/WebGL/CopyText.jslib：resume AudioContext
+    // 并挂 visibilitychange/pageshow/focus/手势监听。
+    [DllImport("__Internal")]
+    static extern void YiQiLaiGuanDanResumeAudio();
+#endif
 
     readonly Dictionary<string, AudioClip> _clipCache = new Dictionary<string, AudioClip>();
     readonly Dictionary<string, AudioSource[]> _pools = new Dictionary<string, AudioSource[]>();
@@ -154,7 +167,66 @@ public class GuandanSound : MonoBehaviour
         // 每帧最多做一件重活：先推进语音分帧解析，其次预热一种音效
         if (_voiceState == 1) VoiceParseStep();
         else if (_prewarmQueue.Count > 0) ClipFor(_prewarmQueue.Dequeue());
+#if UNITY_WEBGL && !UNITY_EDITOR
+        WebglAudioWatchdog();
+#endif
     }
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+    // WebGL 声音看门狗（1 秒一次）：不依赖 Focus/Pause 回调是否
+    // 触发、顺序是否正常。只要在前台、BGM 开、已手势解锁，就保证
+    // AudioListener 没被暂停、BGM 在播；切后台回来后第一次巡检
+    // 强制 Stop+Play（isPlaying=true 但上下文 interrupted 时也救）。
+    void WebglAudioWatchdog()
+    {
+        if (Time.realtimeSinceStartup < _webglWatchdogAt) return;
+        _webglWatchdogAt = Time.realtimeSinceStartup + 1f;
+        if (!Application.isFocused) return; // 还在后台，别偷播
+        // 回前台回调若丢了，_appInBackground 会卡 true 挡住一切
+        // 恢复路径；能跑 Update 且 isFocused 就是已回前台，纠正它。
+        if (_appInBackground)
+        {
+            _appInBackground = false;
+            _webglBgmNeedsResume = true;
+        }
+        if (AudioListener.pause) AudioListener.pause = false;
+        if (!BgmOn || !_gestureUnlocked || _bgmClip == null) return;
+        EnsurePlayers();
+        if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
+        if (_webglBgmNeedsResume)
+        {
+            _webglBgmNeedsResume = false;
+            YiQiLaiGuanDanResumeAudio();
+            _bgmPlayer.Stop();
+            _bgmPlayer.Play();
+        }
+        else if (!_bgmPlayer.isPlaying)
+        {
+            YiQiLaiGuanDanResumeAudio();
+            _bgmPlayer.Play();
+        }
+    }
+
+    // WebGL 强制恢复：回前台/任意点击（手势内 resume 成功率最高）
+    // 调用。BgmOn 且已解锁就无条件重播，不看 wasPlaying/isPlaying。
+    void WebglForceResumeBgm()
+    {
+        if (!Application.isFocused) { _webglBgmNeedsResume = true; return; }
+        _appInBackground = false;
+        if (AudioListener.pause) AudioListener.pause = false;
+        YiQiLaiGuanDanResumeAudio();
+        if (!BgmOn || !_gestureUnlocked || _bgmClip == null)
+        {
+            _webglBgmNeedsResume = BgmOn; // clip 还没加载完，看门狗补
+            return;
+        }
+        EnsurePlayers();
+        if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
+        _webglBgmNeedsResume = false;
+        _bgmPlayer.Stop();
+        _bgmPlayer.Play();
+    }
+#endif
 
     void OnApplicationFocus(bool hasFocus)
     {
@@ -168,26 +240,34 @@ public class GuandanSound : MonoBehaviour
             _appInBackground = true;
             _bgmWasPlayingBeforeFocusLoss = _bgmPlayer != null && _bgmPlayer.isPlaying;
             if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.Pause();
+#if UNITY_WEBGL && !UNITY_EDITOR
+            // 不管切后台前 isPlaying 是真是假（浏览器可能先把
+            // 上下文 interrupted 再回调，此时 isPlaying 已 false），
+            // 回前台都强制重播。
+            _webglBgmNeedsResume = true;
+#endif
         }
         else
         {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            // WebGL 不要求状态翻转：失焦回调可能没来（页面直接被
+            // 冻结），此时 _appInBackground=false，旧逻辑直接 return
+            // 永不恢复。只要收到回前台且 BGM 开+已解锁就强制重播；
+            // Focus/Pause 双回调重复重播只是从头播，无害。
+            if (_webglBgmNeedsResume || _appInBackground)
+                WebglForceResumeBgm();
+            _bgmWasPlayingBeforeFocusLoss = false;
+#else
             if (!_appInBackground) return;
             _appInBackground = false;
             if (BgmOn && _bgmPlayer != null)
             {
-                if (_bgmWasPlayingBeforeFocusLoss)
-                {
-#if UNITY_WEBGL && !UNITY_EDITOR
-                    _bgmPlayer.Stop();
-                    _bgmPlayer.Play();
-#else
-                    _bgmPlayer.UnPause();
-#endif
-                }
+                if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.UnPause();
                 // 后台期间才加载完/才打开开关的，回到前台补开播
                 else MaybeStartBgm();
             }
             _bgmWasPlayingBeforeFocusLoss = false;
+#endif
         }
     }
 
@@ -205,6 +285,7 @@ public class GuandanSound : MonoBehaviour
         else
         {
             _bgmWasPlayingBeforeFocusLoss = false;
+            _webglBgmNeedsResume = false; // 用户关了，看门狗别再补播
             if (_bgmPlayer.isPlaying) _bgmPlayer.Pause();
         }
     }
@@ -215,6 +296,19 @@ public class GuandanSound : MonoBehaviour
     {
         _gestureUnlocked = true;
         EnsurePlayers();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 本方法由任意点击/联机按钮调用（手势内）。切后台回来后
+        // 第一次点击：上下文 resume 在手势内成功率最高，且此时
+        // isPlaying 可能为 true 却无声，必须强制 Stop+Play，
+        // 不能只走 MaybeStartBgm 的「没在播才播」。
+        if (_webglBgmNeedsResume || _appInBackground)
+        {
+            WebglForceResumeBgm();
+            PreloadVoice();
+            return;
+        }
+        if (AudioListener.pause) AudioListener.pause = false;
+#endif
         MaybeStartBgm();
         PreloadVoice();
     }
@@ -365,6 +459,13 @@ public class GuandanSound : MonoBehaviour
     {
         if (!SfxOn) return;
         EnsurePlayers();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 首页等按钮只播点击音、不走 StartBgm：切后台回来后第一次
+        // 任意音效触发（多在点击手势内）顺带强制恢复 BGM+上下文。
+        if (_webglBgmNeedsResume || _appInBackground)
+            WebglForceResumeBgm();
+        else if (AudioListener.pause) AudioListener.pause = false;
+#endif
         var clip = ClipFor(clipName);
         if (clip == null) return;
         AudioSource[] pool;

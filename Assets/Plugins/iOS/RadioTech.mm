@@ -3,7 +3,6 @@
 extern "C" const char* GuandanRadioTech() {
     static char buf[8] = {0};
     buf[0] = 0;
-    @try {
         Class cls = NSClassFromString(@"CTTelephonyNetworkInfo");
         if (!cls) return buf;
         id info = [[cls alloc] init];
@@ -21,6 +20,5 @@ extern "C" const char* GuandanRadioTech() {
         else if ([tech containsString:@"WCDMA"] || [tech containsString:@"HSDPA"] || [tech containsString:@"HSUPA"] || [tech containsString:@"CDMAEVDO"] || [tech containsString:@"eHRPD"]) r = "3G";
         else if (tech.length > 0) r = "2G";
         strncpy(buf, r, sizeof(buf) - 1);
-    } @catch (NSException* e) { buf[0] = 0; }
     return buf;
 }

@@ -442,6 +442,13 @@ public static class GuandanJson
         try { return (int)Convert.ToInt64(v); } catch (Exception) { return def; }
     }
 
+    public static long GetLong(Dictionary<string, object> d, string key, long def)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return def;
+        try { return Convert.ToInt64(v); } catch (Exception) { return def; }
+    }
+
     public static bool GetBool(Dictionary<string, object> d, string key, bool def)
     {
         object v;
@@ -453,7 +460,7 @@ public class GuandanLan : MonoBehaviour
 {
     public const int BasePort = 39127;
     public const int DiscoveryPort = 39177; // 附近房间 UDP 发现端口
-    public const float HeartbeatSec = 5.0f;
+    public const float HeartbeatSec = 2f;
     public const float DeadSec = 20.0f;
     public const int MaxLineBytes = 1024 * 1024;
 #if UNITY_ANDROID
@@ -894,6 +901,7 @@ public class GuandanLan : MonoBehaviour
     public bool MyReady;
     public bool InGame;
     public string StatusText = "";
+    public int LatencyMs = -1; // 最近一次 ping 往返毫秒，-1 未测
     public string ErrorText = "";
     public string HostAddress = "";
     public List<string> HostCandidates = new List<string>();
@@ -1497,8 +1505,19 @@ public class GuandanLan : MonoBehaviour
                 c.Close();
                 break;
             case "ping":
-                c.SendMsg(new Dictionary<string, object> { { "type", "pong" } });
+                c.SendMsg(new Dictionary<string, object>
+                {
+                    { "type", "pong" },
+                    { "t", GuandanJson.GetLong(msg, "t", 0) },
+                });
                 break;
+            case "pong":
+            {
+                long t = GuandanJson.GetLong(msg, "t", 0);
+                if (t > 0)
+                    LatencyMs = (int)(Conn.NowMs() - t);
+                break;
+            }
         }
     }
 
@@ -1934,8 +1953,18 @@ public class GuandanLan : MonoBehaviour
             case "ping":
                 if (_guestConn != null)
                     _guestConn.SendMsg(new Dictionary<string, object>
-                        { { "type", "pong" } });
+                    {
+                        { "type", "pong" },
+                        { "t", GuandanJson.GetLong(msg, "t", 0) },
+                    });
                 break;
+            case "pong":
+            {
+                long t = GuandanJson.GetLong(msg, "t", 0);
+                if (t > 0)
+                    LatencyMs = (int)(Conn.NowMs() - t);
+                break;
+            }
         }
     }
 
@@ -2228,7 +2257,7 @@ public class GuandanLan : MonoBehaviour
                     Conn conn;
                     if (!_hostConns.TryGetValue(seat, out conn)) continue;
                     conn.SendMsg(new Dictionary<string, object>
-                        { { "type", "ping" } });
+                        { { "type", "ping" }, { "t", now } });
                     if (now - conn.LastSeenMs > (long)(DeadSec * 1000))
                     {
                         conn.Close();
@@ -2239,7 +2268,7 @@ public class GuandanLan : MonoBehaviour
                              _spectatorConns))
                 {
                     kv.Value.SendMsg(new Dictionary<string, object>
-                        { { "type", "ping" } });
+                        { { "type", "ping" }, { "t", now } });
                     if (now - kv.Value.LastSeenMs
                         > (long)(DeadSec * 1000))
                     {
@@ -2251,7 +2280,7 @@ public class GuandanLan : MonoBehaviour
             else if (State == "guest" && _guestConn != null)
             {
                 _guestConn.SendMsg(new Dictionary<string, object>
-                    { { "type", "ping" } });
+                    { { "type", "ping" }, { "t", now } });
                 if (now - _guestConn.LastSeenMs > (long)(DeadSec * 1000))
                 {
                     _guestConn.Close();

@@ -1208,6 +1208,38 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     // wifi 纹理（照 Godot _icon wifi：3 道上弧 + 圆点，解析绘制，
     // 不再用实心圆叠遮罩）
+    private Sprite globeSprite;
+    private Sprite GlobeSprite()
+    {
+        if (globeSprite != null) return globeSprite;
+        const int size = 128;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        float c = size / 2f, r = 56f, lw = 7f;
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = x + 0.5f - c, dy = y + 0.5f - c;
+            float d = Mathf.Sqrt(dx * dx + dy * dy);
+            float a = 0f;
+            // 外圈
+            a = Mathf.Max(a, Mathf.Clamp01(lw / 2f - Mathf.Abs(d - r) + 0.5f));
+            // 赤道横线
+            if (Mathf.Abs(dx) < r)
+                a = Mathf.Max(a, Mathf.Clamp01(lw / 2f - Mathf.Abs(dy) + 0.5f));
+            // 竖椭圆经线：(dx/(r*0.45))^2+(dy/r)^2=1
+            float e = Mathf.Sqrt((dx * dx) / (r * 0.45f * r * 0.45f)
+                + (dy * dy) / (r * r));
+            a = Mathf.Max(a, Mathf.Clamp01(lw / 2f - Mathf.Abs(e - 1f) * r * 0.45f + 0.5f));
+            px[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(a));
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        globeSprite = Sprite.Create(tex,
+            new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
+        return globeSprite;
+    }
+
     private Sprite WifiSprite()
     {
         if (wifiSprite != null) return wifiSprite;
@@ -1337,15 +1369,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
             case "globe":
             {
-                // 地球：外圈 + 赤道横线 + 竖椭圆经线（压扁的圆环）
-                var ring = PanelIn(t, 0, 0, size, size, color, false);
-                ring.sprite = RoundedRingSprite(size / 2f, 1.8f * u);
-                ring.type = Image.Type.Simple;
-                PanelIn(t, 0, 0, size * 0.94f, 1.6f * u, color, false);
-                var mer = PanelIn(t, 0, 0, size * 0.46f, size,
-                    WithA(color, 0.9f), false);
-                mer.sprite = RoundedRingSprite(size / 2f, 1.6f * u);
-                mer.type = Image.Type.Simple;
+                var img = PanelIn(t, 0, 0, size, size, color, false);
+                img.sprite = GlobeSprite();
+                img.type = Image.Type.Simple;
                 break;
             }
             case "book":

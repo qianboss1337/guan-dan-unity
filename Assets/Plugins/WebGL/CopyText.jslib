@@ -14,10 +14,10 @@ mergeInto(LibraryManager.library, {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).catch(fallback);
     } else { fallback(); }
-  }
-});
-
-mergeInto(LibraryManager.library, {
+  },
+  YiQiLaiGuanDanIsHidden: function () {
+    return document.hidden ? 1 : 0;
+  },
   YiQiLaiGuanDanResumeAudio: function () {
     // iOS Safari 切后台把 AudioContext 置 interrupted（非
     // suspended），回前台必须 resume；且常要在用户手势内才

@@ -638,7 +638,10 @@ public partial class Main
         float netW = MeasureText(netTxt, 11.5f);
         float battW = battTxt == "" ? 0f
             : MeasureText(battTxt, 11.5f);
-        float w = 20f + timeW + 7f + 13f + 3f + netW;
+        bool showWifiIcon =
+            reach == NetworkReachability.ReachableViaLocalAreaNetwork;
+        float w = 20f + timeW + 7f
+            + (showWifiIcon ? 13f + 3f : 0f) + netW;
         if (showBatt)
             w += 7f + (battTxt == "" ? 0f : battW + 3f) + 24f + 1f + 2f;
         bool showLatency = lan != null && lan.State != "idle"
@@ -663,6 +666,7 @@ public partial class Main
             timeW + 4f, 20f);
         x += timeW + 7f;
 
+        statusWifiIcon.gameObject.SetActive(showWifiIcon);
         Place(statusWifiIcon.gameObject, x + 6.5f, cy, 13f, 13f);
         statusWifiIcon.color = cream;
         // 无网络斜杠：(x, cy+5) → (x+13, cy-5)
@@ -670,8 +674,8 @@ public partial class Main
         statusWifiSlash.color = cream;
         statusWifiSlash.transform.localRotation =
             Quaternion.Euler(0f, 0f, 37.6f);
-        statusWifiSlash.gameObject.SetActive(!online);
-        x += 13f + 3f;
+        statusWifiSlash.gameObject.SetActive(false);
+        if (showWifiIcon) x += 13f + 3f;
 
         statusNetText.text = netTxt;
         statusNetText.color = cream;

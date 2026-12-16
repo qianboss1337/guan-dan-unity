@@ -85,6 +85,13 @@ public partial class Main
                 if (!string.IsNullOrEmpty(tech)) return tech;
             }
 #elif UNITY_ANDROID && !UNITY_EDITOR
+            if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(
+                    "android.permission.READ_PHONE_STATE"))
+            {
+                UnityEngine.Android.Permission.RequestUserPermission(
+                    "android.permission.READ_PHONE_STATE");
+                return "流量";
+            }
             using (var player = new AndroidJavaClass(
                        "com.unity3d.player.UnityPlayer"))
             using (var activity = player.GetStatic<AndroidJavaObject>(

@@ -30,6 +30,7 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
         "android.permission.NEARBY_WIFI_DEVICES",
         // 应用内下载更新后拉起系统安装器
         "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.READ_PHONE_STATE",
     };
 
     private const string AndroidNs =

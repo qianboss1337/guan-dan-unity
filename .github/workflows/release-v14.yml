@@ -12,14 +12,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: 49745355365
+          run-id: 49760815049
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: 49745406717
+          run-id: 49753678048
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: List files

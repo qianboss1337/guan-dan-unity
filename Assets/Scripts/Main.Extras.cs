@@ -1991,6 +1991,7 @@ public partial class Main
                 new[] { "📥", "更新弹窗新增「下载更新 / 手动下载」" },
                 new[] { "🤖", "安卓下载完自动安装，iOS 存到「文件」" },
                 new[] { "🌐", "新增在线联机，输房间号跨网络对战" },
+                new[] { "📶", "状态栏新增联机延迟显示" },
             },
         },
         new ChangelogSection

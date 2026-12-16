@@ -665,6 +665,15 @@ public class GuandanLan : MonoBehaviour
     // 发送走信号量串行化，避免并发 SendAsync。
     public class OnlineRelay
     {
+#if UNITY_WEBGL
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        static extern void YiQiLaiGuanDanWsConnect(string url);
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        static extern void YiQiLaiGuanDanWsSend(string text);
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        static extern void YiQiLaiGuanDanWsClose();
+        public static OnlineRelay Current;
+#endif
         public volatile bool Connected;
         public volatile bool ClosedFlag;
         readonly string _myId;
@@ -680,8 +689,11 @@ public class GuandanLan : MonoBehaviour
         {
             _myId = myId;
 #if UNITY_WEBGL
-            // 网页版不走在线联机（入口是下载 App），空实现保编译
-            ClosedFlag = true;
+            // 网页版走浏览器 WebSocket（wss，https 页面不能连明文 ws）
+            Current = this;
+            YiQiLaiGuanDanWsConnect(
+                url.Replace("ws://42.194.194.77:8989",
+                    "wss://dl.baqian.space"));
 #else
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
@@ -730,6 +742,12 @@ public class GuandanLan : MonoBehaviour
 #endif
         }
 
+        public void EnqueueWeb(string text)
+        {
+            if (text != null && text.Length <= MaxLineBytes)
+                _inbox.Enqueue(text);
+        }
+
         public bool TryDequeue(out string text)
         {
             return _inbox.TryDequeue(out text);
@@ -744,7 +762,9 @@ public class GuandanLan : MonoBehaviour
                 { "to", to }, { "msg", msg },
             };
             string text = GuandanJson.Stringify(envelope);
-#if !UNITY_WEBGL
+#if UNITY_WEBGL
+            YiQiLaiGuanDanWsSend(text);
+#else
             Task.Run(async () =>
             {
                 await _sendLock.WaitAsync();
@@ -777,7 +797,10 @@ public class GuandanLan : MonoBehaviour
             if (ClosedFlag && !Connected) return;
             ClosedFlag = true;
             Connected = false;
-#if !UNITY_WEBGL
+#if UNITY_WEBGL
+            if (Current == this) Current = null;
+            YiQiLaiGuanDanWsClose();
+#else
             var ws = _ws;
             var cts = _cts;
             Task.Run(async () =>
@@ -966,9 +989,28 @@ public class GuandanLan : MonoBehaviour
 
     public void Setup(IGuandanNetGame game)
     {
+        gameObject.name = "GuandanMain"; // 网页 WebSocket 回调目标
         Game = game;
         LoadIdentity();
         RefreshSeatsPreview();
+    }
+
+    // 网页版 WebSocket 回调（jslib SendMessage）
+    public void WebRelayOpen(string _)
+    {
+        if (_relay != null) _relay.Connected = true;
+    }
+    public void WebRelayMessage(string text)
+    {
+        if (_relay != null) _relay.EnqueueWeb(text);
+    }
+    public void WebRelayClose(string _)
+    {
+        if (_relay != null)
+        {
+            _relay.Connected = false;
+            _relay.ClosedFlag = true;
+        }
     }
 
     public bool IsHost() { return State == "hosting"; }

@@ -1,0 +1,88 @@
+name: android-emulator-test
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: YiQiLaiGuanDan-apk
+          run-id: 49623369811
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: List APK
+        run: ls -lh
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run APK on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            adb install -r YiQiLaiGuanDan.apk
+            adb shell settings put secure immersive_mode_confirmations confirmed
+            adb shell am start -n com.qianboss1337.yiqilaiguandan.unity/com.unity3d.player.UnityPlayerActivity
+            sleep 20
+            adb shell input tap 1540 505
+            sleep 2
+            adb shell input tap 900 645
+            sleep 25
+            adb exec-out screencap -p > screenshot-1-launch.png
+            adb shell input tap 1200 877
+            sleep 3
+            adb exec-out screencap -p > screenshot-2-home.png
+            adb shell input tap 2040 55
+            sleep 1
+            adb shell input tap 2040 55
+            sleep 1
+            adb shell input tap 2040 55
+            sleep 3
+            adb exec-out screencap -p > screenshot-6-changelog.png
+            adb shell input keyevent 4
+            sleep 2
+            adb shell input tap 1920 923
+            sleep 1
+            adb shell input tap 1850 923
+            sleep 1
+            adb shell input tap 1920 923
+            sleep 3
+            adb exec-out screencap -p > screenshot-3-settings.png
+            adb shell input keyevent 4
+            sleep 2
+            adb shell input tap 1650 800
+            sleep 1
+            adb shell input tap 1764 800
+            sleep 1
+            adb shell input tap 1650 800
+            sleep 4
+            adb exec-out screencap -p > screenshot-4-lan.png
+            adb shell input keyevent 4
+            sleep 2
+            adb shell input tap 1764 435
+            sleep 1
+            adb shell input tap 1764 435
+            sleep 1
+            adb shell input tap 1764 435
+            sleep 10
+            adb exec-out screencap -p > screenshot-5-table.png
+            adb shell pidof com.qianboss1337.yiqilaiguandan.unity > focus.txt || true
+            adb logcat -d > logcat.txt
+            ls -lh screenshot*.png logcat.txt
+      - name: Upload screenshot and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-test-result
+          path: |
+            screenshot*.png
+            focus.txt
+            logcat.txt
+          if-no-files-found: ignore

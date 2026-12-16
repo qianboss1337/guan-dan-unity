@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.3";
+    private const string AppVersion = "V1.4";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -99,6 +99,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private string state = "home"; // home / table
     private string overlay = "";   // "" / settings / rules
+    private float lastBackAt = -10f; // 安卓首页双击返回退出计时
     private int homeBgIdx;         // 冷启动随机一张，同一次运行不变
     private float time;
 
@@ -1334,6 +1335,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 img.type = Image.Type.Simple;
                 break;
             }
+            case "globe":
+            {
+                // 地球：外圈 + 横线 + 竖椭圆线（两条斜线近似经线）
+                var ring = PanelIn(t, 0, 0, size, size, color, false);
+                ring.sprite = RoundedRingSprite(size / 2f, 1.8f * u);
+                ring.type = Image.Type.Simple;
+                PanelIn(t, 0, 0, size * 0.92f, 1.6f * u, color, false);
+                var mer1 = PanelIn(t, -size * 0.18f, 0, 1.6f * u,
+                    size * 0.92f, WithA(color, 0.85f), false);
+                mer1.transform.localRotation = Quaternion.Euler(0, 0, 18f);
+                var mer2 = PanelIn(t, size * 0.18f, 0, 1.6f * u,
+                    size * 0.92f, WithA(color, 0.85f), false);
+                mer2.transform.localRotation = Quaternion.Euler(0, 0, -18f);
+                break;
+            }
             case "book":
                 PanelIn(t, -size * 0.20f, 0, size * 0.38f, size * 0.72f, color, true, 2f * u);
                 PanelIn(t, size * 0.20f, 0, size * 0.38f, size * 0.72f, WithA(color, 0.75f), true, 2f * u);
@@ -1973,16 +1989,32 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             "升级打 A · 进贡还贡，一路打到过 A", true, () => { ClickHaptic(); StartGame("full"); });
         y += modeH + 10f;
 
-        // 局域网联机行：宽=60+20+8+实测标题19+8+实测说明12.5，高41
-        // 网页版不支持 TCP 联机：同位置换下载 App 提示，点击跳发布页
+        // 联机行：在线联机（左）+ 局域网联机（右）并排，高41，
+        // 总宽与模式卡一致；网页版不支持联机：换下载 App 提示
         {
             bool web = IsWebExtras();
-            string lanTitle = web ? "下载 App" : "局域网联机";
-            string lanDesc = web ? "联机对战请用 App" : "同 WiFi · 可添加 AI";
-            float lanW = 60f + 20f + 8f + MeasureText(lanTitle, 19f) + 8f +
-                MeasureText(lanDesc, 12.5f);
-            var lanBtn = Btn(homeLayer, "", cxr, y + lanH / 2f, lanW, lanH,
-                false, 19f, () =>
+            float gap = 10f;
+            float halfW = (bw - gap) / 2f;
+            Color fg = StyleFg();
+            // 在线联机（服务器房间转发，跨网络）
+            var onlineBtn = Btn(homeLayer, "", cxr - halfW / 2f - gap / 2f,
+                y + lanH / 2f, halfW, lanH, false, 19f, () =>
+                {
+                    ClickHaptic();
+                    if (web)
+                        OpenExternalUrl(
+                            "https://github.com/qianboss1337/guan-dan-unity/releases/latest");
+                    else
+                        OnlineOpenLobby();
+                });
+            IconIn(onlineBtn.transform, "globe",
+                -halfW / 2f + 40f, 0f, 19f, fg);
+            LabelInLeft(onlineBtn.transform,
+                web ? "下载 App" : "在线联机", 19f, fg,
+                -halfW / 2f + 58f, 0f);
+            // 局域网联机
+            var lanBtn = Btn(homeLayer, "", cxr + halfW / 2f + gap / 2f,
+                y + lanH / 2f, halfW, lanH, false, 19f, () =>
                 {
                     ClickHaptic();
                     if (web)
@@ -1991,13 +2023,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     else
                         LanOpenLobby();
                 });
-            Color fg = StyleFg();
-            IconIn(lanBtn.transform, "wifi", -lanW / 2f + 40f, 0f, 19f, fg);
-            float lx = -lanW / 2f + 30f + 20f + 8f;
-            LabelInLeft(lanBtn.transform, lanTitle, 19f, fg, lx, 0f);
-            lx += MeasureText(lanTitle, 19f) + 8f;
-            LabelInLeft(lanBtn.transform, lanDesc, 12.5f, WithA(fg, 0.85f),
-                lx, 0f);
+            IconIn(lanBtn.transform, "wifi",
+                -halfW / 2f + 40f, 0f, 19f, fg);
+            LabelInLeft(lanBtn.transform,
+                web ? "下载 App" : "局域网联机", 19f, fg,
+                -halfW / 2f + 58f, 0f);
         }
         y += lanH + 10f;
 
@@ -5213,7 +5243,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (!IsWebExtras())
             sections.Add(new RuleSection("局域网联机", "wifi",
                 "和朋友连同一个 WiFi，一人点「局域网联机」再点「创建房间」，选好房间设置（过几/局数/对局时间、观战、理牌、出牌时间、发牌、进还贡、人机）后开房，设置全房同步生效。",
+                #if UNITY_ANDROID
+                "朋友点「局域网联机」，在「附近房间」里点「加入」即可同桌；找不到时也可手动输入房间地址（IP:端口）。第一次联机时确保与朋友连同一 WiFi。",
+#else
                 "朋友点「局域网联机」，在「附近房间」里点「加入」即可同桌；找不到时也可手动输入房间地址（IP:端口）。第一次联机时记得允许「本地网络」权限。",
+#endif
                 "空座位旁点「+ AI」可手动添加 AI 陪打，不想要了点「移除」；真人进房后点「准备」。",
                 "四个座位都满了，房主点「开始游戏」开打。满座或对局中时，房主允许观战的房间可点「观战」加入；第一视角观战跟随邀请者视角。",
                 "中途掉线不用慌，会自动托管代打，重新进房就能回到自己的座位。"));
@@ -5367,10 +5401,46 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // ------------------------------------------------------------ 每帧更新
+    // 安卓返回键（KeyCode.Escape）：逐层关闭，不直接退出。
+    // 公告须点「知道了」确认已读，返回键忽略；更新弹窗/浮层
+    // 走各自关闭逻辑（联机大厅关闭=离开房间、返回房间确认窗
+    // 关闭=取消，均为现有按钮同款行为）；联机对局中弹返回房间
+    // 确认窗；单机对局回首页；首页双击才退出。iOS/WebGL 空操作
+    private void HandleAndroidBack()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        if (!Input.GetKeyDown(KeyCode.Escape)) return;
+        if (!launchDone || announceShow) return;
+        if (updateShow) { CloseUpdatePrompt(); return; }
+        if (overlay == "changelog" || overlay == "licenses")
+        {
+            CloseExtrasPage();
+            return;
+        }
+        if (overlay != "") { CloseOverlay(); return; }
+        if (state == "table")
+        {
+            if (netRole != "none" && lan != null && lan.InGame)
+                LanReturnToRoomButton();
+            else
+                GoHome();
+            return;
+        }
+        if (time - lastBackAt < 2f)
+            Application.Quit();
+        else
+        {
+            lastBackAt = time;
+            ShowToast("再按一次返回键退出游戏");
+        }
+#endif
+    }
+
     private void Update()
     {
         float dt = Time.deltaTime;
         time += dt;
+        HandleAndroidBack();
         LanUpdate(dt);
         UpdateOverlayAnim(dt);
         InputUpdate();

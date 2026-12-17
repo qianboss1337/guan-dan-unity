@@ -1133,7 +1133,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // NavyGold 按钮（照 Godot _navy_gold_btn，固定深蓝/金不跟随风格）：
-    // 规则/联机/结算/公告用。prominent=金渐变深字，普通=深蓝渐变金亮字
+    // 规则/联机/公告用。prominent=金渐变深字，普通=深蓝渐变金亮字
     private Button NavyBtn(Transform parent, string label, float cx, float cy,
         float w, float h, bool prominent, float fontSize, Action onClick,
         bool enabled = true, string icon = null)
@@ -5420,14 +5420,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float ph = Mathf.Min(174f + textH, SafeH - 24f);
         float cy = SafeH / 2f;
         float panelTop = cy - ph / 2f;
-        // 面板半径22 深蓝渐变 + 金边1.8 + 阴影
-        Panel(overlayLayer, W / 2f, cy + 10f, pw, ph,
-            new Color(0f, 0f, 0f, 0.6f), true, false, 22f);
-        Panel(overlayLayer, W / 2f, cy, pw, ph, Gold, true, false, 22f);
-        GradPanel(overlayLayer, W / 2f, cy, pw - 3.6f, ph - 3.6f,
-            NavyLight, NavyDeep, 20.2f);
+        // 双风格跟随设置（与更新弹窗/返回确认窗一致）：
+        // 国风金玉=金渐变边/玉绿芯/内细金线/四角环，
+        // 现代电竞=霓虹切角边/深色芯/accent/发光
+        bool esport = btnStyle == "esport";
+        InfoPanelAt(overlayLayer, W / 2f, cy, pw, ph);
+        Color titleC = esport
+            ? new Color(0.55f, 0.95f, 1.0f) : GoldLight;
+        Color bodyC = esport
+            ? new Color(0.88f, 0.97f, 1.0f) : Cream;
         string title = settlementTitle != "" ? settlementTitle : "本局结束";
-        Label(overlayLayer, title, 32f, GoldLight, W / 2f,
+        Label(overlayLayer, title, 32f, titleC, W / 2f,
             panelTop + 48f, pw - 48f, 42);
         // 正文可滚动（行高25）
         float ty = panelTop + 82f;
@@ -5439,7 +5442,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             // 已按实测字宽预折行：禁止 Label 内部再自动换行，
             // 否则实际字宽略超框宽时一行变两行、上下叠字
-            var lt = Label(content, ln, 16f, Cream, W / 2f, ly,
+            var lt = Label(content, ln, 16f, bodyC, W / 2f, ly,
                 pw - 72f, 24);
             lt.horizontalOverflow = HorizontalWrapMode.Overflow;
             ly += 25f;
@@ -5449,10 +5452,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float sx = W / 2f + pw / 2f - 22f;
             float sy = ty + textH / 2f;
             var up = Panel(overlayLayer, sx, sy - 7.5f, 10f, 7f,
-                WithA(GoldLight, 0.7f), false);
+                WithA(titleC, 0.7f), false);
             up.sprite = DiamondSprite();
             var down = Panel(overlayLayer, sx, sy + 7.5f, 10f, 7f,
-                WithA(GoldLight, 0.7f), false);
+                WithA(titleC, 0.7f), false);
             down.sprite = DiamondSprite();
         }
         float by = panelTop + ph - 53f;
@@ -5460,16 +5463,16 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             string glabel = mode == "quick" ? "回到首页" : "等待房主开始下一局";
             float gbw = MeasureText(glabel, 20f) + 104f;
-            NavyBtn(overlayLayer, glabel, W / 2f, by, gbw, 50f, true, 20f,
+            Btn(overlayLayer, glabel, W / 2f, by, gbw, 50f, true, 20f,
                 () => { ClickHaptic(); if (mode == "quick") GoHome(); else NextRound(); });
         }
         else if (mode == "quick")
         {
             float bw = Mathf.Min(210f, (pw - 72f - 16f) / 2f);
-            NavyBtn(overlayLayer, "再来一局", W / 2f - bw / 2f - 8f, by,
+            Btn(overlayLayer, "再来一局", W / 2f - bw / 2f - 8f, by,
                 bw, 50f, true, 20f,
                 () => { ClickHaptic(); PlayAgainQuick(); });
-            NavyBtn(overlayLayer, "回到首页", W / 2f + bw / 2f + 8f, by,
+            Btn(overlayLayer, "回到首页", W / 2f + bw / 2f + 8f, by,
                 bw, 50f, false, 20f,
                 () => { ClickHaptic(); GoHome(); });
         }
@@ -5478,7 +5481,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             // 完整模式单钮宽=实测+104，文案随状态
             string label = matchOver ? "重新开赛" : "下一局";
             float bw = MeasureText(label, 20f) + 104f;
-            NavyBtn(overlayLayer, label, W / 2f, by, bw, 50f, true, 20f,
+            Btn(overlayLayer, label, W / 2f, by, bw, 50f, true, 20f,
                 () => { ClickHaptic(); NextRound(); });
         }
         RefreshTable();

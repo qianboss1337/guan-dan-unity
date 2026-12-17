@@ -2369,12 +2369,18 @@ public partial class Main
             Version = "V1.5", Current = true,
             Items = new[]
             {
-                new[] { "•", "修复房间内「房间设置」点不开" },
-                new[] { "•", "不洗牌改为真不洗牌效果" },
-                new[] { "•", "牌力均衡更准，同花顺也算进去" },
-                new[] { "•", "出牌语音和气泡台词更丰富" },
-                new[] { "•", "修复表情气泡、组合选牌和多指触控问题" },
-                new[] { "•", "在线联机更稳，断线可重连" },
+                new[] { "•", "修复在线和局域网房间内「房间设置」点不开，房主改完同步全房" },
+                new[] { "•", "不洗牌改为真不洗牌：第一局就是收牌堆切牌发牌，后续用上局收牌顺序，炸弹顺子更多" },
+                new[] { "•", "牌力均衡更准，同花顺也算进牌力，四家手牌更接近" },
+                new[] { "•", "服务器版出牌语音和气泡台词补丰富，压牌、炸弹、过牌、接风、结算都有台词" },
+                new[] { "•", "修复表情气泡位置、组合选牌错位、多指触控卡死" },
+                new[] { "•", "在线联机更稳：断线可重连、全员掉线房间保留、慢网络不冻全房" },
+                new[] { "•", "在线房间列表显示全部房间，手动输带密码房号会弹密码框" },
+                new[] { "•", "观战没邀请只看桌面，看不到真人和 AI 的手牌" },
+                new[] { "•", "AI 不拆炸弹，送队友会看下家剩几张" },
+                new[] { "•", "两张逢人配能管钢板时按钢板算" },
+                new[] { "•", "修复状态栏 5G 显示成 4G" },
+                new[] { "•", "更新检测加入服务器源，以后维护页发布 App 直接收到" },
             },
         },
         new ChangelogSection
@@ -2463,7 +2469,12 @@ public partial class Main
                 var dotPanel = ContentPanel(ctx, px + 40.5f, itemY,
                     9f, 9f, GoldLight, true, 4.5f);
                 dotPanel.sprite = circleSprite;
-                ContentLabelLeft(ctx, item[1], 16f, Cream,
+                // 长条目（V1.5）超宽时缩字号，避免顶出面板
+                float itemFont = 16f;
+                float itemW = MeasureText(item[1], itemFont);
+                if (itemW > pw - 95f)
+                    itemFont *= (pw - 95f) / itemW;
+                ContentLabelLeft(ctx, item[1], itemFont, Cream,
                     px + 57f, itemY);
                 itemY += 34f;
             }
@@ -2694,8 +2705,33 @@ public partial class Main
         announceGroup = announceRoot.GetComponent<CanvasGroup>();
         var root = announceRoot.transform;
 
-        float pw = Mathf.Min(660f, W - 56f);
-        float ph = Mathf.Min(344f, SafeH - 32f);
+        // 公告条目取更新日志当前版本，避免升版漏改公告
+        string[][] items = ChangelogSections[0].Items;
+        foreach (var sec in ChangelogSections)
+            if (sec.Version == AppVersion) { items = sec.Items; break; }
+        // 条目多时（V1.5 起 12 条）压缩行高/字号并加高加宽面板，
+        // 否则条目会溢出面板盖住按钮；少条目保持原版式
+        bool compact = items.Length > 6;
+        float firstItemY = compact ? 96f : 140f;
+        float pw = compact ? Mathf.Min(720f, W - 40f)
+            : Mathf.Min(660f, W - 56f);
+        float ph = compact
+            ? Mathf.Min(SafeH - 16f,
+                firstItemY + (items.Length - 1) * 21f + 72f)
+            : Mathf.Min(344f, SafeH - 32f);
+        float rowH = compact && items.Length > 1
+            ? Mathf.Min(21f,
+                (ph - 72f - firstItemY) / (items.Length - 1))
+            : 44f;
+        float itemFont = compact
+            ? Mathf.Min(13f, rowH - 3.5f) : 15.5f;
+        if (compact)
+            foreach (var it in items)
+            {
+                float tw = MeasureText(it[1], itemFont);
+                if (tw > pw - 125f)
+                    itemFont *= (pw - 125f) / tw;
+            }
         float px = (W - pw) / 2f;
         float py = (SafeH - ph) / 2f;
         float pcx = W / 2f;
@@ -2719,17 +2755,19 @@ public partial class Main
         }
         CornerDiamonds(root, px, py, pw, ph);
 
-        float hy = py + 52f;
+        float hy = py + (compact ? 38f : 52f);
         foreach (int side in new[] { -1, 1 })
         {
             var card = CardView(root,
                 new Card(side > 0 ? "大王" : "小王", ""),
-                pcx + side * (pw / 2f - 58f), hy + 4f, 46f, true,
+                pcx + side * (pw / 2f - (compact ? 48f : 58f)),
+                hy + 4f, compact ? 38f : 46f, true,
                 false);
             card.transform.localRotation =
                 Quaternion.Euler(0f, 0f, -11f * side);
         }
-        Label(root, "一起来掼蛋 " + AppVersion + " 更新公告", 25,
+        Label(root, "一起来掼蛋 " + AppVersion + " 更新公告",
+            compact ? 22 : 25,
             GoldLight, pcx, hy - 8f, pw - 180f, 34);
         float capW = MeasureText(AppVersion, 13f) + 24f;
         float capCx = pcx - 8f - capW / 2f;
@@ -2739,25 +2777,25 @@ public partial class Main
             capCx, hy + 25f, capW, 20);
         LabelLeft(root, "新版本来啦", 13.5f, Cream, pcx, hy + 25f);
 
-        // 公告条目取更新日志当前版本，避免升版漏改公告
-        string[][] items = ChangelogSections[0].Items;
-        foreach (var sec in ChangelogSections)
-            if (sec.Version == AppVersion) { items = sec.Items; break; }
         for (int idx = 0; idx < items.Length; idx++)
         {
-            float iy = py + 140f + idx * 44f;
+            float iy = py + firstItemY + idx * rowH;
             // 日志条目前用圆点，不带图标（Hayden 2026-12-16 定）
-            var dot = Panel(root, px + 51f, iy, 9f, 9f,
-                GoldLight, true, false, 4.5f);
+            var dot = Panel(root, px + 51f, iy,
+                compact ? 7f : 9f, compact ? 7f : 9f,
+                GoldLight, true, false, compact ? 3.5f : 4.5f);
             dot.sprite = circleSprite;
-            LabelLeft(root, items[idx][1], 15.5f, Cream,
+            LabelLeft(root, items[idx][1], itemFont, Cream,
                 px + 70f, iy);
             Label(root, "◆", 8, Gold, px + pw - 40f, iy, 16, 14);
         }
-        Label(root, "祝打牌愉快，头游常伴！", 15, GoldLight, pcx,
-            py + ph - 92f, pw - 80f, 22);
-        Label(root, "◆  ◆  ◆", 12, Cream, pcx, py + ph - 72f,
-            160, 18);
+        if (!compact)
+        {
+            Label(root, "祝打牌愉快，头游常伴！", 15, GoldLight, pcx,
+                py + ph - 92f, pw - 80f, 22);
+            Label(root, "◆  ◆  ◆", 12, Cream, pcx, py + ph - 72f,
+                160, 18);
+        }
 
         float btnW = 128f + MeasureText("知道了", 19f);
         var btn = NavyBtn(root, "知道了", pcx, py + ph - 35f, btnW,

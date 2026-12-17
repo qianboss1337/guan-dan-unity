@@ -1296,28 +1296,35 @@ public partial class Main : IGuandanNetGame
         LanPillBtn(cardCx, 369f, 240f, 48f, "立即开房", ink, goldBtn,
             goldBtn, 21, () => LanActivate("lan_open_settings"), true);
 
-        // 右：在线房间列表（所有人可见）+ 输房间号加入
+        // 右：在线房间（开放式布局，与局域网附近房间页一致：
+        // 无大卡片，标题+状态点+刷新胶囊，列表开放排布）
         lan.RefreshOnlineRooms();
         float joinCx = 658f;
-        Panel(overlayLayer, joinCx, cardCy, 486f, cardH,
-            new Color(0.07f, 0.15f, 0.30f, 0.92f), true, false, 22f);
-        LanStrokeRRect(joinCx, cardCy, 486f, cardH, 22f, 1.2f,
-            WithA(Color.white, 0.28f));
-        LabelLeft(overlayLayer, "在线房间", 27, Color.white, 445f, 152f);
-        LanPillBtn(856f, 150f, 92f, 38f, "刷新", Color.white,
+        var orooms = lan.OnlineRooms;
+        LabelLeft(overlayLayer, "在线房间", 27, Color.white, 415f, 139f);
+        bool roomsErr = lan.OnlineRoomsError != "";
+        var dot = LanEllipse(566f, 141f, 16f, 16f, roomsErr
+            ? new Color(0.94f, 0.45f, 0.38f)
+            : new Color(0.29f, 0.87f, 0.50f));
+        lanSearchDot = dot.transform;
+        LabelLeft(overlayLayer, roomsErr ? lan.OnlineRoomsError
+            : !lan.OnlineRoomsLoaded ? "正在连接"
+            : orooms.Count > 0 ? orooms.Count + " 个房间" : "已连接",
+            17, roomsErr ? new Color(1.0f, 0.62f, 0.52f) : subBlue,
+            582f, 141f);
+        LanPillBtn(856f, 137f, 92f, 38f, "", Color.white,
             WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 17,
             () => { LanCaptureInputs(); LanClick();
+                lanRefreshBoost = 1f;
                 lan.RefreshOnlineRooms(true); }, true);
-        if (lan.OnlineRoomsError != "")
-            Label(overlayLayer, lan.OnlineRoomsError, 13,
-                new Color(1.0f, 0.62f, 0.52f), 745f, 150f, 120, 20);
-        var orooms = lan.OnlineRooms;
+        lanRefreshIcon = LanRefreshIcon(834f, 137f);
+        LabelLeft(overlayLayer, "刷新", 17, Color.white, 850f, 137f);
         if (orooms.Count == 0)
         {
             Label(overlayLayer, "暂无在线房间", 20,
-                WithA(subBlue, 0.95f), joinCx, 215f, 400, 30);
+                WithA(subBlue, 0.95f), joinCx, 248f, 400, 30);
             Label(overlayLayer, "让朋友先创建房间，或在下面输房间号加入",
-                14, WithA(subBlue, 0.7f), joinCx, 243f, 460, 22);
+                14, WithA(subBlue, 0.7f), joinCx, 280f, 460, 22);
         }
         // 分页显示全部房间（每页 2 行照现有行高，活跃序已
         // 在 Lan.cs 排好）；页码越界自动钳回
@@ -1339,28 +1346,28 @@ public partial class Main : IGuandanNetGame
             string roomState = orooms[oStart + i].Started
                 ? " · 对局中"
                 : orooms[oStart + i].Seats >= 4 ? " · 已满" : "";
-            float ry = 198f + i * 62f;
-            Panel(overlayLayer, joinCx, ry, 450f, 54f,
-                WithA(Color.white, 0.09f), true, false, 16f);
-            LanStrokeRRect(joinCx, ry, 450f, 54f, 16f, 1.2f,
+            float ry = 196f + i * 68f;
+            Panel(overlayLayer, joinCx, ry, 486f, 64f,
+                WithA(Color.white, 0.09f), true, false, 18f);
+            LanStrokeRRect(joinCx, ry, 486f, 64f, 18f, 1.2f,
                 WithA(goldBtn, 0.75f));
-            LanEllipse(468f, ry, 38f, 38f,
+            LanEllipse(458f, ry, 40f, 40f,
                 LanRoomAvatarColor(roomName != "" ? roomName : code));
             Label(overlayLayer,
                 SafeFirstChar(roomName, "房"),
                 18, Color.white, 468f, ry + 1f, 38, 26);
             LabelLeft(overlayLayer,
                 roomName != "" ? roomName + "的房间" : "房间 " + code,
-                21, Color.white, 500f, ry - 12f);
+                21, Color.white, 495f, ry - 13f);
             LabelLeft(overlayLayer,
                 peers + " 人在线 · 房间号 " + code + roomState,
-                15, subBlue, 500f, ry + 14f);
+                15, subBlue, 495f, ry + 16f);
             if (locked)
                 EmojiLabel(overlayLayer, "🔒",
-                    512f + MeasureText(peers + " 人在线 · 房间号 "
-                        + code + roomState, 15f), ry + 14f, 16f);
-            LanPillBtn(828f, ry, 92f, 34f, "加入", ink, goldBtn,
-                goldBtn, 18, () =>
+                    507f + MeasureText(peers + " 人在线 · 房间号 "
+                        + code + roomState, 15f), ry + 16f, 16f);
+            LanPillBtn(830f, ry, 98f, 34f, "加入", ink, goldBtn,
+                goldBtn, 19, () =>
                 {
                     LanCaptureInputs();
                     lan.Nickname = (lanNickText ?? "").Trim();
@@ -4638,7 +4645,8 @@ public partial class Main : IGuandanNetGame
             && !LanAnyInputFocused())
             BuildLanLobby();
         // 附近房间页：刷新图标搜索时旋转（点刷新加速），绿点呼吸
-        if (overlay == "lan" && lan != null && lan.DiscoveryActive)
+        if (overlay == "lan" && lan != null
+            && (lan.DiscoveryActive || lanOnlineMode))
         {
             lanRefreshBoost = Mathf.Max(0f, lanRefreshBoost - dt * 0.7f);
             lanRefreshAngle -= dt * (200f + 520f * lanRefreshBoost);

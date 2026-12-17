@@ -40,9 +40,9 @@ jobs:
           du -sh build/WebGL
       - name: Copy template icons and manifest
         run: |
-          cp Assets/WebGLTemplates/YiQiLaiGuanDan/icon-180.png build/WebGL/
-          cp Assets/WebGLTemplates/YiQiLaiGuanDan/icon-192.png build/WebGL/
-          cp Assets/WebGLTemplates/YiQiLaiGuanDan/icon-512.png build/WebGL/
+          base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-180.png.b64 > build/WebGL/icon-180.png
+          base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-192.png.b64 > build/WebGL/icon-192.png
+          base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-512.png.b64 > build/WebGL/icon-512.png
           cp Assets/WebGLTemplates/YiQiLaiGuanDan/manifest.json build/WebGL/
           ls -lh build/WebGL/icon-180.png build/WebGL/icon-192.png build/WebGL/icon-512.png build/WebGL/manifest.json
       - uses: actions/upload-artifact@v4

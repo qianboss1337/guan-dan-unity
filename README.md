@@ -39,11 +39,15 @@
 ## 游戏截图
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/qianboss1337/guan-dan/main/docs/screenshots/home.png" width="860" alt="一起来掼蛋首页">
+  <img src="docs/screenshots/readme-home-real-20261218-0220.jpg" width="860" alt="一起来掼蛋首页">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/qianboss1337/guan-dan/main/docs/screenshots/table.png" width="860" alt="一起来掼蛋牌桌">
+  <img src="docs/screenshots/readme-table-real-20261218-0220.jpg" width="860" alt="一起来掼蛋牌桌">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-online-20261218-0215.png" width="860" alt="一起来掼蛋在线联机">
 </p>
 
 ## 功能亮点

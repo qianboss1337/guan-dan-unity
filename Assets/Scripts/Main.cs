@@ -198,6 +198,20 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Text fxLabel;
     private float fxT = -1f;
     private readonly List<RectTransform> dealBacks = new List<RectTransform>();
+    // 发牌性能：CanvasGroup 缓存（免每帧 GetComponent）+ 落定标记
+    // （落定/未出场的牌不再每帧重算重设，效果时长不变）
+    private readonly List<CanvasGroup> dealBackGroups =
+        new List<CanvasGroup>();
+    private readonly List<CanvasGroup> dealMyGroups =
+        new List<CanvasGroup>();
+    private readonly List<CanvasGroup> dealPileGroups =
+        new List<CanvasGroup>();
+    private readonly List<CanvasGroup> dealDeckGroups =
+        new List<CanvasGroup>();
+    private readonly List<bool> dealMyDone = new List<bool>();
+    private readonly List<bool> dealMyPlateau = new List<bool>();
+    private Image dealRingImg;
+    private readonly List<bool> dealPileDone = new List<bool>();
     private GameObject firstMarkRoot;
     private GameObject firstMarkObj;
     private RectTransform firstMarkInner;
@@ -288,6 +302,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         actionLayer = MakeLayer(tableLayer, "Action");
         clockLayer = MakeLayer(tableLayer, "Clock");
         dealLayer = MakeLayer(tableLayer, "Deal");
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 网页版发牌层独立子画布：飞牌每帧动只重建发牌层，
+        // 不再连带整张牌桌 Canvas 重建（standalone 发牌卡顿）。
+        // 子画布继承排序、层级顺序不变；带 GraphicRaycaster
+        // 保证发牌拦截层照常吞点按。原生版不加，行为不变。
+        dealLayer.gameObject.AddComponent<Canvas>();
+        dealLayer.gameObject.AddComponent<GraphicRaycaster>();
+#endif
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
         fxLayer = MakeLayer(tableLayer, "Fx");
         overlayLayer = MakeLayer(canvasGo.transform, "Overlay");
@@ -3805,6 +3827,75 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return values[values.Length - 1];
     }
 
+    // Kf 无分配版：发牌每帧百余张牌调用，数组版每 call 分配
+    // 两个 float[]，WebGL 下 GC 压力大；标量版数学完全一致。
+    private static float Kf3(float t, float v0, float v1, float v2,
+        float t0, float t1, float t2)
+    {
+        if (t <= t0) return v0;
+        if (t <= t1)
+        {
+            float span = t1 - t0;
+            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
+        }
+        if (t <= t2)
+        {
+            float span = t2 - t1;
+            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
+        }
+        return v2;
+    }
+
+    private static float Kf4(float t, float v0, float v1, float v2,
+        float v3, float t0, float t1, float t2, float t3)
+    {
+        if (t <= t0) return v0;
+        if (t <= t1)
+        {
+            float span = t1 - t0;
+            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
+        }
+        if (t <= t2)
+        {
+            float span = t2 - t1;
+            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
+        }
+        if (t <= t3)
+        {
+            float span = t3 - t2;
+            return Mathf.Lerp(v2, v3, span <= 0f ? 1f : (t - t2) / span);
+        }
+        return v3;
+    }
+
+    private static float Kf5(float t, float v0, float v1, float v2,
+        float v3, float v4, float t0, float t1, float t2, float t3,
+        float t4)
+    {
+        if (t <= t0) return v0;
+        if (t <= t1)
+        {
+            float span = t1 - t0;
+            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
+        }
+        if (t <= t2)
+        {
+            float span = t2 - t1;
+            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
+        }
+        if (t <= t3)
+        {
+            float span = t3 - t2;
+            return Mathf.Lerp(v2, v3, span <= 0f ? 1f : (t - t2) / span);
+        }
+        if (t <= t4)
+        {
+            float span = t4 - t3;
+            return Mathf.Lerp(v3, v4, span <= 0f ? 1f : (t - t3) / span);
+        }
+        return v4;
+    }
+
     private static Vector2 Bezier(Vector2 a, Vector2 c, Vector2 b,
         float t)
     {
@@ -3819,8 +3910,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // 发牌牌定位：pos 为 pt（y 向下），rot 为 Godot 顺时针角度
-    private static void SetDealCard(RectTransform rt, Vector2 pos,
-        float rotDeg, float scale, float alpha)
+    private static void SetDealCard(RectTransform rt, CanvasGroup group,
+        Vector2 pos, float rotDeg, float scale, float alpha)
     {
         if (rt == null) return;
         bool show = alpha > 0.003f;
@@ -3831,7 +3922,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             H / 2f - pos.y);
         rt.localRotation = Quaternion.Euler(0, 0, -rotDeg);
         rt.localScale = new Vector3(scale, scale, 1f);
-        var group = rt.GetComponent<CanvasGroup>();
         if (group != null) group.alpha = Mathf.Clamp01(alpha);
     }
 
@@ -3852,6 +3942,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         dealPillGroup = null;
         dealLevelPrompt = null;
         dealLevelGroup = null;
+        dealBackGroups.Clear();
+        dealMyGroups.Clear();
+        dealPileGroups.Clear();
+        dealDeckGroups.Clear();
+        dealMyDone.Clear();
+        dealPileDone.Clear();
+        dealMyPlateau.Clear();
+        dealRingImg = null;
         Vector2 deck = new Vector2(W / 2f, SafeH * 0.40f);
 
         // 发牌期拦截顶/底栏按钮与牌桌点按（不可跳过，照 Godot
@@ -3872,11 +3970,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             {
                 var back = CardBack(dealLayer, PilePos(seat).x,
                     PilePos(seat).y, 36f);
-                back.AddComponent<CanvasGroup>().alpha = 0f;
+                var pileGroup = back.AddComponent<CanvasGroup>();
+                pileGroup.alpha = 0f;
                 back.SetActive(false);
                 var rt = back.GetComponent<RectTransform>();
                 rt.localRotation = Quaternion.Euler(0, 0, -rot);
                 dealPiles.Add(rt);
+                dealPileGroups.Add(pileGroup);
+                dealPileDone.Add(false);
             }
         }
 
@@ -3886,9 +3987,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             var go = CardView(dealLayer, card, deck.x, deck.y, cw,
                 false, false);
-            go.AddComponent<CanvasGroup>().alpha = 0f;
+            var myGroup = go.AddComponent<CanvasGroup>();
+            myGroup.alpha = 0f;
             go.SetActive(false);
             dealMyCards.Add(go.GetComponent<RectTransform>());
+            dealMyGroups.Add(myGroup);
+            dealMyDone.Add(false);
+            dealMyPlateau.Add(false);
         }
 
         // 三家飞牌背：56 手中非己方 42 手，每手 2 张（末手 1 张）
@@ -3901,9 +4006,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             for (int pair = 0; pair < pairCount; pair++)
             {
                 var back = CardBack(dealLayer, deck.x, deck.y, 36f);
-                back.AddComponent<CanvasGroup>().alpha = 0f;
+                var backGroup = back.AddComponent<CanvasGroup>();
+                backGroup.alpha = 0f;
                 back.SetActive(false);
                 dealBacks.Add(back.GetComponent<RectTransform>());
+                dealBackGroups.Add(backGroup);
             }
         }
 
@@ -3913,11 +4020,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         ring.sprite = RingSprite(0.956f);
         ring.type = Image.Type.Simple;
         dealRing = ring.GetComponent<RectTransform>();
+        dealRingImg = ring;
         for (int i = 0; i < 3; i++)
         {
             var back = CardBack(dealLayer, deck.x, deck.y, 46f);
-            back.AddComponent<CanvasGroup>().alpha = 0f;
+            var deckGroup = back.AddComponent<CanvasGroup>();
+            deckGroup.alpha = 0f;
             dealDeck.Add(back.GetComponent<RectTransform>());
+            dealDeckGroups.Add(deckGroup);
         }
 
         // 「发牌中…」胶囊（牌堆下方 +64）
@@ -5778,12 +5888,22 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 float appear = 0.14f +
                     (flightIndex * 4 + seat) * 0.024f + 0.38f + 0.03f;
                 float alpha = Mathf.Clamp01((t - appear) / 0.08f);
-                float offset = i - 3.5f;
-                var pos = center + new Vector2(
-                    seat == 2 ? offset * 2f : offset * 10f,
-                    seat == 2 ? offset * 9f : offset * 1.5f);
-                if (pileIdx < dealPiles.Count)
-                    SetDealCard(dealPiles[pileIdx], pos, rot, 1f, alpha);
+                if (pileIdx < dealPiles.Count && alpha > 0.003f &&
+                    (pileIdx >= dealPileDone.Count ||
+                     !dealPileDone[pileIdx]))
+                {
+                    float offset = i - 3.5f;
+                    var pos = center + new Vector2(
+                        seat == 2 ? offset * 2f : offset * 10f,
+                        seat == 2 ? offset * 9f : offset * 1.5f);
+                    SetDealCard(dealPiles[pileIdx],
+                        pileIdx < dealPileGroups.Count
+                            ? dealPileGroups[pileIdx] : null,
+                        pos, rot, 1f, alpha);
+                    if (alpha >= 1f &&
+                        pileIdx < dealPileDone.Count)
+                        dealPileDone[pileIdx] = true;
+                }
                 pileIdx++;
             }
         }
@@ -5810,6 +5930,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                         index >= dealMyCards.Count) continue;
                     float start = 0.14f + emission * 0.024f +
                         pair * 0.035f;
+                    if (t < start) continue; // 未出场：保持隐藏不重算
+                    if (index < dealMyDone.Count && dealMyDone[index])
+                        continue; // 已落定：不再每帧重设
+                    // 飞到抬高排后到理牌前静止：只设一次
+                    if (t < 1.86f && index < dealMyPlateau.Count &&
+                        dealMyPlateau[index]) continue;
                     var finalPos = new Vector2(
                         x0 + index * step + cw / 2f, bottom - ch / 2f);
                     var raised = new Vector2(
@@ -5831,19 +5957,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                         pos = Vector2.Lerp(raised, finalPos,
                             EaseInOut((t - 1.86f) / 0.32f));
                     else pos = finalPos;
-                    float rot = Kf(t,
-                        new[] { -16f, tilt, tilt, 0f },
-                        new[] { start, flightEnd, 1.86f, 2.18f });
-                    float scale = Kf(t,
-                        new[] { 0.78f, 1.17f, 1.07f, 1.07f, 1f },
-                        new[] { start, start + 0.19f, flightEnd,
-                            1.86f, 2.18f });
+                    float rot = Kf4(t, -16f, tilt, tilt, 0f,
+                        start, flightEnd, 1.86f, 2.18f);
+                    float scale = Kf5(t, 0.78f, 1.17f, 1.07f, 1.07f,
+                        1f, start, start + 0.19f, flightEnd, 1.86f,
+                        2.18f);
                     float dur = 2.18f - start;
-                    float alpha = t < start ? 0f : Kf(t,
-                        new[] { 0f, 1f, 1f },
-                        new[] { start, start + dur * 0.02f, 2.18f });
-                    SetDealCard(dealMyCards[index], pos, rot, scale,
-                        alpha);
+                    float alpha = Kf3(t, 0f, 1f, 1f,
+                        start, start + dur * 0.02f, 2.18f);
+                    SetDealCard(dealMyCards[index],
+                        index < dealMyGroups.Count
+                            ? dealMyGroups[index] : null,
+                        pos, rot, scale, alpha);
+                    if (t >= 2.18f && index < dealMyDone.Count)
+                        dealMyDone[index] = true;
+                    if (t >= flightEnd && t < 1.86f &&
+                        index < dealMyPlateau.Count)
+                        dealMyPlateau[index] = true;
                 }
             }
         }
@@ -5863,6 +5993,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     float start = 0.14f + emission * 0.024f +
                         pair * 0.03f;
                     float dur = 0.38f + 0.04f;
+                    if (t < start || t > start + dur)
+                    {
+                        // 未出场/已落摞消失：确保隐藏后跳过重算
+                        if (dealBacks[backIdx].gameObject.activeSelf)
+                            dealBacks[backIdx].gameObject
+                                .SetActive(false);
+                        backIdx++;
+                        continue;
+                    }
                     var pile = PilePos(seat);
                     float fan = (flightIndex % 5 - 2) * 5f;
                     var target = pile + new Vector2(
@@ -5878,19 +6017,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     if (t >= start && t < flightEnd)
                         pos = Bezier(deck, control, target,
                             EaseOutCubic((t - start) / 0.38f));
-                    float rot = Kf(t,
-                        new[] { -18f, endRot, endRot },
-                        new[] { start, flightEnd, start + dur });
-                    float scale = Kf(t,
-                        new[] { 0.80f, 1.12f, 1f, 1f },
-                        new[] { start, start + 0.19f, flightEnd,
-                            start + dur });
-                    float alpha = (t < start || t > start + dur) ? 0f
-                        : Kf(t, new[] { 0f, 1f, 1f, 0f },
-                            new[] { start, start + dur * 0.05f,
-                                flightEnd, start + dur });
-                    SetDealCard(dealBacks[backIdx], pos, rot, scale,
-                        alpha);
+                    float rot = Kf3(t, -18f, endRot, endRot,
+                        start, flightEnd, start + dur);
+                    float scale = Kf4(t, 0.80f, 1.12f, 1f, 1f,
+                        start, start + 0.19f, flightEnd, start + dur);
+                    float alpha = Kf4(t, 0f, 1f, 1f, 0f,
+                        start, start + dur * 0.05f, flightEnd,
+                        start + dur);
+                    SetDealCard(dealBacks[backIdx],
+                        backIdx < dealBackGroups.Count
+                            ? dealBackGroups[backIdx] : null,
+                        pos, rot, scale, alpha);
                     backIdx++;
                 }
             }
@@ -5898,10 +6035,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
         // 中央牌堆 + 呼吸圈
         {
-            float deckAlpha = Kf(t, new[] { 0f, 1f, 1f, 0f },
-                new[] { 0f, 0.18f, 1.86f, 2.18f });
-            float deckScale = Kf(t, new[] { 0.7f, 1f, 0.86f, 0.86f },
-                new[] { 0f, 0.18f, 1.86f, 2.18f });
+            float deckAlpha = Kf4(t, 0f, 1f, 1f, 0f,
+                0f, 0.18f, 1.86f, 2.18f);
+            float deckScale = Kf4(t, 0.7f, 1f, 0.86f, 0.86f,
+                0f, 0.18f, 1.86f, 2.18f);
             float pulseP = Mathf.Repeat(t / 0.52f, 2f);
             if (pulseP > 1f) pulseP = 2f - pulseP;
             float ringScale = Mathf.Lerp(1f, 1.07f, EaseInOut(pulseP));
@@ -5914,24 +6051,27 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 dealRing.sizeDelta = new Vector2(d, d);
                 dealRing.anchoredPosition = new Vector2(
                     deck.x - W / 2f, H / 2f - deck.y);
-                var img = dealRing.GetComponent<Image>();
-                if (img != null)
-                    img.color = WithA(Gold, 0.45f * 0.75f * deckAlpha);
+                if (dealRingImg != null)
+                    dealRingImg.color =
+                        WithA(Gold, 0.45f * 0.75f * deckAlpha);
             }
             for (int i = 0; i < dealDeck.Count; i++)
             {
+                if (t > 2.18f &&
+                    !dealDeck[i].gameObject.activeSelf) continue;
                 var pos = deck + new Vector2((i - 1) * 3f,
                     (1 - i) * 3f) * deckScale;
-                SetDealCard(dealDeck[i], pos, (i - 1) * 5f,
-                    deckScale, deckAlpha);
+                SetDealCard(dealDeck[i],
+                    i < dealDeckGroups.Count ? dealDeckGroups[i] : null,
+                    pos, (i - 1) * 5f, deckScale, deckAlpha);
             }
         }
 
         // 发牌中胶囊
         if (dealPillGroup != null)
         {
-            float pillAlpha = Kf(t, new[] { 0f, 1f, 1f, 0f },
-                new[] { 0f, 0.25f, 1.61f, 1.86f });
+            float pillAlpha = Kf4(t, 0f, 1f, 1f, 0f,
+                0f, 0.25f, 1.61f, 1.86f);
             dealPillGroup.alpha = pillAlpha;
             bool show = pillAlpha > 0.003f;
             if (dealPillGroup.gameObject.activeSelf != show)
@@ -5941,11 +6081,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // 级牌提示
         if (dealLevelPrompt != null && dealLevelGroup != null)
         {
-            float pAlpha = t < 2.14f ? 0f : Kf(t,
-                new[] { 0f, 1f, 1f, 0f },
-                new[] { 2.14f, 2.38f, 2.60f, 2.82f });
-            float pScale = Kf(t, new[] { 0.72f, 1f, 1f },
-                new[] { 2.14f, 2.38f, 2.82f });
+            float pAlpha = t < 2.14f ? 0f : Kf4(t, 0f, 1f, 1f, 0f,
+                2.14f, 2.38f, 2.60f, 2.82f);
+            float pScale = Kf3(t, 0.72f, 1f, 1f, 2.14f, 2.38f,
+                2.82f);
             dealLevelGroup.alpha = pAlpha;
             bool show = pAlpha > 0.003f;
             if (dealLevelPrompt.gameObject.activeSelf != show)

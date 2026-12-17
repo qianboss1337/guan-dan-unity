@@ -2401,8 +2401,10 @@ public class GuandanLan : MonoBehaviour
 #if UNITY_WEBGL
         _relay = new OnlineRelay(OnlineUrl(create));
 #else
-        _relay = new OnlineRelay(OnlineUrl(create),
-            OnlineUrl(create, true));
+        // 原生端 IP 直连优先：域名国内直连被拦时不用先等
+        // wss 超时，IP 失败再回退域名 wss
+        _relay = new OnlineRelay(OnlineUrl(create, true),
+            OnlineUrl(create));
 #endif
         _guestConn = new Conn(_relay);
         // 新进房先清掉上一房间的 hostSeat，等 welcome 下发；
@@ -3195,17 +3197,18 @@ public class GuandanLan : MonoBehaviour
         // 明文直连 IP，与 WS 回退策略一致
         string[] urls =
         {
-            "https://qian.baqian.space/api/rooms",
 #if !UNITY_WEBGL
+            // 原生端 IP 优先，域名被拦时列表秒开
             "http://42.194.194.77:8989/api/rooms",
 #endif
+            "https://qian.baqian.space/api/rooms",
         };
         Dictionary<string, object> parsed = null;
         foreach (string url in urls)
         {
             using (var req = UnityWebRequest.Get(url))
             {
-                req.timeout = 5;
+                req.timeout = 3;
                 yield return req.SendWebRequest();
                 if (req.result == UnityWebRequest.Result.Success)
                     parsed = GuandanJson.Parse(
@@ -3306,7 +3309,11 @@ public class GuandanLan : MonoBehaviour
     {
         _serverPingBusy = true;
         long t0 = Conn.NowMs();
+        #if UNITY_WEBGL
         string pingUrl = "https://qian.baqian.space/api/version";
+#else
+        string pingUrl = "http://42.194.194.77:8989/api/version";
+#endif
         using (var req = UnityWebRequest.Get(pingUrl))
         {
             req.timeout = 5;

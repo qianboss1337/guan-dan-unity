@@ -994,6 +994,8 @@ public partial class Main
     private static readonly string[] UpdateSources =
     {
         "https://qian.baqian.space/api/version",
+        // 域名国内直连被拦时 IP 源兜底（并行取最高版）
+        "http://42.194.194.77:8989/api/version",
         "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
         "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
         "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
@@ -1557,6 +1559,12 @@ public partial class Main
             + updateTag + "/YiQiLaiGuanDan" + ext;
         if (!sourceList.Contains(serverUrl))
             sourceList.Add(serverUrl);
+        // 域名国内直连被拦时 IP 兜底（白名单/ATS 已放行，
+        // 包完整性校验不变）
+        string ipUrl = "http://42.194.194.77:8989/download/"
+            + updateTag + "/YiQiLaiGuanDan" + ext;
+        if (!sourceList.Contains(ipUrl))
+            sourceList.Add(ipUrl);
         if (primary.StartsWith("https://github.com/"))
             sourceList.Add("https://ghfast.top/" + primary);
         string[] sources = sourceList.ToArray();

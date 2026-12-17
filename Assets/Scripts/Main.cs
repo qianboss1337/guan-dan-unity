@@ -1836,7 +1836,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (toastGroup != null) toastGroup.alpha = 0f;
         toastRoot.SetActive(true);
         toastShownAt = time;
-        toastUntil = time + 2.2f;
+        toastUntil = time + 1.5f;
     }
 
     // ------------------------------------------------------------ 牌面

@@ -5414,7 +5414,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         foreach (string para in settlementText.Split('\n'))
         {
             if (para.Trim() == "") continue;
-            lines.AddRange(WrapLines(para, 16f, pw - 72f));
+            lines.AddRange(WrapLines(para, 16f, pw - 96f));
         }
         float textH = Mathf.Min(lines.Count * 25f, SafeH * 0.42f);
         float ph = Mathf.Min(174f + textH, SafeH - 24f);
@@ -5437,7 +5437,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float ly = H / 2f - Mathf.Max(contentH, 1f) / 2f + 12.5f;
         foreach (string ln in lines)
         {
-            Label(content, ln, 16f, Cream, W / 2f, ly, pw - 72f, 24);
+            // 已按实测字宽预折行：禁止 Label 内部再自动换行，
+            // 否则实际字宽略超框宽时一行变两行、上下叠字
+            var lt = Label(content, ln, 16f, Cream, W / 2f, ly,
+                pw - 72f, 24);
+            lt.horizontalOverflow = HorizontalWrapMode.Overflow;
             ly += 25f;
         }
         if (contentH > textH + 1f)

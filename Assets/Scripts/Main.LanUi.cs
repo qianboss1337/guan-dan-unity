@@ -3357,6 +3357,15 @@ public partial class Main : IGuandanNetGame
     {
         if (netRole == "guest")
         {
+            // 新局已开始但结算弹窗还挂着：点下一局直接关弹窗
+            if (phase != "settlement" && phase != "settling")
+            {
+                lanSettlementShown = false;
+                lanSettlementPending = false;
+                Clear(overlayLayer);
+                if (state == "table") RefreshTable();
+                return true;
+            }
             if (lan != null && lan.OnlineMode && LanIsRoomHost())
             {
                 lan.OnlineNextRound();
@@ -4303,9 +4312,15 @@ public partial class Main : IGuandanNetGame
             lanNickInput = null;
             lanIpInput = null;
         }
-        if (snapPhase != "settlement" && lanSettlementShown)
+        // 新局快照自动关结算弹窗：newDeal 分支已把
+        // lanSettlementShown 清掉，不能只靠它判断，
+        // 否则弹窗关不掉、下一局按钮点了没反应
+        if (snapPhase != "settlement"
+            && (lanSettlementShown || prevPhase == "settlement"
+                || prevPhase == "settling"))
         {
             lanSettlementShown = false;
+            lanSettlementPending = false;
             Clear(overlayLayer);
         }
         if (snapPhase == "dealing" && (newDeal || dealBacks.Count == 0))

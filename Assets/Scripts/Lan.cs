@@ -1350,6 +1350,40 @@ public class GuandanLan : MonoBehaviour
         _relay.ClosedFlag = true;
     }
 
+    // 网页切回前台（visibilitychange/pageshow/focus，jslib 挂）：
+    // 后台期间浏览器挂起 WS 多半已断、Unity 循环也停了，
+    // 回来立刻重连回原房间，不等心跳判死/重连计时。
+    public void WebPageVisible(string unused)
+    {
+        OnForegroundResume();
+    }
+
+    void OnApplicationFocus(bool focused)
+    {
+        if (focused) OnForegroundResume();
+    }
+
+    void OnForegroundResume()
+    {
+        if (!OnlineMode || State != "guest") return;
+        long now = Conn.NowMs();
+        if (_guestConn == null)
+        {
+            // 已断开等重连计时：提前到现在
+            if (_reconnectAtMs > 0) _reconnectAtMs = now;
+            StatusText = "连接已断开，正在重连回房间…";
+            LobbyChanged();
+        }
+        else if (now - _guestConn.LastSeenMs > 10000)
+        {
+            // 后台挂久了连接多半是僵尸：主动断开走重连，
+            // token 不变，服务器保留座位接回原座
+            StatusText = "连接已断开，正在重连回房间…";
+            _guestConn.Close();
+            GuestDisconnected();
+        }
+    }
+
     public bool IsHost() { return State == "hosting"; }
 
     // 当前是不是房主：局域网看 hosting；在线看服务器下发的
@@ -3078,11 +3112,15 @@ public class GuandanLan : MonoBehaviour
         if ((InGame || OnlineMode) && State == "guest")
         {
             _reconnectTries++;
-            if (_reconnectTries <= 6)
+            // 在线房服务器保留座位 10 分钟，重连窗口放宽到
+            // 约 2 分钟（切屏回消息回来还能接上）；局域网照旧
+            if (_reconnectTries <= (OnlineMode ? 60 : 6))
             {
-                if (Game != null)
-                    Game.Broadcast = "与主机断开，正在重连（第 "
-                        + _reconnectTries + " 次）…";
+                string tip = "连接已断开，正在重连回房间（第 "
+                    + _reconnectTries + " 次）…";
+                StatusText = tip;
+                if (Game != null) Game.Broadcast = tip;
+                LobbyChanged();
                 _reconnectAtMs = Conn.NowMs() + 2000;
                 return;
             }

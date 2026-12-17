@@ -248,7 +248,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         //  故 Start、启动动画结束、回前台、每次翻转后都重申，
         //  只重申双向允许，不指定某一边、不拿陀螺仪判方向）
         ApplyOrientation();
-        Application.targetFrameRate = 120;
+        Application.targetFrameRate =
+            Application.platform == RuntimePlatform.WebGLPlayer ? 60 : 120;
         if (FindObjectOfType<AudioListener>() == null)
             gameObject.AddComponent<AudioListener>();
 

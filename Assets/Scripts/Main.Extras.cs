@@ -3531,6 +3531,7 @@ public partial class Main
     private class Snowflake
     {
         public Image Img;
+        public RectTransform Rt;
         public Vector2 Pos;
         public float Depth;      // 0 远 .. 1 近
         public float Speed;
@@ -3607,7 +3608,11 @@ public partial class Main
                 MakeSnowSprite(true);
         // 先建远层后建近层，近层在雪层内靠上。
         // 总数 300：圆点 270（90%）+ 冰晶 30（10%，只在近景）。
-        int[] counts = { 132, 104, 64 };
+        // 网页版降到 100（冰晶 10）：300 个 Image 每帧改位置
+        // 触发画布重建，手机浏览器首页掉到 18FPS。
+        int[] counts = IsWebExtras()
+            ? new int[] { 44, 34, 22 }
+            : new int[] { 132, 104, 64 };
         float[] layerAlpha = { 0.30f, 0.60f, 0.80f };
         float[] diamLo = { 6f, 11f, 19f };
         float[] diamHi = { 11f, 19f, 30f };
@@ -3616,7 +3621,7 @@ public partial class Main
         for (int layer = 0; layer < 3; layer++)
         for (int i = 0; i < counts[layer]; i++)
         {
-            bool crystal = layer == 2 && i < 30;
+            bool crystal = layer == 2 && i < (IsWebExtras() ? 10 : 30);
             float depth = layer / 2f;
             var go = new GameObject("Snowflake",
                 typeof(RectTransform), typeof(Image));
@@ -3628,6 +3633,7 @@ public partial class Main
             var f = new Snowflake
             {
                 Img = img,
+                Rt = go.GetComponent<RectTransform>(),
                 Depth = depth,
                 Pos = new Vector2(ExtrasRand(-20f, W + 20f),
                     ExtrasRand(-20f, H)),
@@ -3693,10 +3699,16 @@ public partial class Main
                 ? 0.72f + 0.28f *
                     Mathf.Sin(f.Phase * 0.9f + f.Phase2)
                 : 1f;
-            Place(f.Img.gameObject, f.Pos.x, f.Pos.y,
-                f.Diam * flip, f.Diam);
-            f.Img.rectTransform.localRotation =
-                Quaternion.Euler(0f, 0f, f.Rot);
+            // 只改 anchoredPosition/scale，不每帧 Place 改
+            // sizeDelta/anchor 触发布局重算
+            if (f.Rt == null)
+                f.Rt = f.Img.rectTransform;
+            f.Rt.anchoredPosition = new Vector2(
+                f.Pos.x - W / 2f, H / 2f - f.Pos.y);
+            f.Rt.localScale = new Vector3(flip, 1f, 1f);
+            if (f.RotSpeed != 0f)
+                f.Rt.localRotation =
+                    Quaternion.Euler(0f, 0f, f.Rot);
             // 透明度微闪 + 顶部淡入 + 底部融化淡出
             float twinkle = 0.88f + 0.12f *
                 Mathf.Sin(f.Phase * 2.3f + f.Phase2);
@@ -3778,7 +3790,7 @@ public partial class Main
             p.Core.gameObject.SetActive(true);
             goldParticles.Add(p);
         }
-        while (goldParticles.Count > 240)
+        while (goldParticles.Count > (IsWebExtras() ? 90 : 240))
         {
             var old = goldParticles[0];
             goldParticles.RemoveAt(0);

@@ -47,6 +47,18 @@ mergeInto(LibraryManager.library, {
         } catch (e) {
             SendMessage('GuandanMain', 'WebRelayClose', String(gen));
         }
+        // 切回前台通知 C# 立刻重连（后台 WS 被浏览器挂起/断开，
+        // Unity 循环停摆，回前台不等心跳判死）
+        if (!window.__gdwVisibleHook) {
+            window.__gdwVisibleHook = true;
+            var visible = function () {
+                if (!document.hidden)
+                    SendMessage('GuandanMain', 'WebPageVisible', '');
+            };
+            document.addEventListener('visibilitychange', visible);
+            window.addEventListener('pageshow', visible);
+            window.addEventListener('focus', visible);
+        }
         return gen;
     },
     YiQiLaiGuanDanWsSend: function (textPtr) {

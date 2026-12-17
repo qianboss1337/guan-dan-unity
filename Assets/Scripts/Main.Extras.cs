@@ -514,11 +514,16 @@ public partial class Main
         // 滚轮步长 46（照 Godot _scroll_overlay(±46)）：浮层里
         // Main 建的滚动视图默认 24，这里统一改到 46；日志/许可
         // 页自建的已是 46。只改数值不重建，滚动位置不受影响。
-        if (overlay != "" && overlayLayer != null)
+        // GetComponentsInChildren 每帧调用分配数组，0.5 秒扫一次足够
+        scrollFixT -= dt;
+        if (overlay != "" && overlayLayer != null && scrollFixT <= 0f)
+        {
+            scrollFixT = 0.5f;
             foreach (var scroll in
                      overlayLayer.GetComponentsInChildren<ScrollRect>(true))
                 if (!Mathf.Approximately(scroll.scrollSensitivity, 46f))
                     scroll.scrollSensitivity = 46f;
+        }
 
         EnsureHomeFxLayers();
         UpdateSnow(dt);
@@ -646,6 +651,7 @@ public partial class Main
     // 闪电 5×9），间距 7；帧率胶囊排在它右侧。
     // 网页版不显示电量段（胶囊宽度自适应），与 Godot 一致。
     private float statusPollT;
+    private float scrollFixT; // 浮层滚轮步长扫描节流
     private Image statusCapsuleBorder;
     private Image statusCapsuleCore;
     private Text statusTimeText;
@@ -4176,6 +4182,8 @@ public partial class Main
         {
             snowflakes.Clear();
             extrasSnowLayer = MakeLayer(homeLayer, "ExtrasSnow");
+            // 独立子画布：雪花每帧动只重建雪层，不连带首页
+            extrasSnowLayer.gameObject.AddComponent<Canvas>();
             BuildSnow();
         }
         else if (extrasSnowLayer.parent != homeLayer)
@@ -4185,6 +4193,7 @@ public partial class Main
             goldParticles.Clear();
             goldParticlePool.Clear();
             extrasParticleLayer = MakeLayer(homeLayer, "ExtrasParticles");
+            extrasParticleLayer.gameObject.AddComponent<Canvas>();
         }
         else if (extrasParticleLayer.parent != homeLayer)
             extrasParticleLayer.SetParent(homeLayer, false);
@@ -4435,6 +4444,8 @@ public partial class Main
         public float R;
         public Image Halo;
         public Image Core;
+        public RectTransform HaloRt;
+        public RectTransform CoreRt;
     }
 
     private readonly List<GoldParticle> goldParticles =
@@ -4470,6 +4481,8 @@ public partial class Main
                 p = new GoldParticle();
                 p.Halo = MakeParticleImage();
                 p.Core = MakeParticleImage();
+                p.HaloRt = p.Halo.rectTransform;
+                p.CoreRt = p.Core.rectTransform;
             }
             p.Pos = tailPos +
                 perp * ExtrasRand(-0.36f, 0.36f) * cw -
@@ -4487,6 +4500,10 @@ public partial class Main
             Place(p.Core.gameObject, p.Pos.x, p.Pos.y,
                 p.R * 2f, p.R * 2f);
             p.Core.color = WithA(GoldLight, 1f);
+            if (p.HaloRt == null) p.HaloRt = p.Halo.rectTransform;
+            if (p.CoreRt == null) p.CoreRt = p.Core.rectTransform;
+            p.HaloRt.localScale = Vector3.one;
+            p.CoreRt.localScale = Vector3.one;
             p.Halo.gameObject.SetActive(true);
             p.Core.gameObject.SetActive(true);
             goldParticles.Add(p);
@@ -4533,14 +4550,18 @@ public partial class Main
             }
             float prog = p.Life / p.Max;
             float a = (1f - prog) * (1f - prog);
-            float rr = p.R * (1f - prog * 0.55f);
-            Vector2 drawPos = new Vector2(p.Pos.x,
-                p.Pos.y + 18f * p.Life * p.Life);
-            Place(p.Halo.gameObject, drawPos.x, drawPos.y,
-                rr * 4.8f, rr * 4.8f);
+            // 只改 anchoredPosition/localScale，不每帧 Place
+            // 改 sizeDelta/anchor 触发布局重算（尺寸 spawn 时定）
+            float sc = 1f - prog * 0.55f;
+            var anchored = new Vector2(p.Pos.x - W / 2f,
+                H / 2f - (p.Pos.y + 18f * p.Life * p.Life));
+            if (p.HaloRt == null) p.HaloRt = p.Halo.rectTransform;
+            if (p.CoreRt == null) p.CoreRt = p.Core.rectTransform;
+            p.HaloRt.anchoredPosition = anchored;
+            p.HaloRt.localScale = new Vector3(sc, sc, 1f);
             p.Halo.color = WithA(Gold, a * 0.30f);
-            Place(p.Core.gameObject, drawPos.x, drawPos.y,
-                rr * 2f, rr * 2f);
+            p.CoreRt.anchoredPosition = anchored;
+            p.CoreRt.localScale = new Vector3(sc, sc, 1f);
             p.Core.color = WithA(GoldLight, a);
         }
     }

@@ -91,6 +91,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform panelLayer; // 表情/观战面板：盖手牌，不盖 overlay 弹窗
     private Transform overlayLayer;
     private Transform toastLayer;
+    private float badgeAnimAccum; // 徽章呼吸 30Hz 节流累积
+    private bool badgeTickFrame;
+    private int lastClockSec = -999;
+    private bool lastClockUrgent;
+    private float lastClockFill = -1f;
 
     private float safeM; // 安全区左右对称边距 pt（灵动岛侧）
     private float safeB; // 安全区底部边距 pt（Home 条）
@@ -302,6 +307,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         handLayer = MakeLayer(tableLayer, "Hand");
         actionLayer = MakeLayer(tableLayer, "Action");
         clockLayer = MakeLayer(tableLayer, "Clock");
+        // 时钟/特效独立子画布：每帧动画只重建本层，
+        // 不连带整张牌桌 Canvas（FPS 优化，层级顺序不变）
+        clockLayer.gameObject.AddComponent<Canvas>();
         dealLayer = MakeLayer(tableLayer, "Deal");
 #if UNITY_WEBGL && !UNITY_EDITOR
         // 网页版发牌层独立子画布：飞牌每帧动只重建发牌层，
@@ -313,6 +321,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 #endif
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
         fxLayer = MakeLayer(tableLayer, "Fx");
+        fxLayer.gameObject.AddComponent<Canvas>();
         panelLayer = MakeLayer(tableLayer, "Panel");
         overlayLayer = MakeLayer(canvasGo.transform, "Overlay");
         toastLayer = MakeLayer(canvasGo.transform, "Toast");
@@ -3072,19 +3081,37 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float v = Mathf.Max(0f, countdown);
         bool noLimit = EffectiveTurnSeconds <= 0f;
         bool urgent = !noLimit && v <= 5f;
-        clockFill.fillAmount = noLimit ? 1f
+        // 只在数值真正变化时赋值：同值赋值也标脏触发重建。
+        // fillAmount 量化到约 1/240 步进，肉眼仍连续。
+        float fill = noLimit ? 1f
             : Mathf.Clamp01(v / EffectiveTurnSeconds);
-        clockFill.color = urgent ? Color.red : Gold;
-        clockText.text = noLimit ? "∞" : Mathf.CeilToInt(v).ToString();
-        clockText.color = urgent ? new Color(1f, 0.45f, 0.42f) : Cream;
-        if (clockGlow != null)
-            clockGlow.color = urgent
-                ? new Color(1f, 0.1f, 0.1f, 0.5f) : WithA(Gold, 0.4f);
-        foreach (var part in clockAlarmParts)
-            if (part != null) part.color = urgent ? Color.red : Gold;
-        // ≤5 红环脉冲：偶数秒放大 1.09
-        float s = urgent && Mathf.CeilToInt(v) % 2 == 0 ? 1.09f : 1f;
-        clockRoot.transform.localScale = new Vector3(s, s, 1f);
+        if (Mathf.Abs(fill - lastClockFill) >= 1f / 240f
+            || fill <= 0f || fill >= 1f)
+        {
+            lastClockFill = fill;
+            clockFill.fillAmount = fill;
+        }
+        int sec = noLimit ? -1 : Mathf.CeilToInt(v);
+        if (sec != lastClockSec || urgent != lastClockUrgent)
+        {
+            lastClockSec = sec;
+            lastClockUrgent = urgent;
+            clockFill.color = urgent ? Color.red : Gold;
+            clockText.text = noLimit ? "∞" : sec.ToString();
+            clockText.color = urgent
+                ? new Color(1f, 0.45f, 0.42f) : Cream;
+            if (clockGlow != null)
+                clockGlow.color = urgent
+                    ? new Color(1f, 0.1f, 0.1f, 0.5f)
+                    : WithA(Gold, 0.4f);
+            foreach (var part in clockAlarmParts)
+                if (part != null)
+                    part.color = urgent ? Color.red : Gold;
+            // ≤5 红环脉冲：偶数秒放大 1.09
+            float s = urgent && sec % 2 == 0 ? 1.09f : 1f;
+            clockRoot.transform.localScale =
+                new Vector3(s, s, 1f);
+        }
     }
 
     // ------------------------------------------------------------ 气泡/特效
@@ -4185,6 +4212,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             Quaternion.Euler(0, 0, -8f * (1f - e));
         if (firstMarkGroup != null)
             firstMarkGroup.alpha = Mathf.Clamp01(enter * 3f);
+        // 光晕/星星呼吸同徽章 30Hz 节流，入场位移仍每帧
+        if (!badgeTickFrame) return;
         float pulse = 0.5f + 0.5f * Mathf.Sin(time * 6f);
         if (firstMarkGlow != null)
             firstMarkGlow.color =
@@ -5771,20 +5800,28 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         }
 
-        // 徽章动态：思考三金点呼吸 + 低牌数红光晕脉冲
-        for (int i = 0; i < thinkingDots.Count; i++)
+        // 徽章动态：思考三金点呼吸 + 低牌数红光晕脉冲。
+        // 呼吸动画 30Hz 更新足够（相位按绝对时间算，不漂移），
+        // 避免 120Hz 下每帧改颜色触发整张 Canvas 重建。
+        badgeAnimAccum += dt;
+        badgeTickFrame = badgeAnimAccum >= 1f / 30f;
+        if (badgeTickFrame)
         {
-            if (thinkingDots[i] == null) continue;
-            float a = 0.35f + 0.65f *
-                Mathf.Abs(Mathf.Sin(time * 7f - (i % 3) * 1.05f));
-            thinkingDots[i].color = WithA(GoldLight, a);
-        }
-        float lowPulse = 0.6f + 0.4f * Mathf.Sin(time * 5.7f);
-        foreach (var halo in lowHalos)
-        {
-            if (halo == null) continue;
-            halo.transform.localScale =
-                new Vector3(lowPulse, lowPulse, 1f);
+            badgeAnimAccum = 0f;
+            for (int i = 0; i < thinkingDots.Count; i++)
+            {
+                if (thinkingDots[i] == null) continue;
+                float a = 0.35f + 0.65f *
+                    Mathf.Abs(Mathf.Sin(time * 7f - (i % 3) * 1.05f));
+                thinkingDots[i].color = WithA(GoldLight, a);
+            }
+            float lowPulse = 0.6f + 0.4f * Mathf.Sin(time * 5.7f);
+            foreach (var halo in lowHalos)
+            {
+                if (halo == null) continue;
+                halo.transform.localScale =
+                    new Vector3(lowPulse, lowPulse, 1f);
+            }
         }
         UpdateFirstMarkAnim();
 

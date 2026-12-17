@@ -126,7 +126,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // Toast / FPS
     private GameObject toastRoot;
     private Text toastText;
+    private CanvasGroup toastGroup;
     private float toastUntil = -1f;
+    private float toastShownAt = -10f;
+    private float toastCx;
+    private float toastCy;
+    private float toastW;
     private Text fpsText;
     private int fpsFrames;
     private float fpsTimer;
@@ -295,9 +300,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         fpsText.gameObject.SetActive(setFps);
 
         // Toast（快速局提示样式：位置/宽高在 ShowToast 按实测字宽定）
-        toastRoot = new GameObject("Toast", typeof(RectTransform));
+        toastRoot = new GameObject("Toast", typeof(RectTransform),
+            typeof(CanvasGroup));
         toastRoot.transform.SetParent(toastLayer, false);
-        Place(toastRoot, W * 0.735f, 32f, 200f, 36f);
+        toastGroup = toastRoot.GetComponent<CanvasGroup>();
+        toastGroup.blocksRaycasts = false;
+        Place(toastRoot, W / 2f, H * 0.30f, 200f, 40f);
         toastRoot.SetActive(false);
 
         string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
@@ -1759,16 +1767,76 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
     }
 
+    // 小弹窗（Toast）：双风格跟随设置——国风玉绿金边胶囊 /
+    // 电竞霓虹切角发光；上方居中约三成高处，不挡对家头像与右上按钮，
+    // 牌桌/大厅/首页通用。弹出动画在 Update 里驱动（上浮+放大+淡入，
+    // 消失前淡出）。
     private void ShowToast(string text)
     {
-        float w = MeasureText(text, 15f) + 36f;
-        Place(toastRoot, W * 0.735f, 14f + 18f, w, 36f);
+        bool esport = btnStyle == "esport";
+        const float h = 40f;
+        float textW = MeasureText(text, 15f);
+        float w = Mathf.Clamp(textW + 58f, 120f, W - 160f);
+        toastCx = W / 2f;
+        toastCy = H * 0.30f;
+        toastW = w;
+        Place(toastRoot, toastCx, toastCy - 8f, w, h);
         Clear(toastRoot.transform);
-        InfoPanelIn(toastRoot.transform, 0, 0, w, 36f);
-        toastText = LabelIn(toastRoot.transform, text, 15f, GoldLight,
-            0, 0, w - 8f, 32f);
+        if (esport)
+        {
+            // 发光层 + 阴影 + 霓虹切角边 + 深色芯
+            var glow = PanelIn(toastRoot.transform, 0, 0, w + 10f,
+                h + 10f, WithA(Neon, 0.28f), true, 14f);
+            glow.sprite = cutSprite;
+            glow.type = Image.Type.Sliced;
+            var sh = PanelIn(toastRoot.transform, 0, 4f, w, h,
+                new Color(0f, 0f, 0f, 0.55f), true, 14f);
+            sh.sprite = cutSprite;
+            sh.type = Image.Type.Sliced;
+            var edge = PanelIn(toastRoot.transform, 0, 0, w, h,
+                Neon, true, 14f);
+            edge.sprite = cutSprite;
+            edge.type = Image.Type.Sliced;
+            var core = PanelIn(toastRoot.transform, 0, 0, w - 3f,
+                h - 3f, WithA(EsportCore, 0.94f), true, 12f);
+            core.sprite = cutSprite;
+            core.type = Image.Type.Sliced;
+        }
+        else
+        {
+            // 阴影 + 金渐变胶囊边 + 玉绿渐变芯 + 内细金线
+            PanelIn(toastRoot.transform, 0, 4f, w, h,
+                new Color(0f, 0f, 0f, 0.50f), true, h / 2f);
+            GradPanelIn(toastRoot.transform, 0, 0, w, h,
+                GoldLight, GoldDark, h / 2f);
+            GradPanelIn(toastRoot.transform, 0, 0, w - 3f, h - 3f,
+                new Color(0.07f, 0.38f, 0.28f, 0.94f),
+                new Color(0.02f, 0.20f, 0.15f, 0.95f), (h - 3f) / 2f);
+            var ring = PanelIn(toastRoot.transform, 0, 0, w - 9f,
+                h - 9f, new Color(0.98f, 0.82f, 0.45f, 0.40f),
+                true, (h - 9f) / 2f);
+            ring.sprite = RoundedRingSprite((h - 9f) / 2f, 1f);
+            ring.type = Image.Type.Sliced;
+        }
+        // 状态圆点（电竞带发光底）
+        float dotX = Mathf.Max(-textW / 2f - 4f, -w / 2f + 18f);
+        if (esport)
+        {
+            var dg = PanelIn(toastRoot.transform, dotX, 0, 15f, 15f,
+                WithA(Neon, 0.35f), false);
+            dg.sprite = circleSprite;
+        }
+        var dot = PanelIn(toastRoot.transform, dotX, 0, 8f, 8f,
+            esport ? Neon : GoldLight, false);
+        dot.sprite = circleSprite;
+        toastText = LabelIn(toastRoot.transform, text, 15f,
+            esport ? new Color(0.87f, 0.96f, 1.0f) : GoldLight,
+            8f, 0, w - 44f, 34f);
+        toastRoot.transform.localScale = new Vector3(0.96f, 0.96f, 1f);
+        if (toastGroup != null) toastGroup.alpha = 0f;
         toastRoot.SetActive(true);
-        toastUntil = time + 2f;
+        toastShownAt = time;
+        toastUntil = time + 2.2f;
     }
 
     // ------------------------------------------------------------ 牌面
@@ -5553,10 +5621,30 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         }
 
-        if (toastUntil > 0f && time > toastUntil)
+        if (toastUntil > 0f)
         {
-            toastRoot.SetActive(false);
-            toastUntil = -1f;
+            if (time > toastUntil)
+            {
+                toastRoot.SetActive(false);
+                toastUntil = -1f;
+            }
+            else
+            {
+                // 弹出：0.35 秒上浮 8pt + 0.96→1 放大 + 淡入；
+                // 最后 0.3 秒淡出
+                float age = time - toastShownAt;
+                float p = Mathf.Clamp01(age / 0.35f);
+                float e = 1f - Mathf.Pow(1f - p, 3f);
+                float remain = toastUntil - time;
+                float alpha = Mathf.Min(e,
+                    Mathf.Clamp01(remain / 0.3f));
+                if (toastGroup != null) toastGroup.alpha = alpha;
+                float sc = 0.96f + 0.04f * e;
+                toastRoot.transform.localScale =
+                    new Vector3(sc, sc, 1f);
+                Place(toastRoot, toastCx, toastCy - 8f * (1f - e),
+                    toastW, 40f);
+            }
         }
 
         if (setFps && fpsText != null)

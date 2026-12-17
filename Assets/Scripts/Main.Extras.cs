@@ -1030,7 +1030,12 @@ public partial class Main
     };
     private const long UpdatePkgMinBytes = 10L * 1024 * 1024;
     private const long UpdatePkgMaxBytes = 512L * 1024 * 1024;
-    private const float UpdateTimeout = 6f; // 单源硬超时（秒）
+    private const float UpdateTimeout = 6f; // 单轮硬上限（秒）
+    // 提前判定：已有合法结果、至少 3 个源已回应且开查满
+    // 3.5 秒时，不再等明显更慢的源（给更高版本留足到达
+    // 时间，又不让手动检查干等满 6 秒）
+    private const float UpdateEarlyDecideAfter = 3.5f;
+    private const int UpdateEarlyDecideSources = 3;
     private static readonly float[] UpdateRetryDelays = { 5f, 15f };
     private const string UpdateFallbackUrl =
         "https://github.com/qianboss1337/guan-dan-unity/releases/latest";
@@ -1059,6 +1064,9 @@ public partial class Main
     private int updateAttempt;
     private int updateGen;      // 轮次号：新一轮/已判定后旧回调作废
     private int updatePendingSources;  // 本轮还没回来的源数
+    private int updateRespondedSources; // 本轮已回应的源数
+    private float updateRoundStart;   // 本轮开始时刻
+    private float updateFirstValidAt = -1f; // 首个合法结果时刻
     private readonly List<UnityWebRequest> updateActiveReqs =
         new List<UnityWebRequest>();
     private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
@@ -1195,16 +1203,39 @@ public partial class Main
     private void CheckForUpdateExtras(bool manual)
     {
         if (IsWebExtras()) return; // 网页版不检测、不发请求
-        if (updateInflight || updateRetryWait >= 0f)
-        {
-            if (manual) updateStatus = "checking";
+        if (!manual && (updateInflight || updateRetryWait >= 0f))
             return;
+        if (manual && updateInflight && updateManual)
+            return; // 手动轮次已在跑，重复点按不重启计时
+        // 手动检查立即接管：取消自动重试等待，作废正在跑的
+        // 自动轮次并中止其请求，马上新开手动轮次。旧逻辑只置
+        // checking 不取消重试，用户点完要等自动三轮跑完
+        // （最坏约 38 秒）才出结果，就是一直「检查中」。
+        if (manual)
+        {
+            updateRetryWait = -1f;
+            AbortUpdateRound();
         }
         updateManual = manual;
         updateAttempt = 0;
         updateStatus = "checking";
         updateLastStart = Time.realtimeSinceStartup;
         StartUpdateRound();
+    }
+
+    // 作废当前轮次并中止在途请求；旧协程靠 gen 不符自行
+    // 退出且不触碰新轮次的 pending 计数
+    private void AbortUpdateRound()
+    {
+        updateGen++;
+        updateInflight = false;
+        updatePendingSources = 0;
+        updateBestData = null;
+        var reqs = new List<UnityWebRequest>(updateActiveReqs);
+        foreach (var r in reqs)
+        {
+            try { r.Abort(); } catch (Exception) { }
+        }
     }
 
     // 一轮并行查询：各源同时发，等全部回来（或各自超时）取
@@ -1216,7 +1247,11 @@ public partial class Main
         updateBestData = null;
         updateBestSourceIdx = int.MaxValue;
         updatePendingSources = UpdateSources.Length;
+        updateRespondedSources = 0;
+        updateRoundStart = Time.realtimeSinceStartup;
+        updateFirstValidAt = -1f;
         updateInflight = true;
+        StartCoroutine(UpdateRoundWatchdog(gen));
         string stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             .ToString();
         for (int i = 0; i < UpdateSources.Length; i++)
@@ -1228,6 +1263,63 @@ public partial class Main
         }
     }
 
+    // 轮次看门狗：单轮硬上限 6 秒必出结果；已有合法结果
+    // 且足够多源回应、开查满 3.5 秒时提前判定，不等慢源。
+    // 判定走 FinishUpdateRound（gen 作废 + 中止在途请求），
+    // 慢源迟到回调不会改判。
+    private IEnumerator UpdateRoundWatchdog(int gen)
+    {
+        while (gen == updateGen && updateInflight)
+        {
+            float elapsed =
+                Time.realtimeSinceStartup - updateRoundStart;
+            if (elapsed >= UpdateTimeout)
+            {
+                FinishUpdateRound(gen);
+                yield break;
+            }
+            if (updateBestData != null
+                && elapsed >= UpdateEarlyDecideAfter
+                && Time.realtimeSinceStartup - updateFirstValidAt
+                    >= 1.5f
+                && updateRespondedSources
+                    >= UpdateEarlyDecideSources)
+            {
+                FinishUpdateRound(gen);
+                yield break;
+            }
+            yield return null;
+        }
+    }
+
+    // 本轮判定（全部回来 / 提前判定 / 硬超时共用，幂等）：
+    // 先作废 gen 并中止在途请求，再按已有最高版判定；
+    // 无合法结果走失败/重试逻辑
+    private void FinishUpdateRound(int gen)
+    {
+        if (gen != updateGen || !updateInflight) return;
+        UpdateVersionData best = updateBestData;
+        AbortUpdateRound();
+        if (best != null) HandleUpdateData(best);
+        else UpdateRoundFailed();
+    }
+
+    // 更新检测匿名设备标识：独立生成并存 PlayerPrefs，
+    // 不复用联机 lan_token（那是联机身份凭据，不外发给
+    // 更新源）。存量值不是合法 Guid 时重新生成。
+    private static string UpdateDeviceId()
+    {
+        string id = PlayerPrefs.GetString("update_device_id", "");
+        Guid parsed;
+        if (!Guid.TryParse(id, out parsed) || parsed == Guid.Empty)
+        {
+            id = Guid.NewGuid().ToString();
+            PlayerPrefs.SetString("update_device_id", id);
+            PlayerPrefs.Save();
+        }
+        return id;
+    }
+
     private IEnumerator UpdateRequestRoutine(int gen, int sourceIdx,
         string url)
     {
@@ -1237,6 +1329,8 @@ public partial class Main
         req.timeout = Mathf.RoundToInt(UpdateTimeout);
         req.SetRequestHeader("Accept", "application/json");
         req.SetRequestHeader("User-Agent", "YiQiLaiGuanDan");
+        req.SetRequestHeader("X-App-Version", AppVersion);
+        req.SetRequestHeader("X-Device-Id", UpdateDeviceId());
         var op = req.SendWebRequest();
         float deadline = Time.realtimeSinceStartup + UpdateTimeout;
         while (!op.isDone)
@@ -1277,21 +1371,17 @@ public partial class Main
             if (cmp > 0 || (cmp == 0
                 && sourceIdx < updateBestSourceIdx))
             {
+                if (updateBestData == null)
+                    updateFirstValidAt = Time.realtimeSinceStartup;
                 updateBestData = data;
                 updateBestSourceIdx = sourceIdx;
             }
         }
+        updateRespondedSources++;
         updatePendingSources--;
         if (updatePendingSources > 0) yield break;
         // 本轮全部回来
-        updateInflight = false;
-        if (updateBestData != null)
-        {
-            UpdateVersionData best = updateBestData;
-            updateBestData = null;
-            HandleUpdateData(best);
-        }
-        else UpdateRoundFailed();
+        FinishUpdateRound(gen);
     }
 
     private void UpdateRoundFailed()
@@ -1750,7 +1840,7 @@ public partial class Main
 #endif
 
     // 设置页手动检查入口（照 check_update 激活逻辑）：已知有新版时
-    // 直接去下载；检查中/重试等待中点按忽略，其余立即开查
+    // 直接去下载；其余立即手动开查（取消重试等待/接管自动轮次）
     public void CheckUpdateManual()
     {
         if (updateStatus == "newer" && IsNewerVersion(updateTag))
@@ -1760,9 +1850,17 @@ public partial class Main
             if (overlay == "settings") CloseOverlay();
             updatePending = true;
         }
-        else if (!updateInflight && updateRetryWait < 0f)
+        else
         {
+            // 重试等待/自动轮次中点按也立即手动开查（接管逻辑
+            // 在 CheckForUpdateExtras）；状态文案立刻刷新，不等
+            // 下一帧状态变化检测（status 可能本就是 checking）
             CheckForUpdateExtras(true);
+            if (overlay == "settings")
+            {
+                extrasSettingsStatusSeen = updateStatus;
+                BuildOverlay();
+            }
         }
     }
 

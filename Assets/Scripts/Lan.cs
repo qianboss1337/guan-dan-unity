@@ -859,11 +859,11 @@ public class GuandanLan : MonoBehaviour
         CancellationTokenSource _cts;
 #endif
 
-        // url 为主通道（原生 wss://qian.baqian.space，网页同）；
-        // fallbackUrl 仅原生端：wss 连接阶段失败（未连上）时
-        // 自动回退明文 ws 直连 IP，已连上后断开不回退（走
-        // GuandanLan 重连逻辑，仍先试 wss）。网页 https 页面
-        // 不能连明文 ws，无回退。
+        // url 为主通道；fallbackUrl 仅原生端：连接阶段失败
+        // （未连上）时自动换回退地址，已连上后断开不回退
+        // （走 GuandanLan 重连逻辑）。网页版无回退，地址在
+        // ConnectOnlineGuest 按页面协议选好（http 页面 ws
+        // 直连 IP、https 页面 wss 域名）。
         public OnlineRelay(string url, string fallbackUrl = null)
         {
 #if UNITY_WEBGL
@@ -1236,12 +1236,35 @@ public class GuandanLan : MonoBehaviour
             return sb.ToString();
         }
     }
-    // 主通道 wss（qian.baqian.space 已有 https/wss 反代，
-    // 网页版一直在用）；原生端 wss 连不上自动回退明文 ws
-    // 直连 IP（OnlineRelay 内），不弄断现装连接。密码/token
+    // 主通道 wss（qian.baqian.space 已有 https/wss 反代）；
+    // 原生端 IP 直连优先、wss 回退（OnlineRelay 内）。
+    // 网页版按页面协议选址：http IP 页面走明文 ws 直连 IP
+    // （域名国内直连被拦时 IP 页面才能玩），https 页面
+    // （Pages/域名）走 wss——https 页面浏览器禁连明文 ws，
+    // http 页面连 wss 域名又会被拦，两边不能混。密码/token
     // 主通道改走 join 消息内字段（pwd/token/host），URL
     // query 同步保留一份与旧服务器双通道兼容，服务器升级
     // 后可只认 join 字段并逐步去掉 query。
+#if UNITY_WEBGL
+    static bool WebPageIsHttp()
+    {
+        string u = Application.absoluteURL ?? "";
+        return u.StartsWith("http://",
+            StringComparison.OrdinalIgnoreCase);
+    }
+#endif
+    // 在线 HTTP 基址（房间列表/延迟 ping）：原生 IP 直连；
+    // 网页 http 页面 IP、https 页面域名，与 WS 选址一致
+    string OnlineHttpBase()
+    {
+#if UNITY_WEBGL
+        return WebPageIsHttp()
+            ? "http://42.194.194.77:8989"
+            : "https://qian.baqian.space";
+#else
+        return "http://42.194.194.77:8989";
+#endif
+    }
     string OnlineUrl(bool host, bool fallback = false)
     {
         string url = (fallback ? OnlineServerWsFallback
@@ -2399,7 +2422,9 @@ public class GuandanLan : MonoBehaviour
         if (_relay != null) { _relay.Close(); _relay = null; }
         LatencyMs = -1; // 离房/重连延迟清零，不显示旧房间数值
 #if UNITY_WEBGL
-        _relay = new OnlineRelay(OnlineUrl(create));
+        // 网页按页面协议：http IP 页面 ws 直连 IP，
+        // https 页面 wss 域名（浏览器混合内容限制）
+        _relay = new OnlineRelay(OnlineUrl(create, WebPageIsHttp()));
 #else
         // 原生端 IP 直连优先：域名国内直连被拦时不用先等
         // wss 超时，IP 失败再回退域名 wss
@@ -3193,16 +3218,17 @@ public class GuandanLan : MonoBehaviour
     System.Collections.IEnumerator OnlineRoomsRoutine()
     {
         _onlineRoomsBusy = true;
-        // https 优先（原生/网页统一）；原生 https 失败回退
-        // 明文直连 IP，与 WS 回退策略一致
+        // 原生 IP 优先、域名回退；网页按页面协议单选
+        // （http 页面 IP、https 页面域名，混合内容限制）
+#if UNITY_WEBGL
+        string[] urls = { OnlineHttpBase() + "/api/rooms" };
+#else
         string[] urls =
         {
-#if !UNITY_WEBGL
-            // 原生端 IP 优先，域名被拦时列表秒开
-            "http://42.194.194.77:8989/api/rooms",
-#endif
+            OnlineHttpBase() + "/api/rooms",
             "https://qian.baqian.space/api/rooms",
         };
+#endif
         Dictionary<string, object> parsed = null;
         foreach (string url in urls)
         {
@@ -3309,11 +3335,8 @@ public class GuandanLan : MonoBehaviour
     {
         _serverPingBusy = true;
         long t0 = Conn.NowMs();
-        #if UNITY_WEBGL
-        string pingUrl = "https://qian.baqian.space/api/version";
-#else
-        string pingUrl = "http://42.194.194.77:8989/api/version";
-#endif
+        // 与 WS/房间列表同选址：原生 IP，网页按页面协议
+        string pingUrl = OnlineHttpBase() + "/api/version";
         using (var req = UnityWebRequest.Get(pingUrl))
         {
             req.timeout = 5;

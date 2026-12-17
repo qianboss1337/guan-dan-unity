@@ -14,6 +14,8 @@ public partial class Main
     private int pressGroupCol = -1;
     private bool pressGroupWasAll;
     private bool pressNarrowing;
+    private int pressCardId = -1;
+    private bool pressGroupDragged;
     // 整组选中后逐张累积（点几张选几张）：记录正在收窄的
     // 组合列及其已保留子集。列的牌 id 集合与当前选中子集都
     // 与记录一致才算延续收窄；提示/空白清空/出牌等外部改动
@@ -27,6 +29,71 @@ public partial class Main
     private int slideLast = -1;
     private bool peek;
     private int pressFinger = -999;
+    // 按压开始时的理牌列签名（每列牌 id 集合）。长按/滑动/
+    // 释放前复核：期间快照重组/手牌变化导致列对不上就取消
+    // 本次按压，不按旧列号误选。
+    private string pressGroupedSig = "";
+    // 第二指拦截：按压进行中后落下的手指登记在此，守卫射线
+    // 器对这些 pointerId 不返回任何命中，按钮点不响、漂浮牌
+    // 拖不动；手指抬起且从触摸列表消失后才解除（保证抬起
+    // 那一帧的 click 也被拦住）。
+    private static readonly HashSet<int> blockedPointers =
+        new HashSet<int>();
+    private bool guardRaycasterInstalled;
+
+    public static bool IsBlockedPointer(int pointerId)
+    {
+        return blockedPointers.Contains(pointerId);
+    }
+
+    private void EnsureGuardRaycaster()
+    {
+        if (guardRaycasterInstalled || canvasRt == null) return;
+        guardRaycasterInstalled = true;
+        var old = canvasRt.GetComponent<GraphicRaycaster>();
+        if (old != null && !(old is GuandanGuardRaycaster))
+        {
+            Object.DestroyImmediate(old);
+            canvasRt.gameObject.AddComponent<GuandanGuardRaycaster>();
+        }
+    }
+
+    private string GroupedSig()
+    {
+        if (!grouped) return "";
+        var sb = new System.Text.StringBuilder();
+        foreach (var g in groupedGroups)
+        {
+            foreach (var c in g.Cards)
+                sb.Append(c.Id.HasValue ? c.Id.Value : -1).Append(',');
+            sb.Append(';');
+        }
+        return sb.ToString();
+    }
+
+    // 按压状态复核：状态/浮层/阶段/托管/理牌列任一已变，
+    // 本次按压作废（返回 false），防长按/释放时按旧状态误选
+    private bool PressStillValid(bool needGrouped)
+    {
+        if (state != "table" || overlay != "" || trustee) return false;
+        if (phase != "my" && phase != "ai" && phase != "tribute")
+            return false;
+        if (needGrouped)
+        {
+            if (!grouped) return false;
+            if (pressGroupedSig != "" && GroupedSig() != pressGroupedSig)
+                return false;
+            if (pressGroupCol < 0
+                || pressGroupCol >= groupedGroups.Count)
+                return false;
+            bool inCol = false;
+            foreach (var c in groupedGroups[pressGroupCol].Cards)
+                if (c.Id.HasValue && c.Id.Value == pressCardId)
+                    inCol = true;
+            if (!inCol) return false;
+        }
+        return true;
+    }
     private RectTransform canvasRt;
     private float dealPrevT;
 
@@ -148,8 +215,11 @@ public partial class Main
                 float gx = x0 + col * (cw + gap) + cw / 2f;
                 for (int row = 0; row < groupedGroups[col].Cards.Count; row++)
                 {
+                    var gc = groupedGroups[col].Cards[row];
+                    bool gsel = gc.Id.HasValue &&
+                        selectedIds.Contains(gc.Id.Value);
                     centers.Add(new Vector2(gx,
-                        bottom - ch / 2f - row * stepY - (IsSel(idx) ? 8f : 0f)));
+                        bottom - ch / 2f - row * stepY - (gsel ? 8f : 0f)));
                     idx++;
                 }
             }
@@ -198,6 +268,12 @@ public partial class Main
     {
         float cw, ch;
         var centers = HandCenters(out cw, out ch);
+        if (centers.Count == 0) return -1;
+        float topY = float.MaxValue, botY = float.MinValue;
+        foreach (var c in centers)
+        { topY = Mathf.Min(topY, c.y); botY = Mathf.Max(botY, c.y); }
+        if (pos.y < topY - ch / 2f - 6f || pos.y > botY + ch / 2f + 6f)
+            return -1;
         int idx = 0;
         int best = -1;
         for (int col = 0; col < groupedGroups.Count; col++)
@@ -297,56 +373,143 @@ public partial class Main
             (ch / 2f - local.y) / ch * H);
     }
 
+    // 点按是否落在 UI 上（按钮/输入框/滑杆/滚动区/遮罩/面板）。
+    // 只看最上层命中：手牌与空白图形 raycastTarget 都是关的，
+    // 只要有命中就是 UI 挡在上面——哪怕是禁用按钮、更新弹窗
+    // 遮罩（overlay 为空时也在），都不穿透到下面选牌/过牌。
+    // 旧逻辑遍历全部命中找可交互按钮，遮挡物下面有按钮或
+    // 无按钮时都会误判穿透。
     private bool HitButton(Vector2 screen)
     {
         if (EventSystem.current == null) return false;
-        var data = new PointerEventData(EventSystem.current) { position = screen };
+        var data = new PointerEventData(EventSystem.current)
+        {
+            position = screen,
+            pointerId = pressFinger == -999 ? -1 : pressFinger,
+        };
         var results = new List<RaycastResult>();
         EventSystem.current.RaycastAll(data, results);
-        foreach (var r in results)
-        {
-            var btn = r.gameObject.GetComponentInParent<UnityEngine.UI.Button>();
-            if (btn != null && btn.interactable) return true;
-            if (r.gameObject.GetComponentInParent<FloatCardDrag>() != null) return true;
-            if (r.gameObject.GetComponentInParent<UnityEngine.UI.InputField>() != null) return true;
-            if (r.gameObject.GetComponentInParent<UnityEngine.UI.Slider>() != null) return true;
-            // 浮层遮罩等 raycast 图形：占位不选牌
-            var g = r.gameObject.GetComponent<UnityEngine.UI.Graphic>();
-            if (g != null && g.raycastTarget && overlay != "") return true;
-        }
-        return false;
+        if (results.Count == 0) return false;
+        var top = results[0].gameObject;
+        // 手牌层图形（理牌标签等）不算遮挡，放行选牌
+        if (handLayer != null
+            && top.transform.IsChildOf(handLayer))
+            return false;
+        return true;
     }
 
     private void InputUpdate()
     {
+        EnsureGuardRaycaster();
+        // 第二指拦截登记：按压进行中，其他手指一律登记拦截，
+        // 守卫射线器让它们点不响按钮/拖不动漂浮牌；抬起且从
+        // 触摸列表消失后解除（抬起帧的 click 同样被拦）
+        if (blockedPointers.Count > 0)
+        {
+            var present = new HashSet<int>();
+            for (int i = 0; i < Input.touchCount; i++)
+                present.Add(Input.GetTouch(i).fingerId);
+            blockedPointers.RemoveWhere(id => !present.Contains(id));
+        }
+        if (pressFinger != -999 || pressKind != "")
+        {
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                int fid = Input.GetTouch(i).fingerId;
+                if (fid != pressFinger) blockedPointers.Add(fid);
+            }
+        }
         if (peek) ApplyPeekAlpha(); // 按住期间手牌重建也要保持透明
-        // 长按选单张（理牌；托管中不选牌）
+        // 长按选单张（理牌；托管中不选牌）。触发前复核状态与
+        // 理牌列：按住期间开浮层/进结算/快照重组/开托管的，
+        // 取消本次按压，不按旧列误选
+        if (pressKind == "group" && !pressLongDone &&
+            time - pressTime >= 0.4f && pressCardIdx >= 0
+            && !PressStillValid(true))
+        {
+            pressLongDone = true;
+            pressKind = "cancelled";
+            SetPeek(false);
+        }
         if (!trustee && pressKind == "group" && !pressLongDone &&
             time - pressTime >= 0.4f && pressCardIdx >= 0)
         {
             pressLongDone = true;
             ClearNarrow(); // 长按选单张是独立模式，退出累积
-            SetSel(pressCardIdx, !IsSel(pressCardIdx));
+            if (pressCardId >= 0)
+            {
+                if (selectedIds.Contains(pressCardId))
+                    selectedIds.Remove(pressCardId);
+                else selectedIds.Add(pressCardId);
+            }
+            // pressCardId<0（无 id 牌）不选：pressCardIdx 是理牌列
+            // 展平下标，而 Hand 快照覆盖后是服务器降序，下标映射
+            // 会选到别的牌（点左列选小王、点右列选 6 的根因）。
             hintStep = 0;
             SndClick();
             RefreshHand(); RefreshAction();
         }
 
-        Vector2 screen; int phase; // 0 down 1 move 2 up
-        if (Input.touchCount > 0)
+        Vector2 screen = Vector2.zero; int phase = -1; // 0 down 1 move 2 up
+        bool haveInput = false;
+        if (Input.touchCount > 0 || pressFinger != -999)
         {
-            var t = Input.GetTouch(0);
-            if (pressFinger == -999 && t.phase == TouchPhase.Began)
-                pressFinger = t.fingerId;
-            if (t.fingerId != pressFinger) return;
-            screen = t.position;
-            phase = t.phase == TouchPhase.Began ? 0
-                : (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) ? 2 : 1;
+            // 按 fingerId 跟踪按下那根手指：只读 GetTouch(0) 时，
+            // 第一根手指抬起、第二根还按着，GetTouch(0) 变成
+            // 第二根，id 对不上就永远等不到释放，peek/选牌卡死。
+            bool found = false;
+            Touch t = default(Touch);
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                var cand = Input.GetTouch(i);
+                if (pressFinger == -999)
+                {
+                    // 空闲时只认新按下的手指；其余手指（先抬起
+                    // 那根的同伴等）不接管，也不落到鼠标模拟
+                    if (pressKind == "" &&
+                        cand.phase == TouchPhase.Began)
+                    {
+                        pressFinger = cand.fingerId;
+                        t = cand; found = true; break;
+                    }
+                }
+                else if (cand.fingerId == pressFinger)
+                {
+                    t = cand; found = true; break;
+                }
+            }
+            if (!found)
+            {
+                if (pressFinger != -999)
+                {
+                    // 跟踪的手指已消失却没收到 Ended/Canceled
+                    // （多指抬起顺序/切后台丢帧）：取消本次按压
+                    // 收尾，不当短按处理，防误选牌/误不出
+                    pressFinger = -999;
+                    SetPeek(false);
+                    pressKind = "";
+                    slideLast = -1;
+                    return;
+                }
+                if (pressKind == "") return; // 同伴手指不接管
+                // pressKind 非空且无跟踪手指 = 鼠标按压中，
+                // 落到下面鼠标处理，免漏掉鼠标释放
+            }
+            else
+            {
+                haveInput = true;
+                screen = t.position;
+                phase = t.phase == TouchPhase.Began ? 0
+                    : (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) ? 2 : 1;
+            }
         }
-        else if (Input.GetMouseButtonDown(0)) { screen = Input.mousePosition; phase = 0; }
-        else if (Input.GetMouseButtonUp(0)) { screen = Input.mousePosition; phase = 2; }
-        else if (Input.GetMouseButton(0) && pressKind != "") { screen = Input.mousePosition; phase = 1; }
-        else return;
+        if (!haveInput)
+        {
+            if (Input.GetMouseButtonDown(0)) { screen = Input.mousePosition; phase = 0; }
+            else if (Input.GetMouseButtonUp(0)) { screen = Input.mousePosition; phase = 2; }
+            else if (Input.GetMouseButton(0) && pressKind != "") { screen = Input.mousePosition; phase = 1; }
+            else return;
+        }
 
         Vector2 pos = ScreenToPt(screen);
         if (phase == 0) OnPress(pos, screen);
@@ -360,8 +523,10 @@ public partial class Main
         if (lanSound != null) lanSound.StartBgm();
         pressPos = pos; pressTime = time;
         pressLongDone = false; pressGroupCol = -1; pressCardIdx = -1;
+        pressCardId = -1; pressGroupDragged = false;
         pressNarrowing = false;
         pressGroupVisited.Clear();
+        pressGroupedSig = "";
         pressKind = "blank";
         if (state != "table" || overlay != "" || phase == "dealing" ||
             phase == "settling" || phase == "settlement" || phase == "idle")
@@ -392,6 +557,7 @@ public partial class Main
             if (grouped)
             {
                 pressKind = "group";
+                pressGroupedSig = GroupedSig();
                 pressCardIdx = idx;
                 // 列号由点中的牌反推，保证与 pressCardIdx 同列
                 pressGroupCol = ColOfIndex(idx);
@@ -399,10 +565,16 @@ public partial class Main
                 pressNarrowing = IsNarrowingCol(pressGroupCol);
                 if (pressGroupCol >= 0)
                 {
-                    int s = ColStart(pressGroupCol);
-                    pressGroupWasAll = groupedGroups[pressGroupCol].Cards.Count > 0;
-                    for (int i = 0; i < groupedGroups[pressGroupCol].Cards.Count; i++)
-                        if (!IsSel(s + i)) pressGroupWasAll = false;
+                    var gcards = groupedGroups[pressGroupCol].Cards;
+                    int row = idx - ColStart(pressGroupCol);
+                    if (row >= 0 && row < gcards.Count &&
+                        gcards[row].Id.HasValue)
+                        pressCardId = gcards[row].Id.Value;
+                    pressGroupWasAll = gcards.Count > 0;
+                    foreach (var c in gcards)
+                        if (!c.Id.HasValue ||
+                            !selectedIds.Contains(c.Id.Value))
+                            pressGroupWasAll = false;
                 }
             }
             else
@@ -424,6 +596,14 @@ public partial class Main
     private void OnDrag(Vector2 pos)
     {
         if (trustee) return; // 按压中途开托管，滑动不再选牌
+        // 滑动中状态/理牌列已变（浮层/结算/快照重组）：取消
+        if ((pressKind == "hand" && !PressStillValid(false))
+            || (pressKind == "group" && !PressStillValid(true)))
+        {
+            pressKind = "cancelled";
+            SetPeek(false);
+            return;
+        }
         if (pressKind == "hand")
         {
             int idx = HandIndexAt(pos);
@@ -448,13 +628,22 @@ public partial class Main
                 {
                     if (pressGroupVisited.Contains(c)) continue;
                     pressGroupVisited.Add(c);
-                    int s = ColStart(c);
-                    for (int i = 0; i < groupedGroups[c].Cards.Count; i++)
-                        if (IsSel(s + i) != !pressGroupWasAll)
-                        { SetSel(s + i, !pressGroupWasAll); changed = true; }
+                    foreach (var card in groupedGroups[c].Cards)
+                    {
+                        if (!card.Id.HasValue) continue;
+                        if (selectedIds.Contains(card.Id.Value)
+                            != !pressGroupWasAll)
+                        {
+                            if (!pressGroupWasAll)
+                                selectedIds.Add(card.Id.Value);
+                            else selectedIds.Remove(card.Id.Value);
+                            changed = true;
+                        }
+                    }
                 }
                 if (changed)
                 {
+                    pressGroupDragged = true;
                     ClearNarrow(); // 滑动整列选/取消，退出累积
                     hintStep = 0;
                     SndClick(); SndHaptic();
@@ -468,30 +657,43 @@ public partial class Main
     {
         float held = time - pressTime;
         float dist = Vector2.Distance(pos, pressPos);
-        if (!trustee && pressKind == "group" && !pressLongDone && held < 0.4f &&
-            dist < 24f && pressGroupCol >= 0)
+        if (!trustee && pressKind == "group" && !pressLongDone &&
+            !pressGroupDragged && held < 0.4f &&
+            dist < 24f && PressStillValid(true))
         {
-            int s = ColStart(pressGroupCol);
-            int n = groupedGroups[pressGroupCol].Cards.Count;
-            bool inCol = pressCardIdx >= s && pressCardIdx < s + n;
+            // 按列内牌 id 选/取消，不经手牌下标映射，点哪列选哪组
+            var gcards = groupedGroups[pressGroupCol].Cards;
+            int n = gcards.Count;
+            bool inCol = false;
+            foreach (var c in gcards)
+                if (c.Id.HasValue && c.Id.Value == pressCardId)
+                    inCol = true;
             if (n > 1 && pressNarrowing && inCol)
             {
-                // 整组选中后逐张累积：点哪张加哪张，已保留的
-                // 再点一次取消该张，其余保留不动。点满整组或
-                // 全部取消时 RefreshNarrow 自动退出累积模式。
-                SetSel(pressCardIdx, !IsSel(pressCardIdx));
+                if (selectedIds.Contains(pressCardId))
+                    selectedIds.Remove(pressCardId);
+                else selectedIds.Add(pressCardId);
                 RefreshNarrow(pressGroupCol);
             }
             else if (n > 1 && pressGroupWasAll && inCol)
             {
-                // 整组已选中，单点一张只留那张，并进入累积
-                for (int i = 0; i < n; i++) SetSel(s + i, s + i == pressCardIdx);
+                foreach (var c in gcards)
+                {
+                    if (!c.Id.HasValue) continue;
+                    if (c.Id.Value == pressCardId)
+                        selectedIds.Add(c.Id.Value);
+                    else selectedIds.Remove(c.Id.Value);
+                }
                 RefreshNarrow(pressGroupCol);
             }
             else
             {
-                // 未整组选中（或单张列）：短按整组选/取消
-                for (int i = 0; i < n; i++) SetSel(s + i, !pressGroupWasAll);
+                foreach (var c in gcards)
+                {
+                    if (!c.Id.HasValue) continue;
+                    if (!pressGroupWasAll) selectedIds.Add(c.Id.Value);
+                    else selectedIds.Remove(c.Id.Value);
+                }
                 ClearNarrow();
             }
             hintStep = 0;
@@ -499,7 +701,8 @@ public partial class Main
             RefreshHand(); RefreshAction();
         }
         else if (pressKind == "blank" && held < 0.25f && dist < 10f &&
-            state == "table" && overlay == "" && !trustee)
+            state == "table" && overlay == "" && !trustee
+            && (phase == "my" || phase == "ai"))
         {
             if (noBeat && IsMyTurn)
             { selectedIds.Clear(); ClearNarrow(); PassMine(); }
@@ -511,12 +714,28 @@ public partial class Main
                 RefreshHand(); RefreshAction();
             }
         }
-        else if (pressKind == "trustee_hand" && held < 0.25f && dist < 10f)
+        else if (pressKind == "trustee_hand" && held < 0.25f && dist < 10f
+            && state == "table" && overlay == "" && trustee)
         {
             SetTrustee(false);
         }
         SetPeek(false);
         pressKind = "";
         slideLast = -1;
+    }
+}
+
+// 第二指守卫射线器：被拦截的 pointerId（按压进行中后落下的
+// 手指）不返回任何命中，EventSystem 对它不发 PointerDown/
+// Click/Drag，按钮点不响、漂浮牌拖不动；第一指与鼠标照常。
+public class GuandanGuardRaycaster : GraphicRaycaster
+{
+    public override void Raycast(PointerEventData eventData,
+        List<RaycastResult> resultAppendList)
+    {
+        if (eventData != null
+            && Main.IsBlockedPointer(eventData.pointerId))
+            return;
+        base.Raycast(eventData, resultAppendList);
     }
 }

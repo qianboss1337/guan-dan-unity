@@ -30,6 +30,7 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
         "android.permission.NEARBY_WIFI_DEVICES",
         // 应用内下载更新后拉起系统安装器
         "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.READ_PHONE_STATE",
     };
 
     private const string AndroidNs =
@@ -94,7 +95,7 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
             string pkg = root.GetAttribute("package");
             XmlElement provider = doc.CreateElement("provider");
             provider.SetAttribute("name", AndroidNs,
-                "androidx.core.content.FileProvider");
+                "com.qianboss1337.yiqilaiguandan.unity.GuandanFileProvider");
             provider.SetAttribute("authorities", AndroidNs,
                 pkg + ".fileprovider");
             provider.SetAttribute("exported", AndroidNs, "false");

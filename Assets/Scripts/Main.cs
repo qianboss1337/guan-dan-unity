@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.4";
+    private const string AppVersion = "V1.5";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -1208,6 +1208,38 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     // wifi 纹理（照 Godot _icon wifi：3 道上弧 + 圆点，解析绘制，
     // 不再用实心圆叠遮罩）
+    private Sprite globeSprite;
+    private Sprite GlobeSprite()
+    {
+        if (globeSprite != null) return globeSprite;
+        const int size = 128;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = new Color[size * size];
+        float c = size / 2f, r = 56f, lw = 7f;
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = x + 0.5f - c, dy = y + 0.5f - c;
+            float d = Mathf.Sqrt(dx * dx + dy * dy);
+            float a = 0f;
+            // 外圈
+            a = Mathf.Max(a, Mathf.Clamp01(lw / 2f - Mathf.Abs(d - r) + 0.5f));
+            // 赤道横线
+            if (Mathf.Abs(dx) < r)
+                a = Mathf.Max(a, Mathf.Clamp01(lw / 2f - Mathf.Abs(dy) + 0.5f));
+            // 竖椭圆经线：(dx/(r*0.45))^2+(dy/r)^2=1
+            float e = Mathf.Sqrt((dx * dx) / (r * 0.45f * r * 0.45f)
+                + (dy * dy) / (r * r));
+            a = Mathf.Max(a, Mathf.Clamp01(lw / 2f - Mathf.Abs(e - 1f) * r * 0.45f + 0.5f));
+            px[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(a));
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        globeSprite = Sprite.Create(tex,
+            new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
+        return globeSprite;
+    }
+
     private Sprite WifiSprite()
     {
         if (wifiSprite != null) return wifiSprite;
@@ -1337,17 +1369,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
             case "globe":
             {
-                // 地球：外圈 + 横线 + 竖椭圆线（两条斜线近似经线）
-                var ring = PanelIn(t, 0, 0, size, size, color, false);
-                ring.sprite = RoundedRingSprite(size / 2f, 1.8f * u);
-                ring.type = Image.Type.Simple;
-                PanelIn(t, 0, 0, size * 0.92f, 1.6f * u, color, false);
-                var mer1 = PanelIn(t, -size * 0.18f, 0, 1.6f * u,
-                    size * 0.92f, WithA(color, 0.85f), false);
-                mer1.transform.localRotation = Quaternion.Euler(0, 0, 18f);
-                var mer2 = PanelIn(t, size * 0.18f, 0, 1.6f * u,
-                    size * 0.92f, WithA(color, 0.85f), false);
-                mer2.transform.localRotation = Quaternion.Euler(0, 0, -18f);
+                var img = PanelIn(t, 0, 0, size, size, color, false);
+                img.sprite = GlobeSprite();
+                img.type = Image.Type.Simple;
                 break;
             }
             case "book":
@@ -1743,7 +1767,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         toastText = LabelIn(toastRoot.transform, text, 15f, GoldLight,
             0, 0, w - 8f, 32f);
         toastRoot.SetActive(true);
-        toastUntil = time + 4f;
+        toastUntil = time + 2f;
     }
 
     // ------------------------------------------------------------ 牌面
@@ -1996,6 +2020,35 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float gap = 10f;
             float halfW = (bw - gap) / 2f;
             Color fg = StyleFg();
+            if (web)
+            {
+                // 网页版：在线联机（左）+ 下载 App（右，局域网网页做不了）
+                var onlineBtnW = Btn(homeLayer, "",
+                    cxr - halfW / 2f - gap / 2f, y + lanH / 2f,
+                    halfW, lanH, false, 19f, () =>
+                    {
+                        ClickHaptic();
+                        OnlineOpenLobby();
+                    });
+                IconIn(onlineBtnW.transform, "globe",
+                    -halfW / 2f + 40f, 0f, 19f, fg);
+                LabelInLeft(onlineBtnW.transform, "在线联机", 19f, fg,
+                    -halfW / 2f + 58f, 0f);
+                var dlBtn = Btn(homeLayer, "",
+                    cxr + halfW / 2f + gap / 2f, y + lanH / 2f,
+                    halfW, lanH, false, 19f, () =>
+                    {
+                        ClickHaptic();
+                        OpenExternalUrl(
+                            "https://github.com/qianboss1337/guan-dan-unity/releases/latest");
+                    });
+                IconIn(dlBtn.transform, "wifi",
+                    -halfW / 2f + 40f, 0f, 19f, fg);
+                LabelInLeft(dlBtn.transform, "下载 App", 19f, fg,
+                    -halfW / 2f + 58f, 0f);
+            }
+            else
+            {
             // 在线联机（服务器房间转发，跨网络）
             var onlineBtn = Btn(homeLayer, "", cxr - halfW / 2f - gap / 2f,
                 y + lanH / 2f, halfW, lanH, false, 19f, () =>
@@ -2010,7 +2063,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             IconIn(onlineBtn.transform, "globe",
                 -halfW / 2f + 40f, 0f, 19f, fg);
             LabelInLeft(onlineBtn.transform,
-                web ? "下载 App" : "在线联机", 19f, fg,
+                "在线联机", 19f, fg,
                 -halfW / 2f + 58f, 0f);
             // 局域网联机
             var lanBtn = Btn(homeLayer, "", cxr + halfW / 2f + gap / 2f,
@@ -2025,9 +2078,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 });
             IconIn(lanBtn.transform, "wifi",
                 -halfW / 2f + 40f, 0f, 19f, fg);
-            LabelInLeft(lanBtn.transform,
-                web ? "下载 App" : "局域网联机", 19f, fg,
+            LabelInLeft(lanBtn.transform, "局域网联机", 19f, fg,
                 -halfW / 2f + 58f, 0f);
+            }
         }
         y += lanH + 10f;
 
@@ -2335,7 +2388,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private float BadgeHalfW(int seat)
     {
         float textW = Mathf.Max(MeasureText(names[seat], 14f),
-            MeasureText("剩 " + counts[seat] + " 张", 11.5f));
+            MeasureText("剩 " + counts[seat] + " 张"
+                + (netDisconnectedSeats.Contains(seat)
+                    ? " · 断线托管"
+                    : netManualTrusteeSeats.Contains(seat)
+                        ? " · 托管中" : ""), 11.5f));
         float w = 18f + 42f + 8f + textW +
             (aiThinkingSeat == seat ? 24f : 0f);
         return w * 1.06f / 2f;
@@ -2348,9 +2405,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float avatar = compact ? 34f : 42f;
         float padH = compact ? 7f : 9f;
         float padV = compact ? 4f : 6f;
+        // 托管标志：手动「托管中」/断线「断线托管」（联机座位）
+        string trusteeFlag = netDisconnectedSeats.Contains(seat)
+            ? "断线托管"
+            : netManualTrusteeSeats.Contains(seat) ? "托管中" : "";
         // 名字14 / 剩X张11.5 实测字宽，不再字数估算
         float textW = Mathf.Max(MeasureText(names[seat], 14f),
-            MeasureText("剩 " + counts[seat] + " 张", 11.5f));
+            MeasureText("剩 " + counts[seat] + " 张"
+                + (trusteeFlag == "" ? "" : " · " + trusteeFlag),
+                11.5f));
         bool thinking = aiThinkingSeat == seat;
         float w = padH * 2f + avatar + 8f + textW + (thinking ? 24f : 0f);
         float h = avatar + padV * 2f;
@@ -2383,7 +2446,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         string remain = finished.Contains(seat)
             ? "已出完"
             : "剩 " + counts[seat] + " 张";
-        LabelLeft(tableStaticLayer, remain, 11.5f, WithA(Cream, 0.75f),
+        if (trusteeFlag != "") remain += " · " + trusteeFlag;
+        LabelLeft(tableStaticLayer, remain, 11.5f,
+            trusteeFlag == "断线托管"
+                ? new Color(1.0f, 0.62f, 0.52f)
+                : trusteeFlag != "" ? GoldLight
+                : WithA(Cream, 0.75f),
             tx, center.y + 9f);
         // 思考三金点呼吸（替代省略号）
         if (thinking)
@@ -2952,16 +3020,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             string text = bubbleText[seat];
             if (string.IsNullOrEmpty(text) || time > bubbleUntil[seat])
                 continue;
-            float w = MeasureText(text, 13.5f) + 24f;
+            bool isEmoji = text.Length <= 2
+                && EmojiTex(text) != null;
+            float w = isEmoji ? 44f : MeasureText(text, 13.5f) + 24f;
+            float bh = isEmoji ? 40f : 27f;
             Vector2 pos = positions[seat];
             if (seat == 2)
                 pos.x = Mathf.Max(pos.x, W / 2f + 40f + w / 2f);
-            Panel(bubbleLayer, pos.x, pos.y, w, 27f, Gold,
-                true, false, 13.5f);
-            Panel(bubbleLayer, pos.x, pos.y, w - 3.2f, 27f - 3.2f,
-                Color.white, true, false, 11.9f);
-            Label(bubbleLayer, text, 13.5f, new Color(0.12f, 0.14f, 0.20f),
-                pos.x, pos.y, w - 8f, 24);
+            Panel(bubbleLayer, pos.x, pos.y, w, bh, Gold,
+                true, false, bh / 2f);
+            Panel(bubbleLayer, pos.x, pos.y, w - 3.2f, bh - 3.2f,
+                Color.white, true, false, (bh - 3.2f) / 2f);
+            if (isEmoji)
+                EmojiLabel(bubbleLayer, text, pos.x, pos.y, 30f);
+            else
+                Label(bubbleLayer, text, 13.5f,
+                    new Color(0.12f, 0.14f, 0.20f),
+                    pos.x, pos.y, w - 8f, 24);
         }
     }
 
@@ -4054,6 +4129,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             PartnerWinning = lastPlaySeat == partner,
             PartnerRemaining = partnerRemaining,
             OpponentMinRemaining = opponentMin,
+            NextOpponentRemaining = finished.Contains((seat + 1) % 4)
+                ? 27 : hands[(seat + 1) % 4].Count,
         };
     }
 
@@ -4146,12 +4223,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void DoPlay(int seat, List<Card> cards)
     {
-        var info = GuandanEngine.Classify(cards, roundLevel);
+        bool wasBeat = lastPlaySeat >= 0 && lastPlaySeat != seat;
+        // 意图随上家：跟钢板时歧义 6 张按钢板落定，领出默认连对
+        var info = GuandanEngine.ClassifyForPrev(cards,
+            wasBeat ? lastPlayInfo : null, roundLevel);
         if (!info.Valid) return;
         aiThinkingSeat = -1;
         aiHasPending = false;
         firstMarkSeat = -1;
-        bool wasBeat = lastPlaySeat >= 0 && lastPlaySeat != seat;
         int remaining = hands[seat].Count - cards.Count;
         if (info.IsBomb)
         {
@@ -4380,7 +4459,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bool firstHint = hintStep == 0;
         hintStep++;
         SelectCards(pick);
-        var info = GuandanEngine.Classify(pick, roundLevel);
+        var info = GuandanEngine.ClassifyForPrev(pick, prev, roundLevel);
         broadcast = "提示：" + info.Name + "（再点一次提示换一组合）";
         if (advice.Note != "" && firstHint)
             broadcast = advice.Note + " 提示：" + info.Name;
@@ -5372,7 +5451,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             down.sprite = DiamondSprite();
         }
         float by = panelTop + ph - 53f;
-        if (netRole == "guest")
+        if (netRole == "guest" && !LanIsRoomHost())
         {
             string glabel = mode == "quick" ? "回到首页" : "等待房主开始下一局";
             float gbw = MeasureText(glabel, 20f) + 104f;

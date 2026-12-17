@@ -47,7 +47,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/readme-online-20261218-0215.png" width="860" alt="一起来掼蛋在线联机">
+  <img src="docs/screenshots/readme-lan-real-20261218-0229.jpg" width="860" alt="一起来掼蛋局域网联机">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-settings-real-20261218-0230.jpg" width="860" alt="一起来掼蛋房间设置">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-lobby-real-20261218-0230.jpg" width="860" alt="一起来掼蛋在线房间大厅">
 </p>
 
 ## 功能亮点

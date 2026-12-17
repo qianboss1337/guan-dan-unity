@@ -1066,6 +1066,7 @@ public partial class Main
     private double updateLastStart;   // Time.realtimeSinceStartup
     private string extrasSettingsStatusSeen = "";
     private GameObject updatePromptRoot;
+    private float updateNotesScroll; // 弹窗日志滚动位置（重建保留）
     private Image updateDim;
     private CanvasGroup updatePromptGroup;
 
@@ -1391,6 +1392,7 @@ public partial class Main
             updateTag = tag;
             updateNotes = (!string.IsNullOrEmpty(data.notes)
                 ? data.notes : (data.body ?? "")).Trim();
+            updateNotesScroll = 0f; // 新弹窗日志从顶部看起
             // 下发链接逐个规范化+白名单校验，相对直链补全为
             // 绝对 URL；校验不过退回拼装/兜底地址
             updateUrl = NormalizeUpdateUrl(
@@ -1889,8 +1891,8 @@ public partial class Main
         updatePromptGroup = updatePromptRoot.GetComponent<CanvasGroup>();
         var root = updatePromptRoot.transform;
 
-        float pw = Mathf.Min(600f, W - 56f);
-        float ph = Mathf.Min(320f, SafeH - 32f);
+        float pw = Mathf.Min(640f, W - 48f);
+        float ph = Mathf.Min(384f, SafeH - 24f);
         float px = (W - pw) / 2f;
         float py = (SafeH - ph) / 2f;
         float pcx = W / 2f;
@@ -1903,33 +1905,111 @@ public partial class Main
         Color titleC = esport ? new Color(0.55f, 0.95f, 1.0f) : GoldLight;
         Color bodyC = esport ? new Color(0.88f, 0.97f, 1.0f) : Cream;
         Label(root, "发现新版本 " + updateTag, 25, titleC, pcx,
-            py + 46f, pw - 40f, 34);
+            py + 40f, pw - 40f, 34);
         Label(root, "当前版本 " + AppVersion, 13.5f,
-            WithA(bodyC, 0.8f), pcx, py + 74f, pw - 40f, 20);
+            WithA(bodyC, 0.8f), pcx, py + 66f, pw - 40f, 20);
 
-        float ny = py + 108f;
-        int shown = 0;
+        // 日志滚动区：标题与下载区之间独立视口，触摸拖动/滚轮
+        // 上下滚动看全全部条目；状态/进度/按钮固定在视口外。
+        // 视口 Image 吃射线，滚动不穿透下层、不误触按钮。
+        float viewTop = py + 86f;
+        float viewBot = py + ph - 118f;
+        float viewH = Mathf.Max(60f, viewBot - viewTop);
+        float viewW = pw - 36f;
+        float lineH = 25f;
+        var noteLines = new List<string[]>();
         foreach (string raw in updateNotes.Split('\n'))
         {
             string line = raw.Trim();
-            if (line.StartsWith("- ") || line.StartsWith("* "))
+            if (line.StartsWith("- ") || line.StartsWith("* ")
+                || line.StartsWith("• ") || line.StartsWith("● "))
                 line = line.Substring(2);
             line = StripEmoji(line.Trim()).Trim();
-            if (line == "" || shown >= 4) continue;
+            if (line == "") continue;
             bool first = true;
-            foreach (string ln in WrapTextExtras(line, 15.5f,
-                         pw - 130f))
+            foreach (string ln in WrapTextExtras(line, 15f,
+                         viewW - 64f))
             {
-                if (shown >= 4) break;
-                if (first)
-                {
-                    Label(root, "◆", 10, titleC, px + 62f, ny, 20, 18);
-                    first = false;
-                }
-                LabelLeft(root, ln, 15.5f, bodyC, px + 78f, ny);
-                ny += 27f;
-                shown++;
+                noteLines.Add(new[] { ln, first ? "1" : "" });
+                first = false;
             }
+        }
+        if (noteLines.Count == 0)
+            noteLines.Add(new[] { "新版本已发布", "1" });
+        float contentH = noteLines.Count * lineH + 14f;
+        float maxScroll = Mathf.Max(0f, contentH - viewH);
+        updateNotesScroll = Mathf.Clamp(updateNotesScroll, 0f,
+            maxScroll);
+
+        var viewGo = new GameObject("UpdateNotesScroll",
+            typeof(RectTransform), typeof(Image), typeof(Mask),
+            typeof(ScrollRect));
+        viewGo.transform.SetParent(root, false);
+        Place(viewGo, pcx, viewTop + viewH / 2f, viewW, viewH);
+        var viewImg = viewGo.GetComponent<Image>();
+        viewImg.color = Color.white;
+        viewImg.raycastTarget = true;
+        viewGo.GetComponent<Mask>().showMaskGraphic = false;
+        var contentGo = new GameObject("Content",
+            typeof(RectTransform));
+        contentGo.transform.SetParent(viewGo.transform, false);
+        var contentRt = contentGo.GetComponent<RectTransform>();
+        contentRt.anchorMin = new Vector2(0f, 1f);
+        contentRt.anchorMax = new Vector2(1f, 1f);
+        contentRt.pivot = new Vector2(0.5f, 1f);
+        contentRt.sizeDelta = new Vector2(0f, contentH);
+        contentRt.anchoredPosition =
+            new Vector2(0f, updateNotesScroll);
+        var scroll = viewGo.GetComponent<ScrollRect>();
+        scroll.content = contentRt;
+        scroll.viewport = viewGo.GetComponent<RectTransform>();
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.inertia = true;
+        scroll.decelerationRate = 0.12f;
+        scroll.scrollSensitivity = 46f;
+
+        for (int i = 0; i < noteLines.Count; i++)
+        {
+            float dy = -contentH / 2f + 12f + i * lineH + lineH / 2f;
+            if (noteLines[i][1] == "1")
+                LabelIn(contentGo.transform, "◆", 10, titleC,
+                    -viewW / 2f + 26f, dy, 20, 18);
+            LabelInLeft(contentGo.transform, noteLines[i][0], 15f,
+                bodyC, -viewW / 2f + 42f, dy);
+        }
+
+        // 滚动条（可滚时显示）：轨道+滑块随滚动位置移动
+        if (maxScroll > 1f)
+        {
+            float trackX = pcx + viewW / 2f - 7f;
+            float trackH = viewH - 10f;
+            Panel(root, trackX, viewTop + viewH / 2f, 5f, trackH,
+                WithA(bodyC, 0.18f), true, false, 2.5f);
+            float thumbH = Mathf.Max(34f,
+                trackH * viewH / contentH);
+            var thumb = Panel(root, trackX, viewTop + 5f + thumbH / 2f,
+                5f, thumbH, WithA(titleC, 0.85f), true, false, 2.5f);
+            System.Action placeThumb = () =>
+            {
+                float f = maxScroll > 0f
+                    ? Mathf.Clamp01(contentRt.anchoredPosition.y
+                        / maxScroll) : 0f;
+                Place(thumb.gameObject, trackX,
+                    viewTop + 5f + thumbH / 2f
+                        + f * (trackH - thumbH), 5f, thumbH);
+            };
+            placeThumb();
+            scroll.onValueChanged.AddListener(v =>
+            {
+                updateNotesScroll = Mathf.Clamp(
+                    contentRt.anchoredPosition.y, 0f, maxScroll);
+                placeThumb();
+            });
+            Label(root, "上下滑动查看全部", 11f,
+                WithA(bodyC, 0.55f), pcx, viewBot + 9f,
+                pw - 60f, 16);
         }
 
         // 下载状态行（进度/结果），平时为空；进度更新只改

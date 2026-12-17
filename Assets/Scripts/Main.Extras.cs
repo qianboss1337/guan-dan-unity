@@ -1320,6 +1320,86 @@ public partial class Main
         return id;
     }
 
+    // 更新检测设备型号头：iOS 的 SystemInfo.deviceModel 是
+    // 标识符（如 iPhone17,2），映射成常见机型名便于后台辨认；
+    // 未收录的标识（新机/iPad 等）原样发。安卓的 deviceModel
+    // 本身就是型号名（如 SM-S9280），直接用。最后统一清洗：
+    // 只留可打印 ASCII、空白折叠、限长 64，防请求头注入与
+    // 异常长值；清洗后为空回退 unknown。
+    private static string UpdateDeviceModel()
+    {
+        string raw = (SystemInfo.deviceModel ?? "").Trim();
+        string model;
+        switch (raw)
+        {
+            case "iPhone10,1":
+            case "iPhone10,4": model = "iPhone 8"; break;
+            case "iPhone10,2":
+            case "iPhone10,5": model = "iPhone 8 Plus"; break;
+            case "iPhone10,3":
+            case "iPhone10,6": model = "iPhone X"; break;
+            case "iPhone11,2": model = "iPhone XS"; break;
+            case "iPhone11,4":
+            case "iPhone11,6": model = "iPhone XS Max"; break;
+            case "iPhone11,8": model = "iPhone XR"; break;
+            case "iPhone12,1": model = "iPhone 11"; break;
+            case "iPhone12,3": model = "iPhone 11 Pro"; break;
+            case "iPhone12,5": model = "iPhone 11 Pro Max"; break;
+            case "iPhone12,8":
+                model = "iPhone SE (2nd generation)"; break;
+            case "iPhone13,1": model = "iPhone 12 mini"; break;
+            case "iPhone13,2": model = "iPhone 12"; break;
+            case "iPhone13,3": model = "iPhone 12 Pro"; break;
+            case "iPhone13,4": model = "iPhone 12 Pro Max"; break;
+            case "iPhone14,4": model = "iPhone 13 mini"; break;
+            case "iPhone14,5": model = "iPhone 13"; break;
+            case "iPhone14,2": model = "iPhone 13 Pro"; break;
+            case "iPhone14,3": model = "iPhone 13 Pro Max"; break;
+            case "iPhone14,6":
+                model = "iPhone SE (3rd generation)"; break;
+            case "iPhone14,7": model = "iPhone 14"; break;
+            case "iPhone14,8": model = "iPhone 14 Plus"; break;
+            case "iPhone15,2": model = "iPhone 14 Pro"; break;
+            case "iPhone15,3": model = "iPhone 14 Pro Max"; break;
+            case "iPhone15,4": model = "iPhone 15"; break;
+            case "iPhone15,5": model = "iPhone 15 Plus"; break;
+            case "iPhone16,1": model = "iPhone 15 Pro"; break;
+            case "iPhone16,2": model = "iPhone 15 Pro Max"; break;
+            case "iPhone17,1": model = "iPhone 16 Pro"; break;
+            case "iPhone17,2": model = "iPhone 16 Pro Max"; break;
+            case "iPhone17,3": model = "iPhone 16"; break;
+            case "iPhone17,4": model = "iPhone 16 Plus"; break;
+            case "iPhone17,5": model = "iPhone 16e"; break;
+            case "iPhone18,1": model = "iPhone 17 Pro"; break;
+            case "iPhone18,2": model = "iPhone 17 Pro Max"; break;
+            case "iPhone18,3": model = "iPhone 17"; break;
+            case "iPhone18,4": model = "iPhone Air"; break;
+            case "iPhone18,5": model = "iPhone 17e"; break;
+            case "iPhone19,2": model = "iPhone 18 Pro"; break;
+            case "iPhone19,3":
+            case "iPhone19,7": model = "iPhone 18 Pro Max"; break;
+            case "iPhone19,4": model = "iPhone Duo"; break;
+            default: model = raw; break;
+        }
+        var sb = new System.Text.StringBuilder(model.Length);
+        bool lastSpace = true; // 顺带去掉首部空白
+        foreach (char c in model)
+        {
+            if (c == ' ' || c == '\t')
+            {
+                if (!lastSpace) sb.Append(' ');
+                lastSpace = true;
+                continue;
+            }
+            if (c < 0x21 || c > 0x7E) continue; // 控制/非 ASCII 丢弃
+            sb.Append(c);
+            lastSpace = false;
+            if (sb.Length >= 64) break;
+        }
+        string cleaned = sb.ToString().TrimEnd();
+        return cleaned.Length > 0 ? cleaned : "unknown";
+    }
+
     private IEnumerator UpdateRequestRoutine(int gen, int sourceIdx,
         string url)
     {
@@ -1331,6 +1411,7 @@ public partial class Main
         req.SetRequestHeader("User-Agent", "YiQiLaiGuanDan");
         req.SetRequestHeader("X-App-Version", AppVersion);
         req.SetRequestHeader("X-Device-Id", UpdateDeviceId());
+        req.SetRequestHeader("X-Device-Model", UpdateDeviceModel());
         var op = req.SendWebRequest();
         float deadline = Time.realtimeSinceStartup + UpdateTimeout;
         while (!op.isDone)

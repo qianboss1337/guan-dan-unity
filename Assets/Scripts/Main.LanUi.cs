@@ -2166,6 +2166,7 @@ public partial class Main : IGuandanNetGame
     // （Hayden 定）；观战切视角/名单再往左。返回占用宽度。
     private float LanExtraTableButtons(float rightEdge, float barCy)
     {
+        Clear(panelLayer);
         if (netRole == "none" || lan == null) return 0f;
         float used = 0f;
         // 表情按钮（最右下角）
@@ -2215,10 +2216,10 @@ public partial class Main : IGuandanNetGame
         }
         // 面板向上展开（右下角上方，不压操作组居中区）
         if (lanEmoteOpen)
-            LanEmotePanel(tableStaticLayer, W - safeM - 166f,
+            LanEmotePanel(panelLayer, W - safeM - 166f,
                 SafeH - 48f - 87f, () => RefreshTable());
         if (lanSpectatorOpen)
-            LanSpectatorPanel(tableStaticLayer, W - safeM - 162f,
+            LanSpectatorPanel(panelLayer, W - safeM - 162f,
                 SafeH - 48f - 70f
                     - Mathf.Max(1, lan.Spectators.Count) * 20f,
                 () => RefreshTable());

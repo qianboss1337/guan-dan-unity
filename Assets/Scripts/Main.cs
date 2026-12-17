@@ -88,6 +88,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform bubbleLayer;
     private Transform dealLayer;
     private Transform fxLayer;
+    private Transform panelLayer; // 表情/观战面板：盖手牌，不盖 overlay 弹窗
     private Transform overlayLayer;
     private Transform toastLayer;
 
@@ -312,6 +313,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 #endif
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
         fxLayer = MakeLayer(tableLayer, "Fx");
+        panelLayer = MakeLayer(tableLayer, "Panel");
         overlayLayer = MakeLayer(canvasGo.transform, "Overlay");
         toastLayer = MakeLayer(canvasGo.transform, "Toast");
         tableLayer.gameObject.SetActive(false);

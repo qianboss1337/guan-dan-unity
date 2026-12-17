@@ -4354,9 +4354,21 @@ public partial class Main
         }
     }
 
+    private float snowAccum;
     private void UpdateSnow(float dt)
     {
         if (state != "home" || extrasSnowLayer == null) return;
+        // 网页版雪花降到约 30Hz 更新：100 个 Image 每帧改位置/颜色
+        // 触发整张 UI Canvas 重建，standalone 全屏画布更高、帧时越过
+        // 16.7ms 被量化到 30fps。雪下落慢，30Hz 更新肉眼无差；
+        // dt 累积后一次步进，速度不变。原生版保持每帧。
+        if (IsWebExtras())
+        {
+            snowAccum += dt;
+            if (snowAccum < 1f / 30f) return;
+            dt = snowAccum;
+            snowAccum = 0f;
+        }
         snowWindTime += dt;
         // 全局阵风：三段慢正弦叠加，约 -14..14 pt/s 缓慢起伏
         float wind = (Mathf.Sin(snowWindTime * 0.13f) +

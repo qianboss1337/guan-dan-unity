@@ -141,7 +141,10 @@
     fitTimer = 0;
     var s = viewportSize();
     // 尺寸没变不写样式：写 canvas 尺寸会触发 Unity 重设画布，频繁重设掉帧
-    if (s.w === lastFitW && s.h === lastFitH) return;
+    // standalone 全屏下 visualViewport 高度可能在 1~2px 间微抖，
+    // 每次微抖都重设画布会持续掉帧，2px 内视为没变（旋转是大变化不受影响）
+    if (lastFitW > 0 && Math.abs(s.w - lastFitW) <= 2 &&
+        Math.abs(s.h - lastFitH) <= 2) return;
     lastFitW = s.w; lastFitH = s.h;
     container.style.width = s.w + 'px';
     container.style.height = s.h + 'px';
@@ -159,7 +162,9 @@
   window.addEventListener('orientationchange', function () {
     setTimeout(fitCanvas, 60); setTimeout(fitCanvas, 350);
   });
-  if (window.visualViewport) {
+  // standalone 无地址栏/键盘，尺寸变化只来自旋转，window resize 已覆盖；
+  // 不监听 visualViewport，避免其微抖连发触发 Unity 反复重设画布掉帧
+  if (window.visualViewport && !isStandalone) {
     window.visualViewport.addEventListener('resize', fitCanvas);
     // 不监听 visualViewport scroll：滚动不改变尺寸，却会频繁触发重设画布
   }
@@ -250,7 +255,7 @@
   var loading = document.getElementById('loading');
   // Build 文件带版本串防缓存混版（旧 index 配新 Build 或反之会
   // Script error）；发新网页版时同步改这个版本号
-  var BUILD_VER = '20261217c';
+  var BUILD_VER = '20261218a';
   var RETRY_KEY = 'guandan-load-retry';
   function loadFailed(msg) {
     console.error(msg);

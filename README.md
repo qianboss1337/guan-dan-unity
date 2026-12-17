@@ -27,12 +27,39 @@
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
   <a href="http://42.194.194.77:8989/play/"><b>网页版试玩（国内服务器）</b></a> ·
   <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><b>下载 App</b></a> ·
+  <a href="#游戏截图"><b>截图</b></a> ·
+  <a href="#功能亮点"><b>亮点</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·
   <a href="#更新日志">更新日志</a>
 </p>
 
 ---
+
+## 游戏截图
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/qianboss1337/guan-dan/main/docs/screenshots/home.png" width="860" alt="一起来掼蛋首页">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/qianboss1337/guan-dan/main/docs/screenshots/table.png" width="860" alt="一起来掼蛋牌桌">
+</p>
+
+## 功能亮点
+
+• **三端互通**：iPhone、安卓、网页版同一套规则，在线房间跨平台一起打
+• **服务器权威在线牌局**：建房、发牌、出牌校验、结算都在服务器算，防作弊，房主掉线其他人继续打
+• **局域网联机**：同 WiFi 自动发现附近房间，点加入直连，无需服务器
+• **完整掼蛋规则**：两副牌、逢人配、同花顺、钢板、进贡还贡抗贡、接风、升级打 A
+• **真不洗牌与牌力均衡**：按上局收牌顺序只切不洗，或四家牌力均衡发牌，同花顺也算进牌力
+• **房间系统**：6 位房间号、房间密码、在线房间列表、观战、快捷表情与短语、断线托管重连
+• **应用内更新**：自动检查新版并在游戏内下载，安卓下完自动安装
+• **真人语音台词**：424 条人物语音播报牌型与台词，唢呐锣鼓 BGM
+• **双风格界面**：国风金玉 / 现代电竞两套风格，3 套首页主题、8 套牌桌自由切换
+• **真随机发牌**：不控牌、不调概率，120 帧流畅运行
+
+> 关键词：掼蛋 Guandan · 棋牌游戏 · Unity · C# · 多人联机 · WebSocket · iOS · Android · WebGL
 
 ## 玩法
 

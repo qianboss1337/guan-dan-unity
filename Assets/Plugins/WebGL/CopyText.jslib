@@ -15,6 +15,22 @@ mergeInto(LibraryManager.library, {
       navigator.clipboard.writeText(text).catch(fallback);
     } else { fallback(); }
   },
+  YiQiLaiGuanDanReadClipboard: function () {
+    // 读剪贴板（粘贴邀请）：只在用户点按钮时调用。浏览器
+    // 权限/焦点不满足会拒绝（Safari 常拒），走 Error 回调
+    // 让游戏提示手动输房间号，不静默失败。
+    function fail() {
+      try { SendMessage('GuandanMain', 'WebClipboardError', ''); }
+      catch (e) {}
+    }
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      fail(); return;
+    }
+    navigator.clipboard.readText().then(function (t) {
+      try { SendMessage('GuandanMain', 'WebClipboardText', t || ''); }
+      catch (e) { fail(); }
+    }).catch(fail);
+  },
   YiQiLaiGuanDanIsHidden: function () {
     return document.hidden ? 1 : 0;
   },

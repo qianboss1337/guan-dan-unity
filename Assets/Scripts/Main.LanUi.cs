@@ -51,6 +51,8 @@ public partial class Main : IGuandanNetGame
     [System.Runtime.InteropServices.DllImport("__Internal")]
     private static extern void YiQiLaiGuanDanCopyText(string text);
     [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern void YiQiLaiGuanDanReadClipboard();
+    [System.Runtime.InteropServices.DllImport("__Internal")]
     private static extern void YiQiLaiGuanDanResumeAudio();
 #endif
     // ------------------------------------------------------------ 联机状态
@@ -122,6 +124,8 @@ public partial class Main : IGuandanNetGame
     private string lanPwdPromptCode = "";
     private int lanOnlineRoomsPage; // 在线房间列表分页（每页 2 行）
     private int lanBadPwdSeenSeq;   // 已处理的 bad_password 序号
+    private string lanInviteCode = ""; // 邀请链接/粘贴预填的房间号
+    private int lanResumeFailedSeenSeq; // 已处理的回座失败序号
     private readonly string[] lanTableComboType =
         new string[4]; // 房主侧各座桌面牌型（含钢板意图）
     private static Sprite lanCrownSprite;
@@ -216,7 +220,86 @@ public partial class Main : IGuandanNetGame
             lan = gameObject.AddComponent<GuandanLan>();
             lan.Setup(this);
             lanNickText = lan.Nickname;
+            LanStartupResumeOrInvite();
         }
+    }
+
+    // 启动分流（V1.6）：网页邀请链接带 room 参数且不是自己
+    // 上次的房间 -> 打开在线页预填房间号（不自动加入，等填
+    // 昵称/密码点加入）；有回座记录 -> 自动回原房间原座位；
+    // 邀请号就是回座房（重载邀请页）走回座，不重复预填
+    private void LanStartupResumeOrInvite()
+    {
+        string invite = "";
+#if UNITY_WEBGL && !UNITY_EDITOR
+        invite = GuandanLan.ExtractRoomCode(
+            Application.absoluteURL ?? "");
+#endif
+        if (invite != "" && invite != lan.ResumeRoomCode())
+        {
+            lanCodeText = invite;
+            lanInviteCode = invite;
+            lanOnlineMode = true;
+            overlay = "lan";
+            BuildLanLobby();
+            return;
+        }
+        if (lan.TryAutoResume())
+        {
+            lanOnlineMode = true;
+            overlay = "lan";
+            BuildLanLobby();
+            return;
+        }
+        if (invite != "")
+        {
+            // 回座记录已过期：按邀请预填，手动加入
+            lanCodeText = invite;
+            lanInviteCode = invite;
+            lanOnlineMode = true;
+            overlay = "lan";
+            BuildLanLobby();
+        }
+    }
+
+    // 粘贴邀请：点按钮才读剪贴板（iOS 此时弹粘贴许可，
+    // 拒绝/空走提示）；网页走 jslib 异步回调，读不了降级
+    // 提示手动输入
+    private void LanPasteInvite()
+    {
+        LanCaptureInputs();
+        LanClick();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        YiQiLaiGuanDanReadClipboard();
+#else
+        LanApplyClipboardText(GUIUtility.systemCopyBuffer);
+#endif
+    }
+
+    public void WebClipboardText(string text)
+    {
+        LanApplyClipboardText(text);
+    }
+
+    public void WebClipboardError(string unused)
+    {
+        ShowToast("浏览器不让读剪贴板，请手动输房间号");
+    }
+
+    private void LanApplyClipboardText(string text)
+    {
+        string code = GuandanLan.ExtractRoomCode(text ?? "");
+        if (code == "")
+        {
+            ShowToast("剪贴板里没找到房间号，请手动输入");
+            return;
+        }
+        lanCodeText = code;
+        lanInviteCode = code;
+        ShowToast("已填房间号 " + code + "，点「加入」进房");
+        if (overlay == "lan" && lan != null
+            && lan.State == "idle")
+            BuildLanLobby();
     }
 
     // BGM/音效/震动开关与设置同步。必须走 SetSfx/SetVib（不要
@@ -894,7 +977,7 @@ public partial class Main : IGuandanNetGame
                 TextAnchor.MiddleLeft)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
             // 房主改设置入口：在线与局域网房主都有（局域网旧版
-            // 无入口，建房后改不了）；在线右侧还有复制房间号，
+            // 无入口，建房后改不了）；在线右侧还有邀请好友，
             // 设置钮左移一格，局域网贴右
             if (LanEditingRoomSettings())
                 NavyBtn(overlayLayer, "房间设置",
@@ -910,18 +993,20 @@ public partial class Main : IGuandanNetGame
                         BuildLanLobby();
                     });
             if (lan.OnlineMode)
-                NavyBtn(overlayLayer, "复制房间号",
+                NavyBtn(overlayLayer, "邀请好友",
                     px + pw - 26f - 62f, py + 89f, 124f, 38f,
                     false, 15, () =>
                     {
+                        // 邀请文案含房间号+网页链接，不带密码
                         LanClick();
+                        string invite = GuandanLan.BuildInviteText(
+                            lan.OnlineRoomCode);
 #if UNITY_WEBGL && !UNITY_EDITOR
-                        YiQiLaiGuanDanCopyText(lan.OnlineRoomCode);
+                        YiQiLaiGuanDanCopyText(invite);
 #else
-                        GUIUtility.systemCopyBuffer =
-                            lan.OnlineRoomCode;
+                        GUIUtility.systemCopyBuffer = invite;
 #endif
-                        ShowToast("房间号已复制：" + lan.OnlineRoomCode);
+                        ShowToast("邀请已复制，发给朋友点链接进房");
                     });
         }
         else if (lan.State == "idle")
@@ -1131,6 +1216,23 @@ public partial class Main : IGuandanNetGame
     }
 
 
+    // 邀请预填房间的预检提示：列表已加载才判不存在，
+    // 满座/对局中加入后是观战，提前说清不让人白点
+    private string LanInviteNote()
+    {
+        if (lanInviteCode == "" || lanCodeText != lanInviteCode
+            || lan == null || !lan.OnlineRoomsLoaded)
+            return "";
+        foreach (var r in lan.OnlineRooms)
+        {
+            if (r.Code != lanInviteCode) continue;
+            if (r.Started) return "该房间对局已开始，加入后观战";
+            if (r.Seats >= 4) return "该房间座位已满，加入后观战";
+            return r.Locked ? "该房间有密码，点加入后输密码" : "";
+        }
+        return "没找到这个房间，可能已解散，确认房间号";
+    }
+
     // ------------------------------------------------------------ 在线入口页
     // 与附近房间发现页同风格：左创建房间卡，右输房间号加入卡，
     // 底部昵称（与局域网共用）。创建走房间设置页确认后建在线房。
@@ -1306,12 +1408,21 @@ public partial class Main : IGuandanNetGame
         LanPillBtn(800f, 362f, 120f, 46f, "加入", ink, goldBtn,
             goldBtn, 20, () => LanActivate("online_join"), true);
 
-        // 底部：昵称（与局域网共用）+ 提示
+        // 底部：昵称（与局域网共用）+ 粘贴邀请 + 提示
         lanNickInput = LanMakeInput(205f, 417f, 300f, 36f,
             "昵称（房间名）", lanNickText, 24, 15f, true,
             v => lanNickText = v);
-        Label(overlayLayer, "空座位可添加 AI · 满 4 座开始", 14,
-            WithA(subBlue, 0.7f), 658f, 417f, 460, 22);
+        LanPillBtn(800f, 417f, 120f, 36f, "粘贴邀请", Color.white,
+            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 16,
+            LanPasteInvite, true);
+        string inviteNote = LanInviteNote();
+        Label(overlayLayer,
+            inviteNote != "" ? inviteNote
+                : "空座位可添加 AI · 满 4 座开始", 14,
+            inviteNote != ""
+                ? new Color(1.0f, 0.80f, 0.45f)
+                : WithA(subBlue, 0.7f),
+            575f, 417f, 320, 22);
 
         if (lanPwdPromptCode != "")
         {
@@ -2473,6 +2584,18 @@ public partial class Main : IGuandanNetGame
 
     public void NetLobbyChanged()
     {
+        // 自动回座失败：在线入口预填原房间号，手动重进
+        if (lan != null
+            && lan.ResumeFailedSeq != lanResumeFailedSeenSeq)
+        {
+            lanResumeFailedSeenSeq = lan.ResumeFailedSeq;
+            if (lan.ResumeFailedCode != "")
+            {
+                lanOnlineMode = true;
+                lanCodeText = lan.ResumeFailedCode;
+                lanInviteCode = lan.ResumeFailedCode;
+            }
+        }
         if (overlay != "lan") return;
         // 手动输已锁房号密码不对：弹密码框重试（不只靠列表
         // locked 标记，手动输号同样覆盖）

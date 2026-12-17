@@ -3568,21 +3568,36 @@ public class GuandanLan : MonoBehaviour
     System.Collections.IEnumerator ServerPingRoutine()
     {
         _serverPingBusy = true;
-        long t0 = Conn.NowMs();
         // 与 WS/房间列表同选址：原生 IP，网页按页面协议
-        string pingUrl = OnlineHttpBase() + "/api/version";
-        using (var req = UnityWebRequest.Get(pingUrl))
+        // IP 优先、域名兜底（与房间列表一致）：任一通
+        // 就有延迟显示，不因单源被拦恒 -1
+#if UNITY_WEBGL
+        string[] pingUrls = { OnlineHttpBase() + "/api/version" };
+#else
+        string[] pingUrls =
         {
-            req.timeout = 5;
-            yield return req.SendWebRequest();
-            if (req.result == UnityWebRequest.Result.Success
-                && OnlineMode && State != "idle")
+            OnlineHttpBase() + "/api/version",
+            "https://qian.baqian.space/api/version",
+        };
+#endif
+        foreach (string pingUrl in pingUrls)
+        {
+            long pt0 = Conn.NowMs();
+            using (var req = UnityWebRequest.Get(pingUrl))
             {
-                int rtt = (int)(Conn.NowMs() - t0);
-                if (rtt >= 0 && rtt <= 10000)
-                    LatencyMs = LatencyMs < 0 ? rtt
-                        : (LatencyMs * 2 + rtt) / 3;
+                req.timeout = 5;
+                yield return req.SendWebRequest();
+                if (req.result == UnityWebRequest.Result.Success
+                    && OnlineMode && State != "idle")
+                {
+                    int rtt = (int)(Conn.NowMs() - pt0);
+                    if (rtt >= 0 && rtt <= 10000)
+                        LatencyMs = LatencyMs < 0 ? rtt
+                            : (LatencyMs * 2 + rtt) / 3;
+                    break;
+                }
             }
+            if (!OnlineMode || State == "idle") break;
         }
         _serverPingBusy = false;
     }

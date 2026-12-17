@@ -13,6 +13,9 @@ public static class BuildiOS
         PlayerSettings.iOS.applicationDisplayName = "一起来掼蛋"; // 主屏显示名（对齐 Godot config/name）
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.qianboss1337.yiqilaiguandan.unity");
         PlayerSettings.bundleVersion = "1.5";
+        // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：Unity 默认拦截明文请求，必须放行
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
+
         PlayerSettings.iOS.buildNumber = "150";
         PlayerSettings.iOS.targetOSVersionString = "16.0";
 

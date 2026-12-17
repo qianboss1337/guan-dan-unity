@@ -15,6 +15,8 @@ public static class BuildAndroid
     public static void Build()
     {
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS/WebGL 一致
+        // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：Unity 默认拦截明文请求，必须放行
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
         PlayerSettings.companyName = "qianboss1337";
         // 安卓无独立显示名设置，桌面标签即 productName
         PlayerSettings.productName = "一起来掼蛋";

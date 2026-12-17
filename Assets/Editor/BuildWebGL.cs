@@ -12,6 +12,9 @@ public static class BuildWebGL
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "一起来掼蛋";
         PlayerSettings.bundleVersion = "1.5";
+        // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：Unity 默认拦截明文请求，必须放行
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
+
 
         PlayerSettings.WebGL.template = "PROJECT:YiQiLaiGuanDan";
         PlayerSettings.WebGL.compressionFormat =

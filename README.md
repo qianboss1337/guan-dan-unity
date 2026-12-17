@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
-  <a href="http://42.194.194.77/play/"><b>网页版试玩（国内服务器）</b></a> ·
+  <a href="http://42.194.194.77:8989/play/"><b>网页版试玩（国内服务器）</b></a> ·
   <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><b>下载 App</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·
@@ -95,7 +95,7 @@
 
 ## 说明
 
-- iOS 版为未签名 IPA（约 39 MB），需侧载安装；安卓版为 APK（约 47 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩（[GitHub Pages](https://qianboss1337.github.io/guan-dan-unity/) / [国内服务器](http://42.194.194.77/play/)）。
+- iOS 版为未签名 IPA（约 39 MB），需侧载安装；安卓版为 APK（约 47 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩（[GitHub Pages](https://qianboss1337.github.io/guan-dan-unity/) / [国内服务器](http://42.194.194.77:8989/play/)）。
 - 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
 - 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战；在线与局域网房主进房后都能打开「房间设置」改设置并同步全房。发牌类型含随机、不洗牌（按上一局收牌顺序只切不洗，第一局模拟收牌堆）和牌力均衡（同花顺也算进牌力）。
 - 更新检测多源并行查服务器 `/api/version` 与 Unity 版自己的 `version-unity.json`，取最高版本弹窗；不做游戏内热更新。

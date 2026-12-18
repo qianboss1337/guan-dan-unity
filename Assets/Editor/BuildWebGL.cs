@@ -11,7 +11,15 @@ public static class BuildWebGL
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS 版一致
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "一起来掼蛋";
-        PlayerSettings.bundleVersion = "1.5";
+        PlayerSettings.bundleVersion = "1.6";
+        // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：
+        // Unity 默认拦截明文请求且无按主机放行的选项，只能
+        // AlwaysAllowed；实际收窄靠运行时 URL 白名单
+        // （Main.Extras NormalizeUpdateUrl 只许服务器 IP 走
+        // http）+ 安卓 networkSecurityConfig / iOS ATS 只
+        // 放行 42.194.194.77，代码里禁止新增其他 http 地址
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
+
 
         PlayerSettings.WebGL.template = "PROJECT:YiQiLaiGuanDan";
         PlayerSettings.WebGL.compressionFormat =

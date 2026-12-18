@@ -26,19 +26,30 @@ static const char* TechLabel(NSString* tech) {
 extern "C" const char* YiQiLaiGuanDanRadioTech() {
     static char buf[8] = {0};
     buf[0] = 0;
-    Class cls = NSClassFromString(@"CTTelephonyNetworkInfo");
-    if (!cls) return buf;
-    id info = [[cls alloc] init];
+    // 状态栏每 2 秒轮询：缓存 CTTelephonyNetworkInfo 实例，
+    // 不每次 alloc；全程 autoreleasepool 防临时对象堆积
+    static id info = nil;
+    @autoreleasepool {
+    if (!info) {
+        Class cls = NSClassFromString(@"CTTelephonyNetworkInfo");
+        if (!cls) return buf;
+        info = [[cls alloc] init];
+        if (!info) return buf;
+    }
     NSMutableArray* techs = [NSMutableArray array];
     if ([info respondsToSelector:@selector(serviceCurrentRadioAccessTechnology)]) {
-        NSDictionary* dict = [info performSelector:
+        id dictObj = [info performSelector:
             @selector(serviceCurrentRadioAccessTechnology)];
+        NSDictionary* dict =
+            [dictObj isKindOfClass:[NSDictionary class]]
+                ? dictObj : nil;
         if (dict) {
             // 数据卡优先：只取数据服务那张卡的制式
             if ([info respondsToSelector:@selector(dataServiceIdentifier)]) {
                 id dataId = [info performSelector:
                     @selector(dataServiceIdentifier)];
-                id tech = dataId ? dict[dataId] : nil;
+                id tech = [dataId isKindOfClass:[NSString class]]
+                    ? dict[dataId] : nil;
                 if ([tech isKindOfClass:[NSString class]] &&
                     [tech length] > 0)
                     [techs addObject:tech];
@@ -52,9 +63,11 @@ extern "C" const char* YiQiLaiGuanDanRadioTech() {
     }
     if (techs.count == 0 &&
         [info respondsToSelector:@selector(currentRadioAccessTechnology)]) {
-        NSString* tech = [info performSelector:
+        id techObj = [info performSelector:
             @selector(currentRadioAccessTechnology)];
-        if (tech && tech.length > 0) [techs addObject:tech];
+        if ([techObj isKindOfClass:[NSString class]] &&
+            [techObj length] > 0)
+            [techs addObject:techObj];
     }
     if (techs.count == 0) return buf;
     // 单卡/数据卡已锁定：直接判定，未知返回空串（流量）
@@ -72,4 +85,5 @@ extern "C" const char* YiQiLaiGuanDanRadioTech() {
     strncpy(buf, r, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = 0;
     return buf;
+    } // @autoreleasepool
 }

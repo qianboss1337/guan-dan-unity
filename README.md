@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.5-blue?logo=github" alt="最新版本 V1.5">
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.6-blue?logo=github" alt="最新版本 V1.6">
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.6"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
@@ -25,14 +25,53 @@
 
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
-  <a href="https://qian.baqian.space/play/"><b>网页版试玩（国内服务器）</b></a> ·
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><b>下载 App</b></a> ·
+  <a href="http://42.194.194.77:8989/play/"><b>网页版试玩（国内服务器）</b></a> ·
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.6"><b>下载 App</b></a> ·
+  <a href="#游戏截图"><b>截图</b></a> ·
+  <a href="#功能亮点"><b>亮点</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
   <a href="#特色">特色</a> ·
   <a href="#更新日志">更新日志</a>
 </p>
 
 ---
+
+## 游戏截图
+
+<p align="center">
+  <img src="docs/screenshots/readme-home-real-20261218-0220.jpg" width="860" alt="一起来掼蛋首页">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-table-real-20261218-0220.jpg" width="860" alt="一起来掼蛋牌桌">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-lan-real-20261218-0229.jpg" width="860" alt="一起来掼蛋局域网联机">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-settings-real-20261218-0230.jpg" width="860" alt="一起来掼蛋房间设置">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme-lobby-real-20261218-0230.jpg" width="860" alt="一起来掼蛋在线房间大厅">
+</p>
+
+## 功能亮点
+
+• **三端互通**：iPhone、安卓、网页版同一套规则，在线房间跨平台一起打
+• **服务器权威在线牌局**：建房、发牌、出牌校验、结算都在服务器算，防作弊，房主掉线其他人继续打
+• **局域网联机**：同 WiFi 自动发现附近房间，点加入直连，无需服务器
+• **完整掼蛋规则**：两副牌、逢人配、同花顺、钢板、进贡还贡抗贡、接风、升级打 A
+• **真不洗牌与牌力均衡**：按上局收牌顺序只切不洗，或四家牌力均衡发牌，同花顺也算进牌力
+• **房间系统**：6 位房间号、房间密码、在线房间列表、观战、快捷表情与短语、断线托管重连
+• **应用内更新**：自动检查新版并在游戏内下载，安卓下完自动安装
+• **真人语音台词**：424 条人物语音播报牌型与台词，唢呐锣鼓 BGM
+• **双风格界面**：国风金玉 / 现代电竞两套风格，3 套首页主题、8 套牌桌自由切换
+• **真随机发牌**：不控牌、不调概率，120 帧流畅运行
+
+> 关键词：掼蛋 Guandan · 棋牌游戏 · Unity · C# · 多人联机 · WebSocket · iOS · Android · WebGL
 
 ## 玩法
 
@@ -58,6 +97,15 @@
 - 🔋 状态栏显示真实时间、电量、网络状态、帧率和联机延迟。
 
 ## 更新日志
+
+### V1.6
+- 在线房间内新增一键邀请，复制链接朋友点开直接进房
+- 网页切屏或重载后自动回原房间
+- 更新下载支持断点续传，自动选最快源
+- 检查更新提速，国内直连更稳
+- 在线联机页面改版，房间状态一目了然
+- 修复延迟图标、结算弹窗、表情面板遮挡问题
+- 优化帧率，牌桌和首页更流畅
 
 ### V1.5
 - 修复在线和局域网房间内「房间设置」点不开，房主改完同步全房
@@ -95,7 +143,7 @@
 
 ## 说明
 
-- iOS 版为未签名 IPA（约 39 MB），需侧载安装；安卓版为 APK（约 47 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩（[GitHub Pages](https://qianboss1337.github.io/guan-dan-unity/) / [国内服务器](https://qian.baqian.space/play/)）。
+- iOS 版为未签名 IPA（约 39 MB），需侧载安装；安卓版为 APK（约 47 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩（[GitHub Pages](https://qianboss1337.github.io/guan-dan-unity/) / [国内服务器](http://42.194.194.77:8989/play/)）。
 - 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
 - 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），手动输入 IP:端口保留；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战；在线与局域网房主进房后都能打开「房间设置」改设置并同步全房。发牌类型含随机、不洗牌（按上一局收牌顺序只切不洗，第一局模拟收牌堆）和牌力均衡（同花顺也算进牌力）。
 - 更新检测多源并行查服务器 `/api/version` 与 Unity 版自己的 `version-unity.json`，取最高版本弹窗；不做游戏内热更新。

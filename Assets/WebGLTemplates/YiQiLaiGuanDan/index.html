@@ -3,15 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d1c3b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="一起来掼蛋">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <title>一起来掼蛋</title>
 <style>
-  html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden;
-    background:#0d1c3b; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
-  #unity-container { position:fixed; inset:0; }
-  #unity-canvas { width:100%; height:100%; display:block; background:#0d1c3b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; padding:0; width:100%; height:100%;
+    width:100dvw; height:100dvh; overflow:hidden; overscroll-behavior:none;
+    background:#0d1c3b; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    position:fixed; inset:0; touch-action:none; }
+  #unity-container { position:fixed; inset:0; width:100dvw; height:100dvh; }
+  #unity-canvas { position:absolute; inset:0; width:100%; height:100%;
+    display:block; background:#0d1c3b; }
   #loading { position:fixed; inset:0; display:flex; flex-direction:column;
     align-items:center; justify-content:center; gap:18px; color:#f3d98b;
-    background:radial-gradient(ellipse at center, #16305f 0%, #0d1c3b 70%); z-index:10; }
+    background:radial-gradient(ellipse at center, #16305f 0%, #0d1c3b 70%); z-index:10;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right)
+            env(safe-area-inset-bottom) env(safe-area-inset-left); }
   #loading .title { font-size:44px; font-weight:700; letter-spacing:4px;
     text-shadow:0 2px 12px rgba(0,0,0,.6); }
   #loading .sub { font-size:14px; color:rgba(255,244,214,.85); letter-spacing:2px; }
@@ -20,13 +34,58 @@
   #bar { height:100%; width:0%; border-radius:6px;
     background:linear-gradient(90deg,#c9a13b,#f3d98b); transition:width .2s; }
   #pct { font-size:13px; color:rgba(255,244,214,.8); }
+  #load-tip { font-size:12px; color:rgba(255,244,214,.55); letter-spacing:1px;
+    text-align:center; padding:0 24px; line-height:1.6; }
   #rotate { position:fixed; inset:0; display:none; flex-direction:column;
     align-items:center; justify-content:center; gap:16px; z-index:20;
     background:#0d1c3b; color:#f3d98b; text-align:center; padding:24px; }
-  #rotate .phone { font-size:56px; animation:tilt 1.6s ease-in-out infinite; }
-  @keyframes tilt { 0%,100% { transform:rotate(0deg); } 50% { transform:rotate(90deg); } }
+  #rotate .phone { width:64px; height:132px; animation:tilt 1.6s ease-in-out infinite; filter:drop-shadow(0 10px 24px rgba(0,0,0,.5)); }
+  @keyframes tilt { 0%,100% { transform:rotate(0deg); } 50% { transform:rotate(-90deg); } }
   #rotate .tip { font-size:18px; letter-spacing:2px; }
   #rotate .tip2 { font-size:13px; color:rgba(255,244,214,.75); }
+  #fs-btn { position:fixed; z-index:30; right:calc(10px + env(safe-area-inset-right));
+    top:calc(10px + env(safe-area-inset-top)); display:none;
+    background:rgba(13,28,59,.72); color:#f3d98b; border:1px solid rgba(243,217,139,.7);
+    border-radius:999px; padding:8px 14px; font-size:13px; }
+  #fs-tip { position:fixed; z-index:31; left:50%; transform:translateX(-50%);
+    bottom:calc(14px + env(safe-area-inset-bottom)); display:none; max-width:92vw;
+    background:rgba(13,28,59,.92); color:#fff4d6; border:1px solid rgba(243,217,139,.7);
+    border-radius:14px; padding:10px 14px; font-size:13px; text-align:center; }
+
+  #save-wrap { position:fixed; z-index:30; left:calc(10px + env(safe-area-inset-left));
+    top:calc(10px + env(safe-area-inset-top)); display:none; align-items:center;
+    background:rgba(13,28,59,.78); border:1px solid rgba(243,217,139,.75);
+    border-radius:999px; padding:5px 6px 5px 8px;
+    box-shadow:0 6px 18px rgba(0,0,0,.45);
+    -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+  #save-btn { display:flex; align-items:center; gap:8px;
+    background:transparent; color:#f3d98b; border:0;
+    padding:4px 8px 4px 6px; font-size:15px; font-weight:700; }
+  #save-btn img { width:22px; height:22px; border-radius:6px; }
+  #save-x { width:26px; height:26px; border:0; border-radius:50%;
+    background:rgba(243,217,139,.18); color:#f3d98b; font-size:14px; line-height:1;
+    display:flex; align-items:center; justify-content:center; padding:0; }
+  #save-guide { position:fixed; inset:0; z-index:40; display:none;
+    align-items:center; justify-content:center; background:rgba(4,10,24,.72);
+    padding:18px; }
+  #save-card { width:min(400px,94vw); max-height:92dvh; overflow:auto;
+    background:linear-gradient(165deg,#12264d,#0b1d3d); color:#fff4d6;
+    border:1px solid rgba(243,217,139,.65); border-radius:20px; padding:20px;
+    box-shadow:0 18px 44px rgba(0,0,0,.55); text-align:center; }
+  #save-card .app-icon { width:76px; height:76px; border-radius:18px;
+    border:1px solid rgba(243,217,139,.7); }
+  #save-card h2 { margin:10px 0 4px; font-size:20px; color:#f3d98b; }
+  #save-card .desc { margin:0 0 14px; font-size:13px; color:rgba(255,244,214,.8); }
+  .save-step { display:flex; align-items:center; gap:12px; text-align:left;
+    background:rgba(255,255,255,.06); border:1px solid rgba(243,217,139,.3);
+    border-radius:14px; padding:11px 13px; margin-top:9px; font-size:15px; }
+  .save-step .no { flex:0 0 26px; width:26px; height:26px; border-radius:50%;
+    background:#d4ad38; color:#241c05; font-weight:800; display:flex;
+    align-items:center; justify-content:center; }
+  .save-step svg { flex:0 0 24px; }
+  #save-close { width:100%; margin-top:16px; border:0; border-radius:999px;
+    padding:13px; font-size:16px; font-weight:800; color:#241c05;
+    background:linear-gradient(180deg,#e8c65a,#c99b2a); }
 </style>
 </head>
 <body>
@@ -38,54 +97,230 @@
   <div class="sub">◆ 两副牌 · 逢人配 · 升级打 A ◆</div>
   <div id="bar-wrap"><div id="bar"></div></div>
   <div id="pct">加载中… 0%</div>
+  <div id="load-tip">温馨提示：首次加载需下载游戏资源，建议在 Wi-Fi 环境下进入。</div>
 </div>
 <div id="rotate">
-  <div class="phone">📱</div>
+  <svg class="phone" viewBox="0 0 64 132" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="frame" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8a8f98"/><stop offset=".5" stop-color="#e8eaee"/><stop offset="1" stop-color="#7c818a"/></linearGradient><linearGradient id="scr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b5aa8"/><stop offset=".55" stop-color="#16305f"/><stop offset="1" stop-color="#0d1c3b"/></linearGradient></defs><rect x="2.5" y="20" width="1.5" height="10" rx="0.75" fill="#8f97a3"/><rect x="2.5" y="36" width="1.5" height="16" rx="0.75" fill="#8f97a3"/><rect x="2.5" y="56" width="1.5" height="16" rx="0.75" fill="#8f97a3"/><rect x="60" y="40" width="1.5" height="26" rx="0.75" fill="#8f97a3"/><rect x="4" y="2" width="56" height="128" rx="16" fill="url(#frame)"/><rect x="6.5" y="4.5" width="51" height="123" rx="13.5" fill="#000"/><rect x="8" y="6" width="48" height="120" rx="12" fill="url(#scr)"/><rect x="21" y="11" width="22" height="7" rx="3.5" fill="#000"/><circle cx="38" cy="14.5" r="1.8" fill="#22304d"/><clipPath id="appicon"><rect x="18" y="52" width="28" height="28" rx="7"/></clipPath><image href="icon-180.png" x="18" y="52" width="28" height="28" clip-path="url(#appicon)" preserveAspectRatio="xMidYMid slice"/><rect x="26" y="119" width="12" height="1.5" rx="0.75" fill="rgba(255,255,255,.85)"/></svg>
   <div class="tip">请旋转手机，横屏游玩</div>
   <div class="tip2">横屏体验最佳</div>
 </div>
+<div id="save-wrap"><button id="save-btn" type="button"><img src="icon-180.png" alt=""><span id="save-btn-text">保存到桌面</span></button><button id="save-x" type="button" aria-label="关闭">×</button></div>
+<div id="save-guide" role="dialog" aria-modal="true" aria-label="保存到桌面引导">
+  <div id="save-card">
+    <img class="app-icon" src="icon-180.png" alt="一起来掼蛋图标">
+    <h2>保存到桌面</h2>
+    <p class="desc">保存后从桌面打开，全屏横屏游玩</p>
+    <div class="save-step"><span class="no">1</span><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f3d98b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M7 8l5-5 5 5"/><path d="M5 13v7h14v-7"/></svg><span>点 Safari 的<b>分享</b>按钮</span></div>
+    <div class="save-step"><span class="no">2</span><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f3d98b" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/></svg><span>下滑找到<b>「添加到主屏幕」</b></span></div>
+    <div class="save-step"><span class="no">3</span><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#f3d98b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg><span>点右上角<b>「添加」</b>完成</span></div>
+    <button id="save-close" type="button">知道了</button>
+  </div>
+</div>
+<button id="fs-btn" type="button">⛶ 全屏</button>
+<div id="fs-tip"></div>
 <script>
   var rotateEl = document.getElementById('rotate');
-  function checkRotate() {
-    var portrait = window.innerHeight > window.innerWidth;
-    rotateEl.style.display = portrait ? 'flex' : 'none';
-  }
-  window.addEventListener('resize', checkRotate);
-  window.addEventListener('orientationchange', checkRotate);
-  checkRotate();
-
+  var fsBtn = document.getElementById('fs-btn');
+  var fsTip = document.getElementById('fs-tip');
   var canvas = document.getElementById('unity-canvas');
+  var container = document.getElementById('unity-container');
+  var isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  var isStandalone = window.navigator.standalone === true ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    window.matchMedia('(display-mode: standalone)').matches;
+
+  function viewportSize() {
+    var vv = window.visualViewport;
+    return {
+      w: Math.round(vv ? vv.width : window.innerWidth),
+      h: Math.round(vv ? vv.height : window.innerHeight)
+    };
+  }
+  var lastFitW = 0, lastFitH = 0, fitTimer = 0;
+  function applyFit() {
+    fitTimer = 0;
+    var s = viewportSize();
+    // 尺寸没变不写样式：写 canvas 尺寸会触发 Unity 重设画布，频繁重设掉帧
+    // standalone 全屏下 visualViewport 高度可能在 1~2px 间微抖，
+    // 每次微抖都重设画布会持续掉帧，2px 内视为没变（旋转是大变化不受影响）
+    if (lastFitW > 0 && Math.abs(s.w - lastFitW) <= 2 &&
+        Math.abs(s.h - lastFitH) <= 2) return;
+    lastFitW = s.w; lastFitH = s.h;
+    container.style.width = s.w + 'px';
+    container.style.height = s.h + 'px';
+    canvas.style.width = s.w + 'px';
+    canvas.style.height = s.h + 'px';
+    rotateEl.style.display = s.h > s.w ? 'flex' : 'none';
+    fsBtn.style.display = (!isStandalone && s.w > s.h) ? 'block' : 'none';
+  }
+  function fitCanvas() {
+    // 防抖：地址栏收起/旋转动画期间 resize 连发，只在稳定后应用一次
+    if (fitTimer) clearTimeout(fitTimer);
+    fitTimer = setTimeout(applyFit, 120);
+  }
+  window.addEventListener('resize', fitCanvas);
+  window.addEventListener('orientationchange', function () {
+    setTimeout(fitCanvas, 60); setTimeout(fitCanvas, 350);
+  });
+  // standalone 无地址栏/键盘，尺寸变化只来自旋转，window resize 已覆盖；
+  // 不监听 visualViewport，避免其微抖连发触发 Unity 反复重设画布掉帧
+  if (window.visualViewport && !isStandalone) {
+    window.visualViewport.addEventListener('resize', fitCanvas);
+    // 不监听 visualViewport scroll：滚动不改变尺寸，却会频繁触发重设画布
+  }
+  document.addEventListener('fullscreenchange', fitCanvas);
+  document.addEventListener('webkitfullscreenchange', fitCanvas);
+  applyFit();
+
+  function showTip(text) {
+    fsTip.textContent = text;
+    fsTip.style.display = 'block';
+    setTimeout(function () { fsTip.style.display = 'none'; }, 6000);
+  }
+  fsBtn.addEventListener('click', function () {
+    var el = document.documentElement;
+    var req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (req) {
+      var p = req.call(el);
+      if (p && p.catch) p.catch(function () {
+        showTip('全屏被浏览器拒绝，请用浏览器菜单全屏或添加到主屏幕');
+      });
+      if (screen.orientation && screen.orientation.lock) {
+        screen.orientation.lock('landscape').catch(function () {});
+      }
+    } else if (isIOS) {
+      showTip('iPhone Safari 不支持网页全屏：点分享 → 添加到主屏幕，从主屏幕打开即全屏横屏');
+    } else {
+      showTip('当前浏览器不支持全屏，请添加到主屏幕打开');
+    }
+  });
+
+
+  var saveWrap = document.getElementById('save-wrap');
+  var saveBtn = document.getElementById('save-btn');
+  var saveBtnText = document.getElementById('save-btn-text');
+  var saveGuide = document.getElementById('save-guide');
+  var ua = navigator.userAgent;
+  var isSafariIOS = isIOS && /Safari/.test(ua) &&
+    !/CriOS|FxiOS|EdgiOS|MicroMessenger|QQ\//.test(ua);
+  var deferredInstall = null;
+  var saveDismissed = false;
+  function refreshSaveBtn() {
+    if (isStandalone || saveDismissed) { saveWrap.style.display = 'none'; return; }
+    if (isSafariIOS) {
+      saveBtnText.textContent = '保存到桌面';
+      saveWrap.style.display = 'flex';
+    } else if (deferredInstall) {
+      saveBtnText.textContent = '安装到桌面';
+      saveWrap.style.display = 'flex';
+    } else {
+      saveWrap.style.display = 'none';
+    }
+  }
+  document.getElementById('save-x').addEventListener('click', function (e) {
+    e.stopPropagation();
+    saveDismissed = true;
+    refreshSaveBtn();
+  });
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    deferredInstall = e;
+    refreshSaveBtn();
+  });
+  window.addEventListener('appinstalled', function () {
+    deferredInstall = null;
+    refreshSaveBtn();
+  });
+  saveBtn.addEventListener('click', function () {
+    if (deferredInstall && !isSafariIOS) {
+      deferredInstall.prompt();
+      deferredInstall.userChoice.then(function () {
+        deferredInstall = null;
+        refreshSaveBtn();
+      });
+    } else {
+      saveGuide.style.display = 'flex';
+    }
+  });
+  document.getElementById('save-close').addEventListener('click', function () {
+    saveGuide.style.display = 'none';
+  });
+  saveGuide.addEventListener('click', function (e) {
+    if (e.target === saveGuide) saveGuide.style.display = 'none';
+  });
+  refreshSaveBtn();
+
   var bar = document.getElementById('bar');
   var pct = document.getElementById('pct');
   var loading = document.getElementById('loading');
-
+  // Build 文件带版本串防缓存混版（旧 index 配新 Build 或反之会
+  // Script error）；发新网页版时同步改这个版本号
+  var BUILD_VER = '20261218b';
+  var RETRY_KEY = 'guandan-load-retry';
+  // 重试只换防缓存 v 参数，保留 ?room= 等原参数（邀请链接
+  // 加载失败重试后不能丢房间号）
+  function retryUrl() {
+    try {
+      var u = new URL(location.href);
+      u.searchParams.set('v', Date.now());
+      return u.pathname + u.search + u.hash;
+    } catch (e) {
+      return location.pathname + location.search +
+        (location.search ? '&' : '?') + 'v=' + Date.now() +
+        location.hash;
+    }
+  }
+  function loadFailed(msg) {
+    console.error(msg);
+    var retried = false;
+    try { retried = sessionStorage.getItem(RETRY_KEY) === BUILD_VER; } catch (e) {}
+    if (!retried) {
+      try { sessionStorage.setItem(RETRY_KEY, BUILD_VER); } catch (e) {}
+      pct.textContent = '加载出错，正在自动重试…';
+      setTimeout(function () {
+        location.replace(retryUrl());
+      }, 800);
+    } else {
+      pct.innerHTML = '加载失败，请点下方按钮重试<br>' +
+        '<button id="reload-btn" ' +
+        'style="margin-top:12px;background:#d4ad38;color:#241c05;border:0;' +
+        'border-radius:999px;padding:11px 26px;font-size:16px;font-weight:800">重新加载</button>';
+      document.getElementById('reload-btn').onclick = function () {
+        location.replace(retryUrl());
+      };
+    }
+  }
   var config = {
-    dataUrl: "Build/{{{ DATA_FILENAME }}}",
-    frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
-    codeUrl: "Build/{{{ CODE_FILENAME }}}",
+    dataUrl: "Build/WebGL.data.unityweb?v=" + BUILD_VER,
+    frameworkUrl: "Build/WebGL.framework.js.unityweb?v=" + BUILD_VER,
+    codeUrl: "Build/WebGL.wasm.unityweb?v=" + BUILD_VER,
     streamingAssetsUrl: "StreamingAssets",
     companyName: "qianboss1337",
     productName: "一起来掼蛋",
-    productVersion: "V1.5"
+    productVersion: "V1.6",
+    matchWebGLToCanvasSize: true,
+    devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.5), // 限1.5兼顾画质帧率
+    // 拦截 Unity 英文错误弹窗，改中文提示+自动重试
+    showBanner: function (msg, type) {
+      if (type === 'error') loadFailed(msg);
+      else console.warn(msg);
+    }
   };
   var script = document.createElement('script');
-  script.src = "Build/{{{ LOADER_FILENAME }}}";
+  script.src = "Build/WebGL.loader.js?v=" + BUILD_VER;
   script.onload = function () {
     createUnityInstance(canvas, config, function (progress) {
       var p = Math.round(progress * 100);
       bar.style.width = p + '%';
       pct.textContent = '加载中… ' + p + '%';
     }).then(function () {
+      try { sessionStorage.removeItem(RETRY_KEY); } catch (e) {}
       loading.style.display = 'none';
+      fitCanvas();
       canvas.focus();
-    }).catch(function (message) {
-      pct.textContent = '加载失败，请刷新重试';
-      console.error(message);
-    });
+    }).catch(loadFailed);
   };
-  script.onerror = function () {
-    pct.textContent = '加载失败，请刷新重试';
-  };
+  script.onerror = function () { loadFailed('loader 加载失败'); };
   document.body.appendChild(script);
 </script>
 </body>

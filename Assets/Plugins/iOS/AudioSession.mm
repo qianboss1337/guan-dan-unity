@@ -4,27 +4,47 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 
-static void YiQiLaiGuanDanConfigureAudioSession(void)
+static void YiQiLaiGuanDanConfigureAudioSession(BOOL activate)
 {
     @autoreleasepool {
         AVAudioSession *session = [AVAudioSession sharedInstance];
         NSError *error = nil;
         [session setCategory:AVAudioSessionCategoryPlayback error:&error];
-        [session setActive:YES error:&error];
+        if (activate)
+            [session setActive:YES error:&error];
     }
 }
 
-// 构造器在 main 之前执行，先设好 Playback 并激活；
-// Unity 运行时可能在启动流程里改写音频类别，故再监听启动完成通知复设一次，确保最终生效。
+// 激活时机：构造器在 main 之前只设类别、不激活——此时激活
+// 可能失败，还会在用户没进游戏前就打断其他 App 的音频。
+// 等启动完成再激活；Unity 运行时可能在启动流程里改写类别，
+// 故启动完成时复设一次。回前台/中断结束（来电、闹钟后）
+// 再激活一次，防回游戏没声音。
 __attribute__((constructor))
 static void YiQiLaiGuanDanAudioSessionConstructor(void)
 {
-    YiQiLaiGuanDanConfigureAudioSession();
-    [[NSNotificationCenter defaultCenter]
-        addObserverForName:UIApplicationDidFinishLaunchingNotification
-                    object:nil
-                     queue:[NSOperationQueue mainQueue]
-                usingBlock:^(NSNotification *note) {
-                    YiQiLaiGuanDanConfigureAudioSession();
-                }];
+    YiQiLaiGuanDanConfigureAudioSession(NO);
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserverForName:UIApplicationDidFinishLaunchingNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        YiQiLaiGuanDanConfigureAudioSession(YES);
+                    }];
+    [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        YiQiLaiGuanDanConfigureAudioSession(YES);
+                    }];
+    [center addObserverForName:AVAudioSessionInterruptionNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        NSNumber *type = note.userInfo[
+                            AVAudioSessionInterruptionTypeKey];
+                        if (type.unsignedIntegerValue ==
+                            AVAudioSessionInterruptionTypeEnded)
+                            YiQiLaiGuanDanConfigureAudioSession(YES);
+                    }];
 }

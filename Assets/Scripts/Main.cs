@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.5";
+    private const string AppVersion = "V1.6";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -39,7 +39,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private static readonly Color Cream = new Color(1.0f, 0.97f, 0.90f);
     private static readonly Color CardRed = new Color(0.85f, 0.10f, 0.16f);
     private static readonly Color CardBlack = new Color(0.08f, 0.10f, 0.16f);
-    private static readonly Color Jade = new Color(0.04f, 0.30f, 0.22f);      // 国风金玉芯
     private static readonly Color Neon = new Color(0.20f, 0.85f, 1.0f);       // 现代电竞边
     private static readonly Color EsportCore = new Color(0.05f, 0.07f, 0.16f);
 
@@ -82,14 +81,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform tableLayer;
     private Transform tableBgLayer;
     private Transform tableStaticLayer; // 级牌框/播报/徽章/出牌区/底栏
+    private Transform badgeAnimLayer; // 思考金点/低牌光晕（独立子画布）
     private Transform handLayer;
     private Transform actionLayer;
     private Transform clockLayer;
     private Transform bubbleLayer;
     private Transform dealLayer;
     private Transform fxLayer;
+    private Transform panelLayer; // 表情/观战面板：盖手牌，不盖 overlay 弹窗
     private Transform overlayLayer;
     private Transform toastLayer;
+    private float badgeAnimAccum; // 徽章呼吸 30Hz 节流累积
+    private bool badgeTickFrame;
+    private int lastClockSec = -999;
+    private bool lastClockUrgent;
+    private float lastClockFill = -1f;
 
     private float safeM; // 安全区左右对称边距 pt（灵动岛侧）
     private float safeB; // 安全区底部边距 pt（Home 条）
@@ -126,7 +132,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // Toast / FPS
     private GameObject toastRoot;
     private Text toastText;
+    private CanvasGroup toastGroup;
     private float toastUntil = -1f;
+    private float toastShownAt = -10f;
+    private float toastCx;
+    private float toastCy;
+    private float toastW;
+    private float toastH = 40f;
     private Text fpsText;
     private int fpsFrames;
     private float fpsTimer;
@@ -193,6 +205,20 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Text fxLabel;
     private float fxT = -1f;
     private readonly List<RectTransform> dealBacks = new List<RectTransform>();
+    // 发牌性能：CanvasGroup 缓存（免每帧 GetComponent）+ 落定标记
+    // （落定/未出场的牌不再每帧重算重设，效果时长不变）
+    private readonly List<CanvasGroup> dealBackGroups =
+        new List<CanvasGroup>();
+    private readonly List<CanvasGroup> dealMyGroups =
+        new List<CanvasGroup>();
+    private readonly List<CanvasGroup> dealPileGroups =
+        new List<CanvasGroup>();
+    private readonly List<CanvasGroup> dealDeckGroups =
+        new List<CanvasGroup>();
+    private readonly List<bool> dealMyDone = new List<bool>();
+    private readonly List<bool> dealMyPlateau = new List<bool>();
+    private Image dealRingImg;
+    private readonly List<bool> dealPileDone = new List<bool>();
     private GameObject firstMarkRoot;
     private GameObject firstMarkObj;
     private RectTransform firstMarkInner;
@@ -248,7 +274,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         //  故 Start、启动动画结束、回前台、每次翻转后都重申，
         //  只重申双向允许，不指定某一边、不拿陀螺仪判方向）
         ApplyOrientation();
-        Application.targetFrameRate = 120;
+        Application.targetFrameRate =
+            Application.platform == RuntimePlatform.WebGLPlayer ? 60 : 120;
         if (FindObjectOfType<AudioListener>() == null)
             gameObject.AddComponent<AudioListener>();
 
@@ -278,12 +305,30 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         tableLayer = MakeLayer(canvasGo.transform, "Table");
         tableBgLayer = MakeLayer(tableLayer, "TableBg");
         tableStaticLayer = MakeLayer(tableLayer, "TableStatic");
+        badgeAnimLayer = MakeLayer(tableLayer, "BadgeAnim");
+        // 徽章呼吸动画独立子画布：金点/光晕 30Hz 改色缩放
+        // 只重建本层，不连带根 Canvas 全量重建（FPS）。
+        // 无 GraphicRaycaster：本层纯装饰不吃点击
+        badgeAnimLayer.gameObject.AddComponent<Canvas>();
         handLayer = MakeLayer(tableLayer, "Hand");
         actionLayer = MakeLayer(tableLayer, "Action");
         clockLayer = MakeLayer(tableLayer, "Clock");
+        // 时钟/特效独立子画布：每帧动画只重建本层，
+        // 不连带整张牌桌 Canvas（FPS 优化，层级顺序不变）
+        clockLayer.gameObject.AddComponent<Canvas>();
         dealLayer = MakeLayer(tableLayer, "Deal");
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 网页版发牌层独立子画布：飞牌每帧动只重建发牌层，
+        // 不再连带整张牌桌 Canvas 重建（standalone 发牌卡顿）。
+        // 子画布继承排序、层级顺序不变；带 GraphicRaycaster
+        // 保证发牌拦截层照常吞点按。原生版不加，行为不变。
+        dealLayer.gameObject.AddComponent<Canvas>();
+        dealLayer.gameObject.AddComponent<GraphicRaycaster>();
+#endif
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
         fxLayer = MakeLayer(tableLayer, "Fx");
+        fxLayer.gameObject.AddComponent<Canvas>();
+        panelLayer = MakeLayer(tableLayer, "Panel");
         overlayLayer = MakeLayer(canvasGo.transform, "Overlay");
         toastLayer = MakeLayer(canvasGo.transform, "Toast");
         tableLayer.gameObject.SetActive(false);
@@ -294,9 +339,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         fpsText.gameObject.SetActive(setFps);
 
         // Toast（快速局提示样式：位置/宽高在 ShowToast 按实测字宽定）
-        toastRoot = new GameObject("Toast", typeof(RectTransform));
+        toastRoot = new GameObject("Toast", typeof(RectTransform),
+            typeof(CanvasGroup));
         toastRoot.transform.SetParent(toastLayer, false);
-        Place(toastRoot, W * 0.735f, 32f, 200f, 36f);
+        toastGroup = toastRoot.GetComponent<CanvasGroup>();
+        toastGroup.blocksRaycasts = false;
+        Place(toastRoot, W / 2f, H * 0.30f, 200f, 40f);
         toastRoot.SetActive(false);
 
         string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
@@ -664,42 +712,86 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             new Vector4(cut, cut, cut, cut));
     }
 
-    // 实测字宽（照 Godot _text_w），不再按字数估算
+    // 实测字宽（照 Godot _text_w），不再按字数估算。
+    // 结果缓存：全量重建时同文本同字号反复测量
+    // （徽章/按钮/折行），缓存免重复 RequestCharactersInTexture
+    private readonly Dictionary<string, float> measureCache =
+        new Dictionary<string, float>();
     private float MeasureText(string text, float size)
     {
         if (string.IsNullOrEmpty(text) || font == null) return 0f;
+        string key = size.ToString("0.0") + "|" + text;
+        float cached;
+        if (measureCache.TryGetValue(key, out cached)) return cached;
         int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
         font.RequestCharactersInTexture(text, fs, FontStyle.Normal);
         float w = 0f;
-        foreach (char ch in text)
-        {
-            CharacterInfo ci;
-            if (font.GetCharacterInfo(ch, out ci, fs, FontStyle.Normal))
-                w += ci.advance;
-            else
-                w += fs * 0.5f;
-        }
-        return w / 2f;
+        foreach (char ch in text) w += CharAdvance(ch, fs);
+        w /= 2f;
+        if (measureCache.Count >= 1024) measureCache.Clear();
+        measureCache[key] = w;
+        return w;
+    }
+
+    // 单字步进宽（2 倍字号像素）：折行增量累加用
+    private float CharAdvance(char ch, int fs)
+    {
+        CharacterInfo ci;
+        if (font.GetCharacterInfo(ch, out ci, fs, FontStyle.Normal))
+            return ci.advance;
+        return fs * 0.5f;
     }
 
 
-    // 逐字折行（照 Godot _wrap：cur+ch 实测超宽才断行）
+    // 逐字折行（照 Godot _wrap：超宽才断行）。增量累加
+    // 单字宽，O(n)；原逐字整串重测为 O(n^2)，长文本卡顿
     private List<string> WrapLines(string text, float size, float maxW)
     {
         var lines = new List<string>();
         if (string.IsNullOrEmpty(text)) return lines;
-        string cur = "";
+        int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
+        if (font != null)
+            font.RequestCharactersInTexture(text, fs,
+                FontStyle.Normal);
+        var cur = new System.Text.StringBuilder();
+        float curW = 0f;
         foreach (char ch in text)
         {
-            if (cur != "" && MeasureText(cur + ch, size) > maxW)
+            float cw = font != null ? CharAdvance(ch, fs) / 2f
+                : size * 0.5f;
+            if (cur.Length > 0 && curW + cw > maxW)
             {
-                lines.Add(cur);
-                cur = ch.ToString();
+                lines.Add(cur.ToString());
+                cur.Length = 0;
+                curW = 0f;
             }
-            else cur += ch;
+            cur.Append(ch);
+            curW += cw;
         }
-        if (cur != "") lines.Add(cur);
+        if (cur.Length > 0) lines.Add(cur.ToString());
         return lines;
+    }
+
+    // 按实测宽截断加省略号（房名/昵称等长文本防溢出压按钮）
+    private string TruncateToWidth(string text, float size, float maxW)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        if (MeasureText(text, size) <= maxW) return text;
+        float ellW = MeasureText("…", size);
+        int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
+        if (font != null)
+            font.RequestCharactersInTexture(text, fs,
+                FontStyle.Normal);
+        float w = 0f;
+        int i = 0;
+        for (; i < text.Length; i++)
+        {
+            float cw = font != null
+                ? CharAdvance(text[i], fs) / 2f : size * 0.5f;
+            if (w + cw + ellW > maxW) break;
+            w += cw;
+        }
+        return text.Substring(0, i) + "…";
     }
 
     // 左对齐文字：leftX 为文字左边缘（照 Godot _text_left）
@@ -1132,7 +1224,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // NavyGold 按钮（照 Godot _navy_gold_btn，固定深蓝/金不跟随风格）：
-    // 规则/联机/结算/公告用。prominent=金渐变深字，普通=深蓝渐变金亮字
+    // 规则/联机/公告用。prominent=金渐变深字，普通=深蓝渐变金亮字
     private Button NavyBtn(Transform parent, string label, float cx, float cy,
         float w, float h, bool prominent, float fontSize, Action onClick,
         bool enabled = true, string icon = null)
@@ -1758,16 +1850,95 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
     }
 
+    // 小弹窗（Toast）：双风格跟随设置——国风玉绿金边胶囊 /
+    // 电竞霓虹切角发光；上方居中约三成高处，不挡对家头像与右上按钮，
+    // 牌桌/大厅/首页通用。弹出动画在 Update 里驱动（上浮+放大+淡入，
+    // 消失前淡出）。
     private void ShowToast(string text)
     {
-        float w = MeasureText(text, 15f) + 36f;
-        Place(toastRoot, W * 0.735f, 14f + 18f, w, 36f);
+        bool esport = btnStyle == "esport";
+        // 长文本折行（最多 3 行，超出截断加省略号），
+        // 不再单行溢出胶囊/屏幕
+        float maxTextW = W - 160f - 58f;
+        var toastLines = WrapLines(text, 15f, maxTextW);
+        if (toastLines.Count > 3)
+        {
+            toastLines.RemoveRange(3, toastLines.Count - 3);
+            toastLines[2] = TruncateToWidth(
+                toastLines[2] + "…", 15f, maxTextW);
+        }
+        string shown = string.Join("\n", toastLines.ToArray());
+        float textW = 0f;
+        foreach (string ln in toastLines)
+            textW = Mathf.Max(textW, MeasureText(ln, 15f));
+        float h = 40f + Mathf.Max(0, toastLines.Count - 1) * 20f;
+        float w = Mathf.Clamp(textW + 58f, 120f, W - 160f);
+        toastCx = W / 2f;
+        toastCy = H * 0.30f;
+        toastW = w;
+        toastH = h;
+        // 层级提到所有弹窗之上（Extras 等后建层可能盖住 Toast）
+        if (toastLayer != null) toastLayer.SetAsLastSibling();
+        Place(toastRoot, toastCx, toastCy - 8f, w, h);
         Clear(toastRoot.transform);
-        InfoPanelIn(toastRoot.transform, 0, 0, w, 36f);
-        toastText = LabelIn(toastRoot.transform, text, 15f, GoldLight,
-            0, 0, w - 8f, 32f);
+        if (esport)
+        {
+            // 发光层 + 阴影 + 霓虹切角边 + 深色芯
+            var glow = PanelIn(toastRoot.transform, 0, 0, w + 10f,
+                h + 10f, WithA(Neon, 0.28f), true, 14f);
+            glow.sprite = cutSprite;
+            glow.type = Image.Type.Sliced;
+            var sh = PanelIn(toastRoot.transform, 0, 4f, w, h,
+                new Color(0f, 0f, 0f, 0.55f), true, 14f);
+            sh.sprite = cutSprite;
+            sh.type = Image.Type.Sliced;
+            var edge = PanelIn(toastRoot.transform, 0, 0, w, h,
+                Neon, true, 14f);
+            edge.sprite = cutSprite;
+            edge.type = Image.Type.Sliced;
+            var core = PanelIn(toastRoot.transform, 0, 0, w - 3f,
+                h - 3f, WithA(EsportCore, 0.94f), true, 12f);
+            core.sprite = cutSprite;
+            core.type = Image.Type.Sliced;
+        }
+        else
+        {
+            // 阴影 + 金渐变胶囊边 + 玉绿渐变芯 + 内细金线
+            float rad = Mathf.Min(h / 2f, 20f); // 多行时不超圆
+            PanelIn(toastRoot.transform, 0, 4f, w, h,
+                new Color(0f, 0f, 0f, 0.50f), true, rad);
+            GradPanelIn(toastRoot.transform, 0, 0, w, h,
+                GoldLight, GoldDark, rad);
+            GradPanelIn(toastRoot.transform, 0, 0, w - 3f, h - 3f,
+                new Color(0.07f, 0.38f, 0.28f, 0.94f),
+                new Color(0.02f, 0.20f, 0.15f, 0.95f),
+                Mathf.Min((h - 3f) / 2f, 18.5f));
+            var ring = PanelIn(toastRoot.transform, 0, 0, w - 9f,
+                h - 9f, new Color(0.98f, 0.82f, 0.45f, 0.40f),
+                true, Mathf.Min((h - 9f) / 2f, 15.5f));
+            ring.sprite = RoundedRingSprite(
+                Mathf.Min((h - 9f) / 2f, 15.5f), 1f);
+            ring.type = Image.Type.Sliced;
+        }
+        // 状态圆点（电竞带发光底）
+        float dotX = Mathf.Max(-textW / 2f - 4f, -w / 2f + 18f);
+        if (esport)
+        {
+            var dg = PanelIn(toastRoot.transform, dotX, 0, 15f, 15f,
+                WithA(Neon, 0.35f), false);
+            dg.sprite = circleSprite;
+        }
+        var dot = PanelIn(toastRoot.transform, dotX, 0, 8f, 8f,
+            esport ? Neon : GoldLight, false);
+        dot.sprite = circleSprite;
+        toastText = LabelIn(toastRoot.transform, shown, 15f,
+            esport ? new Color(0.87f, 0.96f, 1.0f) : GoldLight,
+            8f, 0, w - 44f, h - 6f);
+        toastRoot.transform.localScale = new Vector3(0.96f, 0.96f, 1f);
+        if (toastGroup != null) toastGroup.alpha = 0f;
         toastRoot.SetActive(true);
-        toastUntil = time + 2f;
+        toastShownAt = time;
+        toastUntil = time + 1.5f;
     }
 
     // ------------------------------------------------------------ 牌面
@@ -2262,6 +2433,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RefreshStatic()
     {
         Clear(tableStaticLayer);
+        if (badgeAnimLayer != null) Clear(badgeAnimLayer);
         thinkingDots.Clear();
         lowHalos.Clear();
         if (state != "table") return;
@@ -2458,7 +2630,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             for (int i = 0; i < 3; i++)
             {
-                var dot = Panel(tableStaticLayer,
+                var dot = Panel(badgeAnimLayer,
                     tx + textW + 6f + i * 8f, center.y, 5f, 5f,
                     WithA(GoldLight, 0.6f), true, false, 2.5f);
                 dot.sprite = circleSprite;
@@ -2470,7 +2642,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             float lpx = acx + ar - 2f;
             float lpy = center.y - ar + 2f;
-            var halo = Panel(tableStaticLayer, lpx, lpy, 26f, 26f,
+            var halo = Panel(badgeAnimLayer, lpx, lpy, 26f, 26f,
                 new Color(1f, 0.1f, 0.1f, 0.35f), true, false, 13f);
             halo.sprite = circleSprite;
             lowHalos.Add(halo);
@@ -2885,6 +3057,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RefreshClock()
     {
         Clear(clockLayer);
+        // 重建后清数值缓存：否则同秒重建时 UpdateClockVisual
+        // 以为没变化，新时钟停在初始 "15"/满环
+        lastClockSec = -999;
+        lastClockFill = -1f;
+        lastClockUrgent = false;
         clockRoot = null;
         clockFill = null;
         clockText = null;
@@ -2979,19 +3156,37 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float v = Mathf.Max(0f, countdown);
         bool noLimit = EffectiveTurnSeconds <= 0f;
         bool urgent = !noLimit && v <= 5f;
-        clockFill.fillAmount = noLimit ? 1f
+        // 只在数值真正变化时赋值：同值赋值也标脏触发重建。
+        // fillAmount 量化到约 1/240 步进，肉眼仍连续。
+        float fill = noLimit ? 1f
             : Mathf.Clamp01(v / EffectiveTurnSeconds);
-        clockFill.color = urgent ? Color.red : Gold;
-        clockText.text = noLimit ? "∞" : Mathf.CeilToInt(v).ToString();
-        clockText.color = urgent ? new Color(1f, 0.45f, 0.42f) : Cream;
-        if (clockGlow != null)
-            clockGlow.color = urgent
-                ? new Color(1f, 0.1f, 0.1f, 0.5f) : WithA(Gold, 0.4f);
-        foreach (var part in clockAlarmParts)
-            if (part != null) part.color = urgent ? Color.red : Gold;
-        // ≤5 红环脉冲：偶数秒放大 1.09
-        float s = urgent && Mathf.CeilToInt(v) % 2 == 0 ? 1.09f : 1f;
-        clockRoot.transform.localScale = new Vector3(s, s, 1f);
+        if (Mathf.Abs(fill - lastClockFill) >= 1f / 240f
+            || fill <= 0f || fill >= 1f)
+        {
+            lastClockFill = fill;
+            clockFill.fillAmount = fill;
+        }
+        int sec = noLimit ? -1 : Mathf.CeilToInt(v);
+        if (sec != lastClockSec || urgent != lastClockUrgent)
+        {
+            lastClockSec = sec;
+            lastClockUrgent = urgent;
+            clockFill.color = urgent ? Color.red : Gold;
+            clockText.text = noLimit ? "∞" : sec.ToString();
+            clockText.color = urgent
+                ? new Color(1f, 0.45f, 0.42f) : Cream;
+            if (clockGlow != null)
+                clockGlow.color = urgent
+                    ? new Color(1f, 0.1f, 0.1f, 0.5f)
+                    : WithA(Gold, 0.4f);
+            foreach (var part in clockAlarmParts)
+                if (part != null)
+                    part.color = urgent ? Color.red : Gold;
+            // ≤5 红环脉冲：偶数秒放大 1.09
+            float s = urgent && sec % 2 == 0 ? 1.09f : 1f;
+            clockRoot.transform.localScale =
+                new Vector3(s, s, 1f);
+        }
     }
 
     // ------------------------------------------------------------ 气泡/特效
@@ -3574,6 +3769,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bool wasQuick = mode == "quick" && phase == "settlement";
         string quickNote = settlementTitle;
         if (LanInterceptGoHome()) return;
+        SetPeek(false); // 防按住透明残留到首页/下一局
         gameToken++;
         trustee = false;
         phase = "idle";
@@ -3736,6 +3932,75 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return values[values.Length - 1];
     }
 
+    // Kf 无分配版：发牌每帧百余张牌调用，数组版每 call 分配
+    // 两个 float[]，WebGL 下 GC 压力大；标量版数学完全一致。
+    private static float Kf3(float t, float v0, float v1, float v2,
+        float t0, float t1, float t2)
+    {
+        if (t <= t0) return v0;
+        if (t <= t1)
+        {
+            float span = t1 - t0;
+            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
+        }
+        if (t <= t2)
+        {
+            float span = t2 - t1;
+            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
+        }
+        return v2;
+    }
+
+    private static float Kf4(float t, float v0, float v1, float v2,
+        float v3, float t0, float t1, float t2, float t3)
+    {
+        if (t <= t0) return v0;
+        if (t <= t1)
+        {
+            float span = t1 - t0;
+            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
+        }
+        if (t <= t2)
+        {
+            float span = t2 - t1;
+            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
+        }
+        if (t <= t3)
+        {
+            float span = t3 - t2;
+            return Mathf.Lerp(v2, v3, span <= 0f ? 1f : (t - t2) / span);
+        }
+        return v3;
+    }
+
+    private static float Kf5(float t, float v0, float v1, float v2,
+        float v3, float v4, float t0, float t1, float t2, float t3,
+        float t4)
+    {
+        if (t <= t0) return v0;
+        if (t <= t1)
+        {
+            float span = t1 - t0;
+            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
+        }
+        if (t <= t2)
+        {
+            float span = t2 - t1;
+            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
+        }
+        if (t <= t3)
+        {
+            float span = t3 - t2;
+            return Mathf.Lerp(v2, v3, span <= 0f ? 1f : (t - t2) / span);
+        }
+        if (t <= t4)
+        {
+            float span = t4 - t3;
+            return Mathf.Lerp(v3, v4, span <= 0f ? 1f : (t - t3) / span);
+        }
+        return v4;
+    }
+
     private static Vector2 Bezier(Vector2 a, Vector2 c, Vector2 b,
         float t)
     {
@@ -3750,8 +4015,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
 
     // 发牌牌定位：pos 为 pt（y 向下），rot 为 Godot 顺时针角度
-    private static void SetDealCard(RectTransform rt, Vector2 pos,
-        float rotDeg, float scale, float alpha)
+    private static void SetDealCard(RectTransform rt, CanvasGroup group,
+        Vector2 pos, float rotDeg, float scale, float alpha)
     {
         if (rt == null) return;
         bool show = alpha > 0.003f;
@@ -3762,7 +4027,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             H / 2f - pos.y);
         rt.localRotation = Quaternion.Euler(0, 0, -rotDeg);
         rt.localScale = new Vector3(scale, scale, 1f);
-        var group = rt.GetComponent<CanvasGroup>();
         if (group != null) group.alpha = Mathf.Clamp01(alpha);
     }
 
@@ -3783,6 +4047,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         dealPillGroup = null;
         dealLevelPrompt = null;
         dealLevelGroup = null;
+        dealBackGroups.Clear();
+        dealMyGroups.Clear();
+        dealPileGroups.Clear();
+        dealDeckGroups.Clear();
+        dealMyDone.Clear();
+        dealPileDone.Clear();
+        dealMyPlateau.Clear();
+        dealRingImg = null;
         Vector2 deck = new Vector2(W / 2f, SafeH * 0.40f);
 
         // 发牌期拦截顶/底栏按钮与牌桌点按（不可跳过，照 Godot
@@ -3803,11 +4075,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             {
                 var back = CardBack(dealLayer, PilePos(seat).x,
                     PilePos(seat).y, 36f);
-                back.AddComponent<CanvasGroup>().alpha = 0f;
+                var pileGroup = back.AddComponent<CanvasGroup>();
+                pileGroup.alpha = 0f;
                 back.SetActive(false);
                 var rt = back.GetComponent<RectTransform>();
                 rt.localRotation = Quaternion.Euler(0, 0, -rot);
                 dealPiles.Add(rt);
+                dealPileGroups.Add(pileGroup);
+                dealPileDone.Add(false);
             }
         }
 
@@ -3817,9 +4092,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             var go = CardView(dealLayer, card, deck.x, deck.y, cw,
                 false, false);
-            go.AddComponent<CanvasGroup>().alpha = 0f;
+            var myGroup = go.AddComponent<CanvasGroup>();
+            myGroup.alpha = 0f;
             go.SetActive(false);
             dealMyCards.Add(go.GetComponent<RectTransform>());
+            dealMyGroups.Add(myGroup);
+            dealMyDone.Add(false);
+            dealMyPlateau.Add(false);
         }
 
         // 三家飞牌背：56 手中非己方 42 手，每手 2 张（末手 1 张）
@@ -3832,9 +4111,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             for (int pair = 0; pair < pairCount; pair++)
             {
                 var back = CardBack(dealLayer, deck.x, deck.y, 36f);
-                back.AddComponent<CanvasGroup>().alpha = 0f;
+                var backGroup = back.AddComponent<CanvasGroup>();
+                backGroup.alpha = 0f;
                 back.SetActive(false);
                 dealBacks.Add(back.GetComponent<RectTransform>());
+                dealBackGroups.Add(backGroup);
             }
         }
 
@@ -3844,11 +4125,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         ring.sprite = RingSprite(0.956f);
         ring.type = Image.Type.Simple;
         dealRing = ring.GetComponent<RectTransform>();
+        dealRingImg = ring;
         for (int i = 0; i < 3; i++)
         {
             var back = CardBack(dealLayer, deck.x, deck.y, 46f);
-            back.AddComponent<CanvasGroup>().alpha = 0f;
+            var deckGroup = back.AddComponent<CanvasGroup>();
+            deckGroup.alpha = 0f;
             dealDeck.Add(back.GetComponent<RectTransform>());
+            dealDeckGroups.Add(deckGroup);
         }
 
         // 「发牌中…」胶囊（牌堆下方 +64）
@@ -3926,6 +4210,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var root = new GameObject("FirstMark", typeof(RectTransform));
         root.transform.SetParent(tableLayer, false);
         Full(root);
+        // 独立子画布：入场位移/光晕星星呼吸只重建本层，
+        // 不连带根 Canvas（FPS）；纯装饰无 Raycaster 不吃点击
+        root.AddComponent<Canvas>();
         root.transform.SetSiblingIndex(
             clockLayer.GetSiblingIndex() + 1);
         firstMarkObj = root;
@@ -4004,6 +4291,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             Quaternion.Euler(0, 0, -8f * (1f - e));
         if (firstMarkGroup != null)
             firstMarkGroup.alpha = Mathf.Clamp01(enter * 3f);
+        // 光晕/星星呼吸同徽章 30Hz 节流，入场位移仍每帧
+        if (!badgeTickFrame) return;
         float pulse = 0.5f + 0.5f * Mathf.Sin(time * 6f);
         if (firstMarkGlow != null)
             firstMarkGlow.color =
@@ -4402,7 +4691,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             settlementTitle = matchNote != ""
                 && (RoomCfg.RuleMode == "rounds"
                     || RoomCfg.RuleMode == "time")
-                ? "🏆 整场结束" : "🏆 " + winName + " 赢下整场！";
+                ? "★ 整场结束" : "★ " + winName + " 赢下整场！";
             settlementText = (matchNote != "" ? matchNote
                 : "打 A 成功，全场结束。")
                 + "点击下一局重新从打 2 开始。";
@@ -4617,6 +4906,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void OpenOverlay(string name)
     {
         if (phase == "dealing") return; // 发牌期不打开浮层
+        SetPeek(false); // 浮层下手牌/操作组不能残留透明隐藏
         settingsScrollY = 0f;
         settingsContentRt = null;
         overlay = name;
@@ -5404,6 +5694,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void ShowSettlement()
     {
+        SetPeek(false); // 结算弹窗下不能残留 peek 透明/隐藏
         phase = "settlement";
         Clear(overlayLayer);
         overlayDim = MakePopupDim(overlayLayer);
@@ -5413,20 +5704,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         foreach (string para in settlementText.Split('\n'))
         {
             if (para.Trim() == "") continue;
-            lines.AddRange(WrapLines(para, 16f, pw - 72f));
+            lines.AddRange(WrapLines(para, 16f, pw - 96f));
         }
         float textH = Mathf.Min(lines.Count * 25f, SafeH * 0.42f);
         float ph = Mathf.Min(174f + textH, SafeH - 24f);
         float cy = SafeH / 2f;
         float panelTop = cy - ph / 2f;
-        // 面板半径22 深蓝渐变 + 金边1.8 + 阴影
-        Panel(overlayLayer, W / 2f, cy + 10f, pw, ph,
-            new Color(0f, 0f, 0f, 0.6f), true, false, 22f);
-        Panel(overlayLayer, W / 2f, cy, pw, ph, Gold, true, false, 22f);
-        GradPanel(overlayLayer, W / 2f, cy, pw - 3.6f, ph - 3.6f,
-            NavyLight, NavyDeep, 20.2f);
+        // 双风格跟随设置（与更新弹窗/返回确认窗一致）：
+        // 国风金玉=金渐变边/玉绿芯/内细金线/四角环，
+        // 现代电竞=霓虹切角边/深色芯/accent/发光
+        bool esport = btnStyle == "esport";
+        InfoPanelAt(overlayLayer, W / 2f, cy, pw, ph);
+        Color titleC = esport
+            ? new Color(0.55f, 0.95f, 1.0f) : GoldLight;
+        Color bodyC = esport
+            ? new Color(0.88f, 0.97f, 1.0f) : Cream;
         string title = settlementTitle != "" ? settlementTitle : "本局结束";
-        Label(overlayLayer, title, 32f, GoldLight, W / 2f,
+        Label(overlayLayer, title, 32f, titleC, W / 2f,
             panelTop + 48f, pw - 48f, 42);
         // 正文可滚动（行高25）
         float ty = panelTop + 82f;
@@ -5436,7 +5730,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float ly = H / 2f - Mathf.Max(contentH, 1f) / 2f + 12.5f;
         foreach (string ln in lines)
         {
-            Label(content, ln, 16f, Cream, W / 2f, ly, pw - 72f, 24);
+            // 已按实测字宽预折行：禁止 Label 内部再自动换行，
+            // 否则实际字宽略超框宽时一行变两行、上下叠字
+            var lt = Label(content, ln, 16f, bodyC, W / 2f, ly,
+                pw - 72f, 24);
+            lt.horizontalOverflow = HorizontalWrapMode.Overflow;
             ly += 25f;
         }
         if (contentH > textH + 1f)
@@ -5444,10 +5742,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float sx = W / 2f + pw / 2f - 22f;
             float sy = ty + textH / 2f;
             var up = Panel(overlayLayer, sx, sy - 7.5f, 10f, 7f,
-                WithA(GoldLight, 0.7f), false);
+                WithA(titleC, 0.7f), false);
             up.sprite = DiamondSprite();
             var down = Panel(overlayLayer, sx, sy + 7.5f, 10f, 7f,
-                WithA(GoldLight, 0.7f), false);
+                WithA(titleC, 0.7f), false);
             down.sprite = DiamondSprite();
         }
         float by = panelTop + ph - 53f;
@@ -5455,16 +5753,16 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             string glabel = mode == "quick" ? "回到首页" : "等待房主开始下一局";
             float gbw = MeasureText(glabel, 20f) + 104f;
-            NavyBtn(overlayLayer, glabel, W / 2f, by, gbw, 50f, true, 20f,
+            Btn(overlayLayer, glabel, W / 2f, by, gbw, 50f, true, 20f,
                 () => { ClickHaptic(); if (mode == "quick") GoHome(); else NextRound(); });
         }
         else if (mode == "quick")
         {
             float bw = Mathf.Min(210f, (pw - 72f - 16f) / 2f);
-            NavyBtn(overlayLayer, "再来一局", W / 2f - bw / 2f - 8f, by,
+            Btn(overlayLayer, "再来一局", W / 2f - bw / 2f - 8f, by,
                 bw, 50f, true, 20f,
                 () => { ClickHaptic(); PlayAgainQuick(); });
-            NavyBtn(overlayLayer, "回到首页", W / 2f + bw / 2f + 8f, by,
+            Btn(overlayLayer, "回到首页", W / 2f + bw / 2f + 8f, by,
                 bw, 50f, false, 20f,
                 () => { ClickHaptic(); GoHome(); });
         }
@@ -5473,7 +5771,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             // 完整模式单钮宽=实测+104，文案随状态
             string label = matchOver ? "重新开赛" : "下一局";
             float bw = MeasureText(label, 20f) + 104f;
-            NavyBtn(overlayLayer, label, W / 2f, by, bw, 50f, true, 20f,
+            Btn(overlayLayer, label, W / 2f, by, bw, 50f, true, 20f,
                 () => { ClickHaptic(); NextRound(); });
         }
         RefreshTable();
@@ -5545,10 +5843,30 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         }
 
-        if (toastUntil > 0f && time > toastUntil)
+        if (toastUntil > 0f)
         {
-            toastRoot.SetActive(false);
-            toastUntil = -1f;
+            if (time > toastUntil)
+            {
+                toastRoot.SetActive(false);
+                toastUntil = -1f;
+            }
+            else
+            {
+                // 弹出：0.35 秒上浮 8pt + 0.96→1 放大 + 淡入；
+                // 最后 0.3 秒淡出
+                float age = time - toastShownAt;
+                float p = Mathf.Clamp01(age / 0.35f);
+                float e = 1f - Mathf.Pow(1f - p, 3f);
+                float remain = toastUntil - time;
+                float alpha = Mathf.Min(e,
+                    Mathf.Clamp01(remain / 0.3f));
+                if (toastGroup != null) toastGroup.alpha = alpha;
+                float sc = 0.96f + 0.04f * e;
+                toastRoot.transform.localScale =
+                    new Vector3(sc, sc, 1f);
+                Place(toastRoot, toastCx, toastCy - 8f * (1f - e),
+                    toastW, toastH);
+            }
         }
 
         if (setFps && fpsText != null)
@@ -5563,20 +5881,28 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         }
 
-        // 徽章动态：思考三金点呼吸 + 低牌数红光晕脉冲
-        for (int i = 0; i < thinkingDots.Count; i++)
+        // 徽章动态：思考三金点呼吸 + 低牌数红光晕脉冲。
+        // 呼吸动画 30Hz 更新足够（相位按绝对时间算，不漂移），
+        // 避免 120Hz 下每帧改颜色触发整张 Canvas 重建。
+        badgeAnimAccum += dt;
+        badgeTickFrame = badgeAnimAccum >= 1f / 30f;
+        if (badgeTickFrame)
         {
-            if (thinkingDots[i] == null) continue;
-            float a = 0.35f + 0.65f *
-                Mathf.Abs(Mathf.Sin(time * 7f - (i % 3) * 1.05f));
-            thinkingDots[i].color = WithA(GoldLight, a);
-        }
-        float lowPulse = 0.6f + 0.4f * Mathf.Sin(time * 5.7f);
-        foreach (var halo in lowHalos)
-        {
-            if (halo == null) continue;
-            halo.transform.localScale =
-                new Vector3(lowPulse, lowPulse, 1f);
+            badgeAnimAccum = 0f;
+            for (int i = 0; i < thinkingDots.Count; i++)
+            {
+                if (thinkingDots[i] == null) continue;
+                float a = 0.35f + 0.65f *
+                    Mathf.Abs(Mathf.Sin(time * 7f - (i % 3) * 1.05f));
+                thinkingDots[i].color = WithA(GoldLight, a);
+            }
+            float lowPulse = 0.6f + 0.4f * Mathf.Sin(time * 5.7f);
+            foreach (var halo in lowHalos)
+            {
+                if (halo == null) continue;
+                halo.transform.localScale =
+                    new Vector3(lowPulse, lowPulse, 1f);
+            }
         }
         UpdateFirstMarkAnim();
 
@@ -5682,12 +6008,22 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 float appear = 0.14f +
                     (flightIndex * 4 + seat) * 0.024f + 0.38f + 0.03f;
                 float alpha = Mathf.Clamp01((t - appear) / 0.08f);
-                float offset = i - 3.5f;
-                var pos = center + new Vector2(
-                    seat == 2 ? offset * 2f : offset * 10f,
-                    seat == 2 ? offset * 9f : offset * 1.5f);
-                if (pileIdx < dealPiles.Count)
-                    SetDealCard(dealPiles[pileIdx], pos, rot, 1f, alpha);
+                if (pileIdx < dealPiles.Count && alpha > 0.003f &&
+                    (pileIdx >= dealPileDone.Count ||
+                     !dealPileDone[pileIdx]))
+                {
+                    float offset = i - 3.5f;
+                    var pos = center + new Vector2(
+                        seat == 2 ? offset * 2f : offset * 10f,
+                        seat == 2 ? offset * 9f : offset * 1.5f);
+                    SetDealCard(dealPiles[pileIdx],
+                        pileIdx < dealPileGroups.Count
+                            ? dealPileGroups[pileIdx] : null,
+                        pos, rot, 1f, alpha);
+                    if (alpha >= 1f &&
+                        pileIdx < dealPileDone.Count)
+                        dealPileDone[pileIdx] = true;
+                }
                 pileIdx++;
             }
         }
@@ -5714,6 +6050,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                         index >= dealMyCards.Count) continue;
                     float start = 0.14f + emission * 0.024f +
                         pair * 0.035f;
+                    if (t < start) continue; // 未出场：保持隐藏不重算
+                    if (index < dealMyDone.Count && dealMyDone[index])
+                        continue; // 已落定：不再每帧重设
+                    // 飞到抬高排后到理牌前静止：只设一次
+                    if (t < 1.86f && index < dealMyPlateau.Count &&
+                        dealMyPlateau[index]) continue;
                     var finalPos = new Vector2(
                         x0 + index * step + cw / 2f, bottom - ch / 2f);
                     var raised = new Vector2(
@@ -5735,19 +6077,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                         pos = Vector2.Lerp(raised, finalPos,
                             EaseInOut((t - 1.86f) / 0.32f));
                     else pos = finalPos;
-                    float rot = Kf(t,
-                        new[] { -16f, tilt, tilt, 0f },
-                        new[] { start, flightEnd, 1.86f, 2.18f });
-                    float scale = Kf(t,
-                        new[] { 0.78f, 1.17f, 1.07f, 1.07f, 1f },
-                        new[] { start, start + 0.19f, flightEnd,
-                            1.86f, 2.18f });
+                    float rot = Kf4(t, -16f, tilt, tilt, 0f,
+                        start, flightEnd, 1.86f, 2.18f);
+                    float scale = Kf5(t, 0.78f, 1.17f, 1.07f, 1.07f,
+                        1f, start, start + 0.19f, flightEnd, 1.86f,
+                        2.18f);
                     float dur = 2.18f - start;
-                    float alpha = t < start ? 0f : Kf(t,
-                        new[] { 0f, 1f, 1f },
-                        new[] { start, start + dur * 0.02f, 2.18f });
-                    SetDealCard(dealMyCards[index], pos, rot, scale,
-                        alpha);
+                    float alpha = Kf3(t, 0f, 1f, 1f,
+                        start, start + dur * 0.02f, 2.18f);
+                    SetDealCard(dealMyCards[index],
+                        index < dealMyGroups.Count
+                            ? dealMyGroups[index] : null,
+                        pos, rot, scale, alpha);
+                    if (t >= 2.18f && index < dealMyDone.Count)
+                        dealMyDone[index] = true;
+                    if (t >= flightEnd && t < 1.86f &&
+                        index < dealMyPlateau.Count)
+                        dealMyPlateau[index] = true;
                 }
             }
         }
@@ -5767,6 +6113,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     float start = 0.14f + emission * 0.024f +
                         pair * 0.03f;
                     float dur = 0.38f + 0.04f;
+                    if (t < start || t > start + dur)
+                    {
+                        // 未出场/已落摞消失：确保隐藏后跳过重算
+                        if (dealBacks[backIdx].gameObject.activeSelf)
+                            dealBacks[backIdx].gameObject
+                                .SetActive(false);
+                        backIdx++;
+                        continue;
+                    }
                     var pile = PilePos(seat);
                     float fan = (flightIndex % 5 - 2) * 5f;
                     var target = pile + new Vector2(
@@ -5782,19 +6137,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     if (t >= start && t < flightEnd)
                         pos = Bezier(deck, control, target,
                             EaseOutCubic((t - start) / 0.38f));
-                    float rot = Kf(t,
-                        new[] { -18f, endRot, endRot },
-                        new[] { start, flightEnd, start + dur });
-                    float scale = Kf(t,
-                        new[] { 0.80f, 1.12f, 1f, 1f },
-                        new[] { start, start + 0.19f, flightEnd,
-                            start + dur });
-                    float alpha = (t < start || t > start + dur) ? 0f
-                        : Kf(t, new[] { 0f, 1f, 1f, 0f },
-                            new[] { start, start + dur * 0.05f,
-                                flightEnd, start + dur });
-                    SetDealCard(dealBacks[backIdx], pos, rot, scale,
-                        alpha);
+                    float rot = Kf3(t, -18f, endRot, endRot,
+                        start, flightEnd, start + dur);
+                    float scale = Kf4(t, 0.80f, 1.12f, 1f, 1f,
+                        start, start + 0.19f, flightEnd, start + dur);
+                    float alpha = Kf4(t, 0f, 1f, 1f, 0f,
+                        start, start + dur * 0.05f, flightEnd,
+                        start + dur);
+                    SetDealCard(dealBacks[backIdx],
+                        backIdx < dealBackGroups.Count
+                            ? dealBackGroups[backIdx] : null,
+                        pos, rot, scale, alpha);
                     backIdx++;
                 }
             }
@@ -5802,10 +6155,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
         // 中央牌堆 + 呼吸圈
         {
-            float deckAlpha = Kf(t, new[] { 0f, 1f, 1f, 0f },
-                new[] { 0f, 0.18f, 1.86f, 2.18f });
-            float deckScale = Kf(t, new[] { 0.7f, 1f, 0.86f, 0.86f },
-                new[] { 0f, 0.18f, 1.86f, 2.18f });
+            float deckAlpha = Kf4(t, 0f, 1f, 1f, 0f,
+                0f, 0.18f, 1.86f, 2.18f);
+            float deckScale = Kf4(t, 0.7f, 1f, 0.86f, 0.86f,
+                0f, 0.18f, 1.86f, 2.18f);
             float pulseP = Mathf.Repeat(t / 0.52f, 2f);
             if (pulseP > 1f) pulseP = 2f - pulseP;
             float ringScale = Mathf.Lerp(1f, 1.07f, EaseInOut(pulseP));
@@ -5818,24 +6171,27 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 dealRing.sizeDelta = new Vector2(d, d);
                 dealRing.anchoredPosition = new Vector2(
                     deck.x - W / 2f, H / 2f - deck.y);
-                var img = dealRing.GetComponent<Image>();
-                if (img != null)
-                    img.color = WithA(Gold, 0.45f * 0.75f * deckAlpha);
+                if (dealRingImg != null)
+                    dealRingImg.color =
+                        WithA(Gold, 0.45f * 0.75f * deckAlpha);
             }
             for (int i = 0; i < dealDeck.Count; i++)
             {
+                if (t > 2.18f &&
+                    !dealDeck[i].gameObject.activeSelf) continue;
                 var pos = deck + new Vector2((i - 1) * 3f,
                     (1 - i) * 3f) * deckScale;
-                SetDealCard(dealDeck[i], pos, (i - 1) * 5f,
-                    deckScale, deckAlpha);
+                SetDealCard(dealDeck[i],
+                    i < dealDeckGroups.Count ? dealDeckGroups[i] : null,
+                    pos, (i - 1) * 5f, deckScale, deckAlpha);
             }
         }
 
         // 发牌中胶囊
         if (dealPillGroup != null)
         {
-            float pillAlpha = Kf(t, new[] { 0f, 1f, 1f, 0f },
-                new[] { 0f, 0.25f, 1.61f, 1.86f });
+            float pillAlpha = Kf4(t, 0f, 1f, 1f, 0f,
+                0f, 0.25f, 1.61f, 1.86f);
             dealPillGroup.alpha = pillAlpha;
             bool show = pillAlpha > 0.003f;
             if (dealPillGroup.gameObject.activeSelf != show)
@@ -5845,11 +6201,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // 级牌提示
         if (dealLevelPrompt != null && dealLevelGroup != null)
         {
-            float pAlpha = t < 2.14f ? 0f : Kf(t,
-                new[] { 0f, 1f, 1f, 0f },
-                new[] { 2.14f, 2.38f, 2.60f, 2.82f });
-            float pScale = Kf(t, new[] { 0.72f, 1f, 1f },
-                new[] { 2.14f, 2.38f, 2.82f });
+            float pAlpha = t < 2.14f ? 0f : Kf4(t, 0f, 1f, 1f, 0f,
+                2.14f, 2.38f, 2.60f, 2.82f);
+            float pScale = Kf3(t, 0.72f, 1f, 1f, 2.14f, 2.38f,
+                2.82f);
             dealLevelGroup.alpha = pAlpha;
             bool show = pAlpha > 0.003f;
             if (dealLevelPrompt.gameObject.activeSelf != show)
@@ -5923,22 +6278,31 @@ public class DragScrollForwarder : MonoBehaviour, IBeginDragHandler,
     }
 }
 
-// 首页漂浮牌拖动（松手后继续按原速度飘，不回原位）
-public class PressScale : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
+// 按压缩放反馈：滑出/禁用/销毁前必须复位，防缩放残留
+public class PressScale : MonoBehaviour, IPointerDownHandler,
+    IPointerUpHandler, IPointerExitHandler
 {
     public float Scale = 0.96f;
     private Vector3 baseScale = Vector3.one;
+    private bool pressed;
     private void Awake() { baseScale = transform.localScale; }
     public void OnPointerDown(PointerEventData e)
     {
+        pressed = true;
         transform.localScale = baseScale * Scale;
     }
-    public void OnPointerUp(PointerEventData e)
+    public void OnPointerUp(PointerEventData e) { ResetScale(); }
+    public void OnPointerExit(PointerEventData e) { ResetScale(); }
+    private void OnDisable() { ResetScale(); }
+    private void ResetScale()
     {
+        if (!pressed) return;
+        pressed = false;
         transform.localScale = baseScale;
     }
 }
 
+// 首页漂浮牌拖动（松手后继续按原速度飘，不回原位）
 public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
     IEndDragHandler, IPointerDownHandler, IPointerUpHandler
 {

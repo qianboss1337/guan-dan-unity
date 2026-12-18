@@ -859,11 +859,11 @@ public class GuandanLan : MonoBehaviour
         CancellationTokenSource _cts;
 #endif
 
-        // url 为主通道（原生 wss://qian.baqian.space，网页同）；
-        // fallbackUrl 仅原生端：wss 连接阶段失败（未连上）时
-        // 自动回退明文 ws 直连 IP，已连上后断开不回退（走
-        // GuandanLan 重连逻辑，仍先试 wss）。网页 https 页面
-        // 不能连明文 ws，无回退。
+        // url 为主通道；fallbackUrl 仅原生端：连接阶段失败
+        // （未连上）时自动换回退地址，已连上后断开不回退
+        // （走 GuandanLan 重连逻辑）。网页版无回退，地址在
+        // ConnectOnlineGuest 按页面协议选好（http 页面 ws
+        // 直连 IP、https 页面 wss 域名）。
         public OnlineRelay(string url, string fallbackUrl = null)
         {
 #if UNITY_WEBGL
@@ -1236,12 +1236,35 @@ public class GuandanLan : MonoBehaviour
             return sb.ToString();
         }
     }
-    // 主通道 wss（qian.baqian.space 已有 https/wss 反代，
-    // 网页版一直在用）；原生端 wss 连不上自动回退明文 ws
-    // 直连 IP（OnlineRelay 内），不弄断现装连接。密码/token
+    // 主通道 wss（qian.baqian.space 已有 https/wss 反代）；
+    // 原生端 IP 直连优先、wss 回退（OnlineRelay 内）。
+    // 网页版按页面协议选址：http IP 页面走明文 ws 直连 IP
+    // （域名国内直连被拦时 IP 页面才能玩），https 页面
+    // （Pages/域名）走 wss——https 页面浏览器禁连明文 ws，
+    // http 页面连 wss 域名又会被拦，两边不能混。密码/token
     // 主通道改走 join 消息内字段（pwd/token/host），URL
     // query 同步保留一份与旧服务器双通道兼容，服务器升级
     // 后可只认 join 字段并逐步去掉 query。
+#if UNITY_WEBGL
+    static bool WebPageIsHttp()
+    {
+        string u = Application.absoluteURL ?? "";
+        return u.StartsWith("http://",
+            StringComparison.OrdinalIgnoreCase);
+    }
+#endif
+    // 在线 HTTP 基址（房间列表/延迟 ping）：原生 IP 直连；
+    // 网页 http 页面 IP、https 页面域名，与 WS 选址一致
+    string OnlineHttpBase()
+    {
+#if UNITY_WEBGL
+        return WebPageIsHttp()
+            ? "http://42.194.194.77:8989"
+            : "https://qian.baqian.space";
+#else
+        return "http://42.194.194.77:8989";
+#endif
+    }
     string OnlineUrl(bool host, bool fallback = false)
     {
         string url = (fallback ? OnlineServerWsFallback
@@ -1327,6 +1350,40 @@ public class GuandanLan : MonoBehaviour
         _relay.ClosedFlag = true;
     }
 
+    // 网页切回前台（visibilitychange/pageshow/focus，jslib 挂）：
+    // 后台期间浏览器挂起 WS 多半已断、Unity 循环也停了，
+    // 回来立刻重连回原房间，不等心跳判死/重连计时。
+    public void WebPageVisible(string unused)
+    {
+        OnForegroundResume();
+    }
+
+    void OnApplicationFocus(bool focused)
+    {
+        if (focused) OnForegroundResume();
+    }
+
+    void OnForegroundResume()
+    {
+        if (!OnlineMode || State != "guest") return;
+        long now = Conn.NowMs();
+        if (_guestConn == null)
+        {
+            // 已断开等重连计时：提前到现在
+            if (_reconnectAtMs > 0) _reconnectAtMs = now;
+            StatusText = "连接已断开，正在重连回房间…";
+            LobbyChanged();
+        }
+        else if (now - _guestConn.LastSeenMs > 10000)
+        {
+            // 后台挂久了连接多半是僵尸：主动断开走重连，
+            // token 不变，服务器保留座位接回原座
+            StatusText = "连接已断开，正在重连回房间…";
+            _guestConn.Close();
+            GuestDisconnected();
+        }
+    }
+
     public bool IsHost() { return State == "hosting"; }
 
     // 当前是不是房主：局域网看 hosting；在线看服务器下发的
@@ -1364,6 +1421,200 @@ public class GuandanLan : MonoBehaviour
     static string MakeUuid()
     {
         return Guid.NewGuid().ToString();
+    }
+
+    // ---------- 重载回座（V1.6） ----------
+    // 服务器 welcome 下发回座令牌（只绑该房间该座位/观战席，
+    // 断线起 10 分钟过期）；本地只存房间号+令牌+刷新时刻，
+    // 不存房间密码。页面被浏览器回收重载/App 重启后凭令牌
+    // 自动回原座位，密码房不重输密码。主动离开/被踢/解散/
+    // 回座失败清记录；结算后仍在房间不清（大厅重载还要回）。
+    // 回座令牌长度上限：服务器下发异常长令牌不落盘，
+    // 防 PlayerPrefs 被撑爆/本地记录被污染
+    const int MaxResumeTokenLen = 512;
+    string _resumeRoom = "";
+    string _resumeToken = "";
+    long _resumeSavedAt; // unix 秒：最后刷新时刻（活动时滑动）
+    int _resumeTtl = 600;
+    bool _resumeLoaded;
+    bool _autoResume;    // 本次连接是启动自动回座
+    public string ResumeFailedCode = ""; // 回座失败房间号，UI 预填
+    public int ResumeFailedSeq;
+
+    static long UnixNow()
+    {
+        return DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    }
+
+    static bool IsRoomCode(string code)
+    {
+        if (code == null || code.Length != 6) return false;
+        foreach (char ch in code)
+            if (ch < '0' || ch > '9') return false;
+        return true;
+    }
+
+    void LoadResumeRecord()
+    {
+        if (_resumeLoaded) return;
+        _resumeLoaded = true;
+        _resumeRoom = PlayerPrefs.GetString("online_resume_room", "");
+        _resumeToken = PlayerPrefs.GetString("online_resume_token", "");
+        _resumeSavedAt = 0;
+        long.TryParse(
+            PlayerPrefs.GetString("online_resume_at", "0"),
+            out _resumeSavedAt);
+        _resumeTtl = PlayerPrefs.GetInt("online_resume_ttl", 600);
+        if (_resumeTtl < 60 || _resumeTtl > 86400) _resumeTtl = 600;
+        if (!IsRoomCode(_resumeRoom) || _resumeToken.Length < 16
+            || _resumeToken.Length > MaxResumeTokenLen
+            || UnixNow() - _resumeSavedAt > _resumeTtl)
+            ClearResumeRecord(); // 无记录/已过期：清掉不尝试
+    }
+
+    void SaveResumeRecord(string room, string token, int ttl)
+    {
+        if (token == null || token.Length < 16
+            || token.Length > MaxResumeTokenLen) return;
+        _resumeLoaded = true;
+        _resumeRoom = room;
+        _resumeToken = token;
+        _resumeSavedAt = UnixNow();
+        if (ttl >= 60 && ttl <= 86400) _resumeTtl = ttl;
+        PlayerPrefs.SetString("online_resume_room", _resumeRoom);
+        PlayerPrefs.SetString("online_resume_token", _resumeToken);
+        PlayerPrefs.SetString("online_resume_at",
+            _resumeSavedAt.ToString());
+        PlayerPrefs.SetInt("online_resume_ttl", _resumeTtl);
+        PlayerPrefs.Save();
+    }
+
+    void ClearResumeRecord()
+    {
+        _resumeRoom = "";
+        _resumeToken = "";
+        _resumeSavedAt = 0;
+        PlayerPrefs.DeleteKey("online_resume_room");
+        PlayerPrefs.DeleteKey("online_resume_token");
+        PlayerPrefs.DeleteKey("online_resume_at");
+        PlayerPrefs.DeleteKey("online_resume_ttl");
+        PlayerPrefs.Save();
+    }
+
+    // 在房期间活动（lobby/快照）滑动刷新时刻：长局打超过
+    // 10 分钟再重载，记录不能因 welcome 时刻太旧被本地清掉；
+    // 服务器侧同样以断线时刻起算过期，两边对齐
+    void RefreshResumeSavedAt()
+    {
+        if (_resumeToken == "" || _resumeRoom != OnlineRoomCode)
+            return;
+        long now = UnixNow();
+        if (now - _resumeSavedAt < 60) return;
+        _resumeSavedAt = now;
+        PlayerPrefs.SetString("online_resume_at", now.ToString());
+        PlayerPrefs.Save();
+    }
+
+    // 记录是否已过期（Load 只在首次读盘时判一次，用户在
+    // 入口页久等后记录可能刚过期，发送前必须复核）
+    bool ResumeRecordExpired()
+    {
+        return _resumeToken != ""
+            && UnixNow() - _resumeSavedAt > _resumeTtl;
+    }
+
+    /// <summary>已有回座记录的房间号（无/过期返回 ""）。</summary>
+    public string ResumeRoomCode()
+    {
+        LoadResumeRecord();
+        if (ResumeRecordExpired()) ClearResumeRecord();
+        return _resumeRoom;
+    }
+
+    /// <summary>启动时检测回座记录并自动连回原房间原座位。
+    /// 有有效记录返回 true（UI 打开在线页看回座过程）。</summary>
+    public bool TryAutoResume()
+    {
+        if (State != "idle") return false;
+        LoadResumeRecord();
+        if (ResumeRecordExpired()) ClearResumeRecord();
+        if (_resumeRoom == "" || _resumeToken == "") return false;
+        if (Nickname.Trim().Length == 0) Nickname = "玩家";
+        StopDiscovery();
+        OnlinePassword = ""; // 凭令牌回座，不存不输密码
+        OnlineMode = true;
+        LatencyMs = -1;
+        OnlineRoomCode = _resumeRoom;
+        _onlineCreate = false;
+        _autoResume = true;
+        _reconnectTries = 0;
+        ConnectOnlineGuest(false);
+        StatusText = "正在回到房间 " + OnlineRoomCode + "…";
+        LobbyChanged();
+        return true;
+    }
+
+    // 自动回座失败（房间没了/令牌过期被拒等）：清记录，
+    // 通知 UI 在在线入口预填房间号，用户可手动重进
+    void AutoResumeFailed()
+    {
+        if (!_autoResume) return;
+        _autoResume = false;
+        ResumeFailedCode = OnlineRoomCode;
+        ResumeFailedSeq++;
+        ClearResumeRecord();
+    }
+
+    // ---------- 一键邀请（V1.6） ----------
+    public const string InvitePlayUrl =
+        "http://42.194.194.77:8989/play/?room=";
+
+    /// <summary>邀请文案：含房间号和网页链接，不带房间密码。</summary>
+    public static string BuildInviteText(string roomCode)
+    {
+        return "一起来掼蛋开房啦！房间号 " + roomCode
+            + "，点链接直接进房：" + InvitePlayUrl + roomCode
+            + "（用 App 的打开在线联机，点「粘贴邀请」也能填房间号）";
+    }
+
+    /// <summary>从邀请文案/链接里提取 6 位房间号。只认
+    /// 三种明确形态，不拿任意 6 位数字当房间号（验证码/
+    /// 日期/订单号误填会进错房）：room= 参数、「房间号」
+    /// 后跟 6 位数字、整段文本恰好是 6 位数字。</summary>
+    public static string ExtractRoomCode(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string trimmed = text.Trim();
+        if (IsRoomCode(trimmed)) return trimmed;
+        string byParam = ExtractAfterKeyword(text, "room=");
+        if (byParam != "") return byParam;
+        return ExtractAfterKeyword(text, "房间号");
+    }
+
+    // 关键字后跳过分隔符（空格/冒号等）取恰好 6 位数字；
+    // 数字串长于 6 位不算（防手机号/长编号截出假房间号）
+    static string ExtractAfterKeyword(string text, string keyword)
+    {
+        int at = text.IndexOf(keyword,
+            StringComparison.OrdinalIgnoreCase);
+        while (at >= 0)
+        {
+            int i = at + keyword.Length;
+            while (i < text.Length
+                && (text[i] == ' ' || text[i] == ':' || text[i] == '：'
+                    || text[i] == '=' || text[i] == '是'
+                    || text[i] == '【'
+                    || text[i] == '['))
+                i++;
+            int start = i, len = 0;
+            while (start + len < text.Length
+                && text[start + len] >= '0'
+                && text[start + len] <= '9') len++;
+            if (len == 6) return text.Substring(start, 6);
+            at = text.IndexOf(keyword, at + keyword.Length,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        return "";
     }
 
     void RefreshSeatsPreview()
@@ -1409,6 +1660,8 @@ public class GuandanLan : MonoBehaviour
         OnlinePassword = (password ?? "").Trim();
         OnlineMode = true;
         LatencyMs = -1;
+        _autoResume = false;
+        ClearResumeRecord();
         OnlineRoomCode = UnityEngine.Random.Range(100000, 1000000)
             .ToString();
         _onlineCreate = true;
@@ -2381,6 +2634,12 @@ public class GuandanLan : MonoBehaviour
         Nickname = name;
         SaveIdentity();
         StopDiscovery();
+        LoadResumeRecord();
+        // 手动加入：过期令牌不随 join 发送（服务器会按回座
+        // 失败拒绝，手动输号反而进不去），清掉走普通加入
+        if (_resumeRoom != code || ResumeRecordExpired())
+            ClearResumeRecord();
+        _autoResume = false;
         OnlinePassword = (password ?? "").Trim();
         OnlineMode = true;
         LatencyMs = -1;
@@ -2399,10 +2658,14 @@ public class GuandanLan : MonoBehaviour
         if (_relay != null) { _relay.Close(); _relay = null; }
         LatencyMs = -1; // 离房/重连延迟清零，不显示旧房间数值
 #if UNITY_WEBGL
-        _relay = new OnlineRelay(OnlineUrl(create));
+        // 网页按页面协议：http IP 页面 ws 直连 IP，
+        // https 页面 wss 域名（浏览器混合内容限制）
+        _relay = new OnlineRelay(OnlineUrl(create, WebPageIsHttp()));
 #else
-        _relay = new OnlineRelay(OnlineUrl(create),
-            OnlineUrl(create, true));
+        // 原生端 IP 直连优先：域名国内直连被拦时不用先等
+        // wss 超时，IP 失败再回退域名 wss
+        _relay = new OnlineRelay(OnlineUrl(create, true),
+            OnlineUrl(create));
 #endif
         _guestConn = new Conn(_relay);
         // 新进房先清掉上一房间的 hostSeat，等 welcome 下发；
@@ -2621,6 +2884,7 @@ public class GuandanLan : MonoBehaviour
     public void LeaveRoom()
     {
         if (SelftestRunning) CancelSelftest();
+        if (OnlineMode) ClearResumeRecord(); // 主动离开不再回座
         if (OnlineMode && IsRoomHost() && !InGame)
         {
             EndRoomAsHost(); // 大厅解散房间
@@ -2841,9 +3105,22 @@ public class GuandanLan : MonoBehaviour
                 State = "guest";
                 _reconnectTries = 0;
                 _onlineJoinDeadlineMs = 0;
+                _autoResume = false;
+                if (_onlineCreate && MySeat != 0
+                    && RetryOnlineCreate())
+                    break; // 撞号进了别人的房间：换号重试，
+                           // 本帧令牌不存（是别人房间的回座令牌）
+                if (OnlineMode && OnlineRoomCode != "")
+                {
+                    string rt = GuandanJson.GetString(
+                        msg, "resumeToken", "");
+                    if (rt.Length >= 16
+                        && rt.Length <= MaxResumeTokenLen)
+                        SaveResumeRecord(OnlineRoomCode, rt,
+                            GuandanJson.GetInt(msg, "resumeTtl", 600));
+                }
                 if (_onlineCreate)
                 {
-                    if (MySeat != 0 && RetryOnlineCreate()) break;
                     _onlineCreate = false;
                     HostAddress = "房间号 " + OnlineRoomCode;
                 }
@@ -2858,6 +3135,7 @@ public class GuandanLan : MonoBehaviour
             }
             case "lobby":
             {
+                RefreshResumeSavedAt();
                 object seatsObj;
                 if (msg.TryGetValue("seats", out seatsObj))
                     Seats = NormalizeWireSeats(seatsObj as List<object>);
@@ -2904,6 +3182,7 @@ public class GuandanLan : MonoBehaviour
             }
             case "snapshot":
             {
+                RefreshResumeSavedAt();
                 object snapObj;
                 if (msg.TryGetValue("snapshot", out snapObj) && Game != null)
                 {
@@ -2942,6 +3221,7 @@ public class GuandanLan : MonoBehaviour
                 if (Game != null) Game.Broadcast = ErrorText;
                 if (State == "connecting")
                 {
+                    AutoResumeFailed();
                     StatusText = "";
                     if (_guestConn != null)
                     {
@@ -3051,16 +3331,23 @@ public class GuandanLan : MonoBehaviour
         if ((InGame || OnlineMode) && State == "guest")
         {
             _reconnectTries++;
-            if (_reconnectTries <= 6)
+            // 在线房服务器保留座位 10 分钟，重连窗口放宽到
+            // 约 2 分钟（切屏回消息回来还能接上）；局域网照旧
+            if (_reconnectTries <= (OnlineMode ? 60 : 6))
             {
-                if (Game != null)
-                    Game.Broadcast = "与主机断开，正在重连（第 "
-                        + _reconnectTries + " 次）…";
+                string tip = "连接已断开，正在重连回房间（第 "
+                    + _reconnectTries + " 次）…";
+                StatusText = tip;
+                if (Game != null) Game.Broadcast = tip;
+                LobbyChanged();
                 _reconnectAtMs = Conn.NowMs() + 2000;
                 return;
             }
+            // 重连耗尽保留回座记录：座位服务器还留 10 分钟，
+            // 重启/重载还能凭令牌回来
             GuestRoomEnded(OnlineMode
-                ? "与服务器断开连接" : "主机已断开，对局结束");
+                ? "与服务器断开连接" : "主机已断开，对局结束",
+                clearResume: false);
         }
         else if (State == "guest")
         {
@@ -3068,6 +3355,7 @@ public class GuandanLan : MonoBehaviour
         }
         else
         {
+            AutoResumeFailed();
             State = "idle";
             MySeat = -1;
             StatusText = "";
@@ -3083,8 +3371,11 @@ public class GuandanLan : MonoBehaviour
         }
     }
 
-    void GuestRoomEnded(string text)
+    void GuestRoomEnded(string text, bool clearResume = true)
     {
+        // 主动离开/被踢/解散清回座记录；纯断线耗尽保留
+        if (clearResume) ClearResumeRecord();
+        _autoResume = false;
         LatencyMs = -1;
         if (_guestConn != null)
         {
@@ -3145,6 +3436,7 @@ public class GuandanLan : MonoBehaviour
                     BadPasswordCode = OnlineRoomCode;
                     BadPasswordSeq++;
                 }
+                AutoResumeFailed();
                 LatencyMs = -1;
                 ErrorText = _onlineCreate
                     ? "建房失败，请重新创建" : "房间密码不对";
@@ -3177,6 +3469,7 @@ public class GuandanLan : MonoBehaviour
     public readonly List<OnlineRoomInfo> OnlineRooms =
         new List<OnlineRoomInfo>();
     public string OnlineRoomsError = ""; // 拉取失败提示（旧列表保留）
+    public bool OnlineRoomsLoaded; // 列表成功拉到过（邀请预检用）
     long _onlineRoomsAtMs;
     bool _onlineRoomsBusy;
     string _onlineRoomsSig = "";
@@ -3191,26 +3484,37 @@ public class GuandanLan : MonoBehaviour
     System.Collections.IEnumerator OnlineRoomsRoutine()
     {
         _onlineRoomsBusy = true;
-        // https 优先（原生/网页统一）；原生 https 失败回退
-        // 明文直连 IP，与 WS 回退策略一致
+        try { yield return OnlineRoomsInner(); }
+        finally { _onlineRoomsBusy = false; }
+    }
+    System.Collections.IEnumerator OnlineRoomsInner()
+    {
+        // 原生 IP 优先、域名回退；网页按页面协议单选
+        // （http 页面 IP、https 页面域名，混合内容限制）
+#if UNITY_WEBGL
+        string[] urls = { OnlineHttpBase() + "/api/rooms" };
+#else
         string[] urls =
         {
+            OnlineHttpBase() + "/api/rooms",
             "https://qian.baqian.space/api/rooms",
-#if !UNITY_WEBGL
-            "http://42.194.194.77:8989/api/rooms",
-#endif
         };
+#endif
         Dictionary<string, object> parsed = null;
         foreach (string url in urls)
         {
             using (var req = UnityWebRequest.Get(url))
             {
-                req.timeout = 5;
+                req.timeout = 3;
                 yield return req.SendWebRequest();
                 if (req.result == UnityWebRequest.Result.Success)
-                    parsed = GuandanJson.Parse(
-                        req.downloadHandler.text)
-                        as Dictionary<string, object>;
+                {
+                    // 响应大小上限：异常大响应不解析，防卡死/爆内存
+                    string body = req.downloadHandler.text;
+                    if (body != null && body.Length <= 256 * 1024)
+                        parsed = GuandanJson.Parse(body)
+                            as Dictionary<string, object>;
+                }
             }
             if (parsed != null) break;
         }
@@ -3218,9 +3522,11 @@ public class GuandanLan : MonoBehaviour
             // parsed 为 null 走下面保留旧列表分支
             if (parsed != null)
             {
+                OnlineRoomsLoaded = true;
                 OnlineRooms.Clear();
                 foreach (var kv in parsed)
                 {
+                    if (OnlineRooms.Count >= 500) break; // 条数上限
                     if (kv.Key.Length != 6) continue;
                     var info = new OnlineRoomInfo { Code = kv.Key };
                     var d = kv.Value as Dictionary<string, object>;
@@ -3296,7 +3602,6 @@ public class GuandanLan : MonoBehaviour
                 }
             }
         }
-        _onlineRoomsBusy = false;
     }
 
     long _serverPingAtMs;
@@ -3305,27 +3610,58 @@ public class GuandanLan : MonoBehaviour
     System.Collections.IEnumerator ServerPingRoutine()
     {
         _serverPingBusy = true;
-        long t0 = Conn.NowMs();
-        string pingUrl = "https://qian.baqian.space/api/version";
-        using (var req = UnityWebRequest.Get(pingUrl))
+        try { yield return ServerPingInner(); }
+        finally { _serverPingBusy = false; }
+    }
+    System.Collections.IEnumerator ServerPingInner()
+    {
+        // 与 WS/房间列表同选址：原生 IP，网页按页面协议
+        // IP 优先、域名兜底（与房间列表一致）：任一通
+        // 就有延迟显示，不因单源被拦恒 -1。
+        // 只测 /api/rooms 轻量端点且不带设备头：打
+        // /api/version 每 2 秒一次会污染后台更新请求记录
+#if UNITY_WEBGL
+        string[] pingUrls = { OnlineHttpBase() + "/api/rooms" };
+#else
+        string[] pingUrls =
         {
-            req.timeout = 5;
-            yield return req.SendWebRequest();
-            if (req.result == UnityWebRequest.Result.Success
-                && OnlineMode && State != "idle")
+            OnlineHttpBase() + "/api/rooms",
+            "https://qian.baqian.space/api/rooms",
+        };
+#endif
+        bool pingOk = false;
+        foreach (string pingUrl in pingUrls)
+        {
+            long pt0 = Conn.NowMs();
+            using (var req = UnityWebRequest.Get(pingUrl))
             {
-                int rtt = (int)(Conn.NowMs() - t0);
-                if (rtt >= 0 && rtt <= 10000)
-                    LatencyMs = LatencyMs < 0 ? rtt
-                        : (LatencyMs * 2 + rtt) / 3;
+                req.timeout = 5;
+                yield return req.SendWebRequest();
+                if (req.result == UnityWebRequest.Result.Success
+                    && OnlineMode && State != "idle")
+                {
+                    int rtt = (int)(Conn.NowMs() - pt0);
+                    if (rtt >= 0 && rtt <= 10000)
+                    {
+                        LatencyMs = LatencyMs < 0 ? rtt
+                            : (LatencyMs * 2 + rtt) / 3;
+                        pingOk = true;
+                    }
+                    break;
+                }
             }
+            if (!OnlineMode || State == "idle") break;
         }
-        _serverPingBusy = false;
+        // 全部失败：延迟清零，不拿旧数值假活
+        if (!pingOk && OnlineMode && State != "idle")
+            LatencyMs = -1;
     }
 
     void Update()
     {
         long now = Conn.NowMs();
+        if (OnlineMode && State == "guest")
+            RefreshResumeSavedAt();
         if (OnlineMode && State != "idle" && !_serverPingBusy
             && now >= _serverPingAtMs)
         {
@@ -3414,6 +3750,11 @@ public class GuandanLan : MonoBehaviour
                     joinMsg["host"] = _onlineCreate;
                     string pwdHash = OnlinePwdHash();
                     if (pwdHash != "") joinMsg["pwd"] = pwdHash;
+                    LoadResumeRecord();
+                    if (ResumeRecordExpired()) ClearResumeRecord();
+                    if (!_onlineCreate && _resumeToken != ""
+                        && _resumeRoom == OnlineRoomCode)
+                        joinMsg["resumeToken"] = _resumeToken;
                 }
                 conn.SendMsg(joinMsg);
             }

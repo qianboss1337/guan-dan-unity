@@ -10,13 +10,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Decode binary assets
         run: |
           for f in Assets/Resources/*.b64; do
-            base64 -D -i "$f" -o "${f%.b64}"
+            base64 -d "$f" > "${f%.b64}"
             rm "$f"
           done
           ls -lh Assets/Resources/
@@ -38,6 +38,13 @@ jobs:
         run: |
           ls -lhR build/WebGL | head -50
           du -sh build/WebGL
+      - name: Copy template icons and manifest
+        run: |
+          base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-180.png.b64 > build/WebGL/icon-180.png
+          base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-192.png.b64 > build/WebGL/icon-192.png
+          base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-512.png.b64 > build/WebGL/icon-512.png
+          cp Assets/WebGLTemplates/YiQiLaiGuanDan/manifest.json build/WebGL/
+          ls -lh build/WebGL/icon-180.png build/WebGL/icon-192.png build/WebGL/icon-512.png build/WebGL/manifest.json
       - uses: actions/upload-artifact@v4
         with:
           name: YiQiLaiGuanDan-webgl
@@ -55,3 +62,4 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+

@@ -3751,7 +3751,17 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.6", Current = true,
+            Version = "V1.7", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "优化联机大厅界面布局，局域网支持房间号及邀请链接快速加入" },
+                new[] { "•", "升级服务器连接机制，保障在线服务稳定" },
+                new[] { "•", "优化网络延迟显示，数据更真实准确" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.6", Current = false,
             Items = new[]
             {
                 new[] { "•", "在线房间内新增一键邀请，复制链接朋友点开直接进房" },

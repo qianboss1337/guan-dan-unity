@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.7";
+    private const string AppVersion = "V1.8";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -47,11 +47,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         "皇家深蓝", "翡翠竹韵", "朱砂祥云", "紫夜星河",
         "黑金曜石", "青花瓷韵", "丝绒酒红", "深海听涛",
     };
-    private static readonly string[] NamePoolMale1 =
-    {
-        "大壮", "铁牛", "老根", "大山", "石头", "虎子", "刚子",
-        "大强", "雷子", "山哥", "老黑", "铁山", "洪亮", "大海",
-    };
     private static readonly string[] NamePoolMale2 =
     {
         "阿哲", "子轩", "明轩", "浩宇", "文博", "俊熙", "晨阳",
@@ -61,6 +56,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         "小花", "小雪", "朵朵", "小月", "晴晴", "小雨", "甜甜",
         "小琳", "梦琪", "晓彤", "欣怡", "婉儿", "小桃", "灵儿",
+    };
+    private static readonly string[] NamePoolFemale2 =
+    {
+        "安安", "可可", "乐乐", "宁宁", "然然", "思思", "彤彤",
+        "薇薇", "瑶瑶", "依依", "悠悠", "芸芸", "知知", "子衿",
     };
 
     // ------------------------------------------------------------ 基础/UI 状态
@@ -171,6 +171,39 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private int aiThinkingSeat = -1;
     private List<Card> aiPendingCards;
     private bool aiHasPending;
+    // AI 决策延后一帧（V1.8 回合切换帧率）：ScheduleAi 只登记，
+    // 下一帧 Update 开头才跑 Decide，避免与回合切换的全量
+    // RefreshTable 叠在同一帧。aiTimer 照常从调度时起算，
+    // 思考节奏不变（决策远在计时到期前就绪）。
+    // aiDecideSeq 每次调度/作废（aiHasPending=false 处）递增，
+    // 延后执行时序号对不上就丢弃，防托管取消/重开/快照后误打。
+    private int aiDecideSeq;
+    private int aiDecidePendingSeq = -1;
+    private int aiDecideFrame = -1;
+    private int aiDecideSeat = -1;
+    private List<Card> aiDecideHand;
+    private object aiDecidePrev;
+    private AiContext aiDecideCtx;
+    private int aiDecideLevel;
+    // 气泡合并刷新：SetBubble 只记脏，RefreshTable 顺带建一次，
+    // 否则 LateUpdate 补建（同帧渲染前，出现时机不变）。
+    // 出牌一回合原先 SetBubble 两次 + RefreshTable 一次共建三遍。
+    private bool bubbleDirty;
+    // 手牌/操作组/首出标记增量刷新签名（V1.8）：输入没变就
+    // 不销毁重建。签名覆盖各自全部绘制输入，见各 Refresh。
+    private ulong handSig;
+    private bool handSigValid;
+    private int handChildCount = -1;
+    private ulong actionSig;
+    private bool actionSigValid;
+    private int actionChildCount = -1;
+    private ulong firstMarkSig;
+    private bool firstMarkSigValid;
+    // 底栏四花色同花顺可用性缓存（手牌+级牌没变不重算，
+    // 原每回合 RefreshStatic 算四遍全枚举）
+    private ulong suitHasSig;
+    private bool suitHasValid;
+    private readonly bool[] suitHasCache = new bool[4];
     private bool trustee;
     private bool grouped;
     private List<GroupColumn> groupedGroups = new List<GroupColumn>();
@@ -181,6 +214,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly string[] names = { "你", "大壮", "阿哲", "小花" };
     private string[] avatarKeys = { "self", "male1", "male2", "female1" };
     private readonly List<Card>[] playedCards = new List<Card>[4];
+    // 记牌历史（V1.8）：本局已公开打出的全部牌，喂给 AI 上下文
+    // SeenCards 推断未见大牌/炸弹。playedCards 只存当前一轮
+    // 桌面显示、每轮清掉，不能替代。按牌 id 去重（快照合并）。
+    private readonly List<Card> allPlayedCards = new List<Card>();
+    private readonly HashSet<int> allPlayedIds = new HashSet<int>();
+    private float aiDecideStartTime;
     private readonly bool[] passFlag = new bool[4];
     private readonly string[] comboName = new string[4];
     private readonly int[] counts = { 27, 27, 27, 27 };
@@ -304,6 +343,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         homeLayer = MakeLayer(canvasGo.transform, "Home");
         tableLayer = MakeLayer(canvasGo.transform, "Table");
         tableBgLayer = MakeLayer(tableLayer, "TableBg");
+        // 背景/手牌/气泡独立子画布（V1.8）：三层均无可点图形
+        // （raycastTarget 全关，手牌点选走 InputUpdate 坐标判定），
+        // 无 GraphicRaycaster 不吃点击、层级顺序不变；重建时
+        // 只重排本层，不连带根 Canvas 全量重排。静态/操作层
+        // 有按钮，子画布射线排序未经真机验证，不动。
+        tableBgLayer.gameObject.AddComponent<Canvas>();
         tableStaticLayer = MakeLayer(tableLayer, "TableStatic");
         badgeAnimLayer = MakeLayer(tableLayer, "BadgeAnim");
         // 徽章呼吸动画独立子画布：金点/光晕 30Hz 改色缩放
@@ -311,6 +356,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // 无 GraphicRaycaster：本层纯装饰不吃点击
         badgeAnimLayer.gameObject.AddComponent<Canvas>();
         handLayer = MakeLayer(tableLayer, "Hand");
+        handLayer.gameObject.AddComponent<Canvas>(); // 见上：无可点图形
         actionLayer = MakeLayer(tableLayer, "Action");
         clockLayer = MakeLayer(tableLayer, "Clock");
         // 时钟/特效独立子画布：每帧动画只重建本层，
@@ -326,6 +372,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         dealLayer.gameObject.AddComponent<GraphicRaycaster>();
 #endif
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
+        bubbleLayer.gameObject.AddComponent<Canvas>(); // 纯装饰，无可点图形
         fxLayer = MakeLayer(tableLayer, "Fx");
         fxLayer.gameObject.AddComponent<Canvas>();
         panelLayer = MakeLayer(tableLayer, "Panel");
@@ -959,7 +1006,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         contentRt.anchorMax = new Vector2(0.5f, 1f);
         contentRt.pivot = new Vector2(0.5f, 1f);
         contentRt.sizeDelta = new Vector2(W, contentH);
-        contentRt.anchoredPosition = Vector2.zero;
+        // 内容宽 W 且子件用绝对坐标：视图不在屏幕中心时
+        // 横向补偿 W/2-cx，否则子件整体右偏被右边截断
+        contentRt.anchoredPosition = new Vector2(W / 2f - cx, 0f);
         var scroll = viewGo.GetComponent<ScrollRect>();
         scroll.content = contentRt;
         scroll.viewport = viewGo.GetComponent<RectTransform>();
@@ -1874,7 +1923,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float h = 40f + Mathf.Max(0, toastLines.Count - 1) * 20f;
         float w = Mathf.Clamp(textW + 58f, 120f, W - 160f);
         toastCx = W / 2f;
-        toastCy = H * 0.30f;
+        // 联机入口页标题/昵称/列表标题在上方三成处，提示条
+        // 下移到 176 不压标题；牌桌/房间页仍在对家下方
+        toastCy = overlay == "lan" && lan != null
+            && lan.State == "idle" ? 176f : H * 0.30f;
         toastW = w;
         toastH = h;
         // 层级提到所有弹窗之上（Extras 等后建层可能盖住 Toast）
@@ -2726,6 +2778,24 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
     }
 
+    // 四花色同花顺可用性（缓存）：只取决于手牌与级牌，
+    // AI 回合间手牌没变时直接用缓存，免四遍全枚举
+    private bool SuitHas(int idx)
+    {
+        ulong h = SigMixCards(14695981039346656037UL, Hand, false);
+        h = SigMix(h, roundLevel);
+        if (!suitHasValid || h != suitHasSig)
+        {
+            string[] suits = { "♠", "♥", "♣", "♦" };
+            for (int i = 0; i < 4; i++)
+                suitHasCache[i] = GuandanEngine.SuitSflushAvailable(
+                    Hand, suits[i], roundLevel);
+            suitHasSig = h;
+            suitHasValid = true;
+        }
+        return suitHasCache[idx];
+    }
+
     private void BottomBar()
     {
         float barCy = SafeH - 23f;
@@ -2747,8 +2817,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         for (int i = 0; i < 4; i++)
         {
             string suit = suits[i];
-            bool has = GuandanEngine.SuitSflushAvailable(Hand, suit,
-                roundLevel);
+            bool has = SuitHas(i);
             bool red = suit == "♥" || suit == "♦";
             float ccx = sx + i * 52f + 21f;
             Color ringCol = has
@@ -2815,7 +2884,101 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             !finished.Contains(2) && hands.Count > 2 && hands[2].Count > 0;
     }
 
+    // 签名混合（FNV-1a，无分配）：增量刷新判输入是否变化
+    private static ulong SigMix(ulong h, int v)
+    {
+        unchecked
+        {
+            h ^= (uint)v;
+            h *= 1099511628211UL;
+            h ^= (uint)(v >> 16);
+            h *= 1099511628211UL;
+            return h;
+        }
+    }
+
+    private static ulong SigMixStr(ulong h, string s)
+    {
+        if (s == null) return SigMix(h, -1);
+        h = SigMix(h, s.Length);
+        for (int i = 0; i < s.Length; i++) h = SigMix(h, s[i]);
+        return h;
+    }
+
+    private ulong SigMixCards(ulong h, List<Card> cards, bool withSel)
+    {
+        h = SigMix(h, cards != null ? cards.Count : -1);
+        if (cards == null) return h;
+        for (int i = 0; i < cards.Count; i++)
+        {
+            Card c = cards[i];
+            h = SigMixStr(h, c.Rank);
+            h = SigMixStr(h, c.Suit);
+            h = SigMix(h, c.Id.HasValue ? c.Id.Value : -1);
+            if (withSel)
+                h = SigMix(h, c.Id.HasValue &&
+                    selectedIds.Contains(c.Id.Value) ? 1 : 0);
+        }
+        return h;
+    }
+
+    // 手牌绘制全部输入的签名：状态/阶段类别/看对家/手牌顺序与
+    // 选中/理牌列结构与标签/托管与无牌可管（变暗+大字）/
+    // 级牌（配·级角标）/安全区（布局）。任一变化才重建；
+    // AI 回合间手牌没变时整层跳过（原每回合销毁重建 27 张）。
+    private ulong HandSignature()
+    {
+        ulong h = 14695981039346656037UL;
+        h = SigMix(h, state == "table" ? 1 : 0);
+        // 阶段只影响：发牌期不画、看对家资格（my/ai/tribute/settling）
+        h = SigMix(h, phase == "dealing" ? 0
+            : (phase == "my" || phase == "ai" || phase == "tribute" ||
+               phase == "settling") ? 1 : 2);
+        h = SigMix(h, Mathf.RoundToInt(safeM * 1024f));
+        h = SigMix(h, Mathf.RoundToInt(safeB * 1024f));
+        h = SigMix(h, roundLevel);
+        bool viewing = ViewingPartner();
+        h = SigMix(h, viewing ? 1 : 0);
+        if (viewing)
+            return SigMixCards(h, hands[2], false);
+        h = SigMix(h, trustee ? 1 : 0);
+        h = SigMix(h, noBeat ? 1 : 0);
+        h = SigMix(h, grouped ? 1 : 0);
+        h = SigMix(h, Hand.Count); // 理牌列陈旧时手牌清空也要重建
+        if (grouped)
+        {
+            h = SigMix(h, groupedGroups.Count);
+            for (int i = 0; i < groupedGroups.Count; i++)
+            {
+                h = SigMixStr(h, groupedGroups[i].Label);
+                h = SigMixCards(h, groupedGroups[i].Cards, true);
+            }
+        }
+        else
+        {
+            h = SigMixCards(h, Hand, true);
+        }
+        return h;
+    }
+
     private void RefreshHand()
+    {
+        // 理牌列为空时原构建内会先 RefreshGrouped（并展平手牌）；
+        // 提前到签名之前，签名才反映刷新后的列结构，终态不变
+        if (grouped && groupedGroups.Count == 0 && state == "table" &&
+            phase != "dealing" && !ViewingPartner() && Hand.Count > 0)
+            RefreshGrouped();
+        ulong sig = HandSignature();
+        if (handSigValid && sig == handSig &&
+            handLayer.childCount == handChildCount)
+            return; // 输入没变：不销毁重建
+        RefreshHandBuild();
+        handSig = sig;
+        handSigValid = true;
+        handChildCount = handLayer.childCount;
+    }
+
+    private void RefreshHandBuild()
     {
         Clear(handLayer);
         if (state != "table" || phase == "dealing") return;
@@ -2989,6 +3152,40 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void RefreshAction()
     {
+        // 增量跳过（V1.8）：操作组绘制输入 = 是否己方回合/
+        // 浮层/无牌可管/可过/可出/理牌（位置）/按钮大小与风格/
+        // 安全区。滑动选牌时反复调用，输入没变就不重建三钮；
+        // 回合切换这些输入必变，照常重建，行为不变。
+        ulong h = 14695981039346656037UL;
+        bool myTurn = IsMyTurn;
+        bool canPlay = false;
+        h = SigMix(h, myTurn ? 1 : 0);
+        if (myTurn && overlay == "")
+        {
+            h = SigMix(h, noBeat ? 1 : 0);
+            h = SigMix(h, grouped ? 1 : 0);
+            h = SigMix(h, Mathf.RoundToInt(setScale * 1024f));
+            h = SigMix(h, Mathf.RoundToInt(safeB * 1024f));
+            h = SigMixStr(h, btnStyle);
+            if (!noBeat)
+            {
+                h = SigMix(h, lastPlaySeat >= 0 && lastPlaySeat != 0
+                    ? 1 : 0);
+                canPlay = CanPlaySelected();
+                h = SigMix(h, canPlay ? 1 : 0);
+            }
+        }
+        if (actionSigValid && h == actionSig &&
+            actionLayer.childCount == actionChildCount)
+            return;
+        RefreshActionBuild(canPlay);
+        actionSig = h;
+        actionSigValid = true;
+        actionChildCount = actionLayer.childCount;
+    }
+
+    private void RefreshActionBuild(bool canPlay)
+    {
         Clear(actionLayer);
         if (!IsMyTurn || overlay != "") return;
         float scale = setScale / 100f;
@@ -3018,7 +3215,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             false, fs, () => { SndHaptic(); Hint(); }, true, "bulb",
             false, 27f * scale, -bw / 2f + 32f * scale,
             bw / 2f - 40f * scale);
-        bool canPlay = CanPlaySelected();
+        // canPlay 由 RefreshAction 签名时算好传入，免重复 Classify
         Btn(actionLayer, "出牌", W / 2f + 172f * scale, posY, bw, bh,
             false, fs, () => { SndHaptic(); PlayMine(); }, canPlay,
             "card", !canPlay, 27f * scale, -bw / 2f + 32f * scale,
@@ -3194,11 +3391,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         bubbleText[seat] = text;
         bubbleUntil[seat] = time + 2.2f;
-        RefreshBubbles();
+        // 只记脏不立即重建（V1.8）：同一回合出牌/过牌会连设
+        // 两次气泡（简版+台词池覆盖）再跟 RefreshTable，原先
+        // 同帧建三遍。现 RefreshTable 顺带建一次；没有
+        // RefreshTable 跟随的（表情/结算台词/快照）由
+        // LateUpdate 在本帧渲染前补建，出现时机不变。
+        // bubbleText 立即写入，读它的接风判断等不受影响。
+        bubbleDirty = true;
+    }
+
+    private void LateUpdate()
+    {
+        if (bubbleDirty) RefreshBubbles();
     }
 
     private void RefreshBubbles()
     {
+        bubbleDirty = false;
         Clear(bubbleLayer);
         if (state != "table" || phase == "dealing" ||
             phase == "settlement") return;
@@ -3670,19 +3879,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RandomizeAi()
     {
         names[0] = "你";
-        names[1] = PickName(NamePoolMale1, names[1]);
-        names[2] = PickName(NamePoolMale2, names[2]);
-        names[3] = PickName(NamePoolFemale, names[3]);
-        var malePool = new List<string> { "male1", "male2", "male3", "male4" };
-        var males = new List<string>();
+        // 四角色音色：己方男一、座位1男二、座位2女一、座位3女二
+        names[1] = PickName(NamePoolMale2, names[1]);
+        names[2] = PickName(NamePoolFemale, names[2]);
+        names[3] = PickName(NamePoolFemale2, names[3]);
+        string male = "male" + (rng.Next(0, 4) + 1);
+        var femalePool = new List<string>
+            { "female1", "female2", "female3", "female4" };
+        var females = new List<string>();
         for (int i = 0; i < 2; i++)
         {
-            int pick = rng.Next(0, malePool.Count);
-            males.Add(malePool[pick]);
-            malePool.RemoveAt(pick);
+            int pick = rng.Next(0, femalePool.Count);
+            females.Add(femalePool[pick]);
+            femalePool.RemoveAt(pick);
         }
-        string female = "female" + (rng.Next(0, 4) + 1);
-        avatarKeys = new[] { "self", males[0], males[1], female };
+        avatarKeys = new[] { "self", male, females[0], females[1] };
     }
 
     private string PickName(string[] pool, string avoid)
@@ -3776,7 +3987,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         firstMarkSeat = -1;
         noBeat = false;
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         fxT = -1f;
         fxRoot = null;
         fxParts.Clear();
@@ -3805,6 +4016,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         gameToken++;
         hands = LanDealHands(roundLevel);
+        allPlayedCards.Clear();
+        allPlayedIds.Clear();
         finished = new List<int>();
         for (int seat = 0; seat < 4; seat++)
         {
@@ -3827,7 +4040,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         groupedGroups = new List<GroupColumn>();
         noBeat = false;
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         settleDelay = -1f;
         tributeT = -1f;
         countdown = EffectiveTurnSeconds;
@@ -4193,6 +4406,26 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // 整局保留到首出/过牌（firstMarkSeat 清 -1 时消失），箭头圆+星+呼吸
     private void RefreshFirstMark()
     {
+        // 增量跳过（V1.8）：输入（座位/风格/安全区/名字/显隐）
+        // 没变就不销毁重建；入场/呼吸动画按绝对时间算，
+        // 跳过不影响动画。外部已销毁对象时签名对不上实物，
+        // 靠 firstMarkObj 空否校验强制重建。
+        bool visible = state == "table" && firstMarkSeat >= 0 &&
+            phase != "settlement";
+        ulong h = 14695981039346656037UL;
+        h = SigMix(h, visible ? 1 : 0);
+        if (visible)
+        {
+            h = SigMix(h, firstMarkSeat);
+            h = SigMix(h, Mathf.RoundToInt(safeM * 1024f));
+            h = SigMixStr(h, btnStyle);
+            h = SigMixStr(h, names[firstMarkSeat]);
+        }
+        if (firstMarkSigValid && h == firstMarkSig &&
+            visible == (firstMarkObj != null))
+            return;
+        firstMarkSig = h;
+        firstMarkSigValid = true;
         if (firstMarkObj != null)
         {
             firstMarkObj.SetActive(false);
@@ -4380,7 +4613,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         currentSeat = seat;
         countdown = EffectiveTurnSeconds;
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         noBeat = false;
         phase = seat == 0 && !trustee ? "my" : "ai";
         if (seat == 0 && trustee)
@@ -4404,22 +4637,31 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
     }
 
+    // AI/托管/提示共用上下文（V1.8 增强）：座位/桌面赢家/四家
+    // 张数/已走完/记牌历史全给，托管与 AI 同走 Decide 同等牌力。
+    // 下家 = seat+3（逆时针出牌顺序，旧代码误取 seat+1 上家）。
     private AiContext MakeContext(int seat)
     {
         int partner = (seat + 2) % 4;
         int partnerRemaining = finished.Contains(partner)
-            ? 0 : hands[partner].Count;
+            ? 0 : counts[partner];
         int opponentMin = 27;
         foreach (int o in new[] { (seat + 1) % 4, (seat + 3) % 4 })
             if (!finished.Contains(o))
-                opponentMin = Mathf.Min(opponentMin, hands[o].Count);
+                opponentMin = Mathf.Min(opponentMin, counts[o]);
+        int nextSeat = (seat + 3) % 4;
         return new AiContext
         {
             PartnerWinning = lastPlaySeat == partner,
             PartnerRemaining = partnerRemaining,
             OpponentMinRemaining = opponentMin,
-            NextOpponentRemaining = finished.Contains((seat + 1) % 4)
-                ? 27 : hands[(seat + 1) % 4].Count,
+            NextOpponentRemaining = finished.Contains(nextSeat)
+                ? 27 : counts[nextSeat],
+            Seat = seat,
+            LastSeat = lastPlaySeat >= 0 ? (int?)lastPlaySeat : null,
+            RemainingCounts = new List<int>(counts),
+            Finished = new List<int>(finished),
+            SeenCards = new List<Card>(allPlayedCards),
         };
     }
 
@@ -4429,18 +4671,105 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         object prev = null;
         if (lastPlaySeat >= 0 && lastPlaySeat != seat)
             prev = lastPlayInfo;
-        float complexity = hands[seat].Count / 27f +
-            (prev == null ? 0.35f
-                : (lastPlayInfo != null && lastPlayInfo.IsBomb ? 0.55f : 0.15f)) +
-            (ctx.OpponentMinRemaining <= 2 || ctx.PartnerRemaining <= 2
-                ? 0.2f : 0f);
-        aiTimer = LanAdjustAiTimer(Mathf.Clamp(
-            1.05f + complexity * 0.9f + (float)rng.NextDouble() * 0.25f,
-            1.2f, 2.5f));
+        // 拟人思考时长（V1.8）：决策就绪后按实际牌面定（简单
+        // 快、复杂慢、随机浮动，见 HumanThinkSeconds），此处先
+        // 给占位计时防未就绪误打（aiHasPending 守卫照常生效）。
+        aiTimer = LanAdjustAiTimer(0.45f);
+        aiDecideStartTime = Time.time;
         aiThinkingSeat = seat;
-        var decision = GuandanAI.Decide(hands[seat], prev, roundLevel, ctx);
+        // Decide 延后到下一帧（V1.8）：本帧是回合切换
+        // RefreshTable 全量重建帧，同步决策叠加成掉帧尖峰。
+        // 输入在此刻快照（手牌副本/上家/上下文/级牌），
+        // 下帧算出的结果与原同步算完全一致。
+        // aiHasPending 待决策就绪才置 true，
+        // 计时到期守卫照常防未就绪误打。
+        aiDecideSeq++;
+        aiDecidePendingSeq = aiDecideSeq;
+        aiDecideFrame = Time.frameCount;
+        aiDecideSeat = seat;
+        aiDecideHand = new List<Card>(hands[seat]);
+        aiDecidePrev = prev;
+        aiDecideCtx = ctx;
+        aiDecideLevel = roundLevel;
+        aiPendingCards = null;
+        aiHasPending = false; // 调度本身不作废（序号已在上面登记）
+    }
+
+    // 下一帧 Update 开头执行延后的 AI 决策。序号被作废
+    // （托管取消/重开/回首页/快照覆盖/新调度）或座位阶段
+    // 已变就丢弃，绝不把旧决策打出去。
+    private void RunDeferredAiDecide()
+    {
+        if (aiDecidePendingSeq < 0) return;
+        if (Time.frameCount <= aiDecideFrame) return; // 至少隔一帧
+        int seq = aiDecidePendingSeq;
+        aiDecidePendingSeq = -1;
+        if (seq != aiDecideSeq) return;
+        if (state != "table" || phase != "ai" ||
+            currentSeat != aiDecideSeat ||
+            aiThinkingSeat != aiDecideSeat)
+            return;
+        var decision = GuandanAI.Decide(aiDecideHand, aiDecidePrev,
+            aiDecideLevel, aiDecideCtx);
+        float think = HumanThinkSeconds(aiDecideHand.Count,
+            aiDecidePrev as ComboInfo, decision.Cards, aiDecideCtx);
+        aiDecideHand = null;
+        aiDecidePrev = null;
+        aiDecideCtx = null;
+        if (seq != aiDecideSeq) return; // Decide 期间无重入，防御
+        // 思考时长从调度时起算，扣掉已流逝的一帧左右
+        aiTimer = Mathf.Max(0.03f, LanAdjustAiTimer(think)
+            - (Time.time - aiDecideStartTime));
         aiPendingCards = decision.Cards;
         aiHasPending = true;
+    }
+
+    // 拟人思考时间（V1.8）：简单牌快、复杂牌慢、随机浮动不
+    // 固定间隔，总节奏比旧 1.2~2.5 秒固定档更快（均值约
+    // 0.9 秒）。队友正赢让牌/要不起快过，炸弹/大牌/残局
+    // 关键手多想一会儿，偶尔秒出或长考。
+    private float HumanThinkSeconds(int handCount, ComboInfo prev,
+        List<Card> cards, AiContext ctx)
+    {
+        float r = (float)((rng.NextDouble() + rng.NextDouble()) * 0.5);
+        float lo, hi;
+        if (cards == null || cards.Count == 0)
+        {
+            // 不出：队友正赢/桌面大牌要不起快过，忍住不压多想
+            if (ctx != null && ctx.PartnerWinning) { lo = 0.45f; hi = 0.85f; }
+            else if (prev != null && (prev.IsBomb || prev.MainRank >= 13))
+            { lo = 0.55f; hi = 1.0f; }
+            else { lo = 0.95f; hi = 1.6f; }
+        }
+        else if (cards.Count >= handCount)
+        {
+            lo = 0.55f; hi = 0.95f; // 一手走完，利落
+        }
+        else
+        {
+            var info = GuandanEngine.Classify(cards, roundLevel);
+            if (info != null && info.IsBomb) { lo = 1.1f; hi = 1.9f; }
+            else if (prev == null)
+            {
+                // 领出：手牌越多越要规划，残局领出也慎重
+                if (handCount > 18) { lo = 0.95f; hi = 1.65f; }
+                else if (handCount <= 8) { lo = 0.75f; hi = 1.35f; }
+                else { lo = 0.7f; hi = 1.25f; }
+                if (ctx != null && ctx.PartnerRemaining <= 4
+                    && cards.Count == 1) { lo = 0.55f; hi = 0.95f; }
+            }
+            else if (info != null && info.MainRank >= 90)
+            { lo = 1.0f; hi = 1.65f; } // 交级牌/王，犹豫一下
+            else { lo = 0.6f; hi = 1.2f; } // 普通跟牌
+            if (ctx != null && (ctx.OpponentMinRemaining <= 3
+                || ctx.PartnerRemaining <= 2))
+            { lo += 0.15f; hi += 0.3f; } // 残局关键手
+        }
+        float t = lo + (hi - lo) * r;
+        double roll = rng.NextDouble();
+        if (roll < 0.08) t *= 0.65f;        // 偶尔秒出
+        else if (roll > 0.94) t *= 1.45f;   // 偶尔长考
+        return Mathf.Clamp(t, 0.4f, 2.4f);
     }
 
     private void PlayMine()
@@ -4518,7 +4847,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             wasBeat ? lastPlayInfo : null, roundLevel);
         if (!info.Valid) return;
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         firstMarkSeat = -1;
         int remaining = hands[seat].Count - cards.Count;
         if (info.IsBomb)
@@ -4544,6 +4873,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         lastPlaySeat = seat;
         lastPlayInfo = info;
         playedCards[seat] = new List<Card>(cards); // 按打出顺序显示
+        foreach (var c in cards)
+            if (c.Id.HasValue && allPlayedIds.Add(c.Id.Value))
+                allPlayedCards.Add(c); // 记牌历史（V1.8）
         passFlag[seat] = false;
         comboName[seat] = info.Name;
         passes = 0;
@@ -4611,16 +4943,18 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         if (lastPlaySeat < 0 || lastPlaySeat == seat) return;
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         firstMarkSeat = -1;
         playedCards[seat] = new List<Card>();
         passFlag[seat] = true;
         comboName[seat] = "";
         passes++;
+        // HintList 全枚举只算一次（V1.8）：结果传给 LanOnPass
+        // 台词池，原先两处各算一遍
         bool cannot = GuandanEngine.HintList(hands[seat], lastPlayInfo,
             roundLevel).Count == 0;
         SetBubble(seat, cannot ? "要不起" : "不出");
-        LanOnPass(seat);
+        LanOnPass(seat, cannot);
         hintStep = 0;
         broadcast = names[seat] + " 不出";
         Advance(seat);
@@ -4667,7 +5001,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         firstMarkSeat = -1;
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         if (finished.Count != 4) return;
         lastFinish = new List<int>(finished);
         var prevIdx = new[] { teamLevelIdx[0], teamLevelIdx[1] };
@@ -4865,7 +5199,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             if (currentSeat == 0 && phase == "ai")
             {
                 aiThinkingSeat = -1;
-                aiHasPending = false;
+                aiHasPending = false; aiDecideSeq++;
                 phase = "my";
                 countdown = EffectiveTurnSeconds;
                 CheckNoBeat();
@@ -5817,6 +6151,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         float dt = Time.deltaTime;
         time += dt;
+        RunDeferredAiDecide(); // 上帧调度的 AI 决策，本帧算（V1.8）
         HandleAndroidBack();
         LanUpdate(dt);
         UpdateOverlayAnim(dt);
@@ -5960,7 +6295,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 {
                     int seat = currentSeat;
                     var cards = aiPendingCards;
-                    aiHasPending = false;
+                    aiHasPending = false; aiDecideSeq++;
                     if (cards == null || cards.Count == 0)
                         DoPass(seat);
                     else
@@ -6347,7 +6682,7 @@ public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
 // 已实现：首页（3 背景冷启动随机/标题/快速开始/完整对局/规则/设置/
 //   9 张漂浮牌可拖）、牌桌 8 背景、发牌动画（2.82s 不可跳过）、
 //   手牌点选/理牌分组/花色同花顺、提示轮换、出牌/不出/无牌可管、
-//   AI 出牌（1.2–2.5s 思考）、15 秒倒计时+超时处理、托管、进贡/抗贡、
+//   AI 出牌（拟人思考节奏，简单快复杂慢）、15 秒倒计时+超时处理、托管、进贡/抗贡、
 //   接风、结算（快速/完整/打 A/重新开赛）、设置（BGM/音效/震动/帧率/
 //   按钮风格/操作组大小/牌桌背景，PlayerPrefs 持久化）、规则简版滚动页、
 //   气泡、牌型特效大字、BGM 播放、横屏双向自由翻+安全区适配。

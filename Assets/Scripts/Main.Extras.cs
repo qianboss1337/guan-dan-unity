@@ -3861,7 +3861,18 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.7", Current = true,
+            Version = "V1.8", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "界面焕新，更新与日志透明玻璃风" },
+                new[] { "•", "AI 更聪明，托管更可靠" },
+                new[] { "•", "真人感语音全新上线" },
+                new[] { "•", "流畅度优化，修复已知问题" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.7", Current = false,
             Items = new[]
             {
                 new[] { "•", "优化联机大厅界面布局，局域网支持房间号及邀请链接快速加入" },

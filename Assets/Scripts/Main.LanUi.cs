@@ -2778,8 +2778,8 @@ public partial class Main : IGuandanNetGame
                 }
                 else
                 {
-                    string[] pool = seat == 1 ? NamePoolMale1
-                        : seat == 2 ? NamePoolMale2 : NamePoolFemale;
+                    string[] pool = seat == 1 ? NamePoolMale2
+                        : seat == 2 ? NamePoolFemale : NamePoolFemale2;
                     var choices = new List<string>();
                     foreach (var n in pool)
                         if (n != names[seat]) choices.Add(n);
@@ -2793,7 +2793,7 @@ public partial class Main : IGuandanNetGame
                     malePool.Remove(avatarKeys[seat]);
                     femalePool.Remove(avatarKeys[seat]);
                 }
-                else if (seat == 1 || seat == 2)
+                else if (seat == 1)
                 {
                     avatarKeys[seat] = LanPop(malePool, "male1");
                 }

@@ -47,11 +47,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         "皇家深蓝", "翡翠竹韵", "朱砂祥云", "紫夜星河",
         "黑金曜石", "青花瓷韵", "丝绒酒红", "深海听涛",
     };
-    private static readonly string[] NamePoolMale1 =
-    {
-        "大壮", "铁牛", "老根", "大山", "石头", "虎子", "刚子",
-        "大强", "雷子", "山哥", "老黑", "铁山", "洪亮", "大海",
-    };
     private static readonly string[] NamePoolMale2 =
     {
         "阿哲", "子轩", "明轩", "浩宇", "文博", "俊熙", "晨阳",
@@ -61,6 +56,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         "小花", "小雪", "朵朵", "小月", "晴晴", "小雨", "甜甜",
         "小琳", "梦琪", "晓彤", "欣怡", "婉儿", "小桃", "灵儿",
+    };
+    private static readonly string[] NamePoolFemale2 =
+    {
+        "安安", "可可", "乐乐", "宁宁", "然然", "思思", "彤彤",
+        "薇薇", "瑶瑶", "依依", "悠悠", "芸芸", "知知", "子衿",
     };
 
     // ------------------------------------------------------------ 基础/UI 状态
@@ -3874,19 +3874,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RandomizeAi()
     {
         names[0] = "你";
-        names[1] = PickName(NamePoolMale1, names[1]);
-        names[2] = PickName(NamePoolMale2, names[2]);
-        names[3] = PickName(NamePoolFemale, names[3]);
-        var malePool = new List<string> { "male1", "male2", "male3", "male4" };
-        var males = new List<string>();
+        // 四角色音色：己方男一、座位1男二、座位2女一、座位3女二
+        names[1] = PickName(NamePoolMale2, names[1]);
+        names[2] = PickName(NamePoolFemale, names[2]);
+        names[3] = PickName(NamePoolFemale2, names[3]);
+        string male = "male" + (rng.Next(0, 4) + 1);
+        var femalePool = new List<string>
+            { "female1", "female2", "female3", "female4" };
+        var females = new List<string>();
         for (int i = 0; i < 2; i++)
         {
-            int pick = rng.Next(0, malePool.Count);
-            males.Add(malePool[pick]);
-            malePool.RemoveAt(pick);
+            int pick = rng.Next(0, femalePool.Count);
+            females.Add(femalePool[pick]);
+            femalePool.RemoveAt(pick);
         }
-        string female = "female" + (rng.Next(0, 4) + 1);
-        avatarKeys = new[] { "self", males[0], males[1], female };
+        avatarKeys = new[] { "self", male, females[0], females[1] };
     }
 
     private string PickName(string[] pool, string avoid)

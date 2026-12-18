@@ -2245,15 +2245,15 @@ public class GuandanLan : MonoBehaviour
 
     string PickAiName(int seat)
     {
-        // 与 main 名字池同池（座位1/2男名、座位3女名），避开已用名
+        // 与 main 名字池同池（座位1男名、座位2/3女名），避开已用名
         var pools = new Dictionary<int, string[]>
         {
-            { 1, new[] { "大壮", "铁牛", "老根", "大山", "石头", "虎子", "刚子",
-                "大强", "雷子", "山哥", "老黑", "铁山", "洪亮", "大海" } },
-            { 2, new[] { "阿哲", "子轩", "明轩", "浩宇", "文博", "俊熙", "晨阳",
+            { 1, new[] { "阿哲", "子轩", "明轩", "浩宇", "文博", "俊熙", "晨阳",
                 "嘉言", "书航", "润泽", "天宇", "子睿", "景明", "怀远" } },
-            { 3, new[] { "小花", "小雪", "朵朵", "小月", "晴晴", "小雨", "甜甜",
+            { 2, new[] { "小花", "小雪", "朵朵", "小月", "晴晴", "小雨", "甜甜",
                 "小琳", "梦琪", "晓彤", "欣怡", "婉儿", "小桃", "灵儿" } },
+            { 3, new[] { "安安", "可可", "乐乐", "宁宁", "然然", "思思", "彤彤",
+                "薇薇", "瑶瑶", "依依", "悠悠", "芸芸", "知知", "子衿" } },
         };
         var used = new List<string>();
         foreach (var kv in _seatNames) used.Add(kv.Value);
@@ -2266,7 +2266,7 @@ public class GuandanLan : MonoBehaviour
 
     string PickAiAvatar(int seat)
     {
-        string[] pool = (seat == 1 || seat == 2)
+        string[] pool = seat == 1
             ? new[] { "AvatarMale1", "AvatarMale2", "AvatarMale3", "AvatarMale4" }
             : new[] { "AvatarFemale1", "AvatarFemale2", "AvatarFemale3", "AvatarFemale4" };
         var used = new List<string>();
@@ -2851,7 +2851,7 @@ public class GuandanLan : MonoBehaviour
     {
         // 客人头像按座位性别池：1/2 男、3 女。客人可自报池内头像，
         // 正式版客人不报，按座位固定分配（与语音性别对应）。
-        string[] pool = (seat == 1 || seat == 2)
+        string[] pool = seat == 1
             ? new[] { "AvatarMale1", "AvatarMale2", "AvatarMale3", "AvatarMale4" }
             : new[] { "AvatarFemale1", "AvatarFemale2", "AvatarFemale3", "AvatarFemale4" };
         foreach (var a in pool) if (a == requested) return requested;

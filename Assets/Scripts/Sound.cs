@@ -8,8 +8,8 @@
 //    sound.gd 的 _tone/_noise 逐项一致（噪声同为固定种子 xorshift32，
 //    波形与 Godot 版一致）；每种 3 个 AudioSource 池轮换；Setup 后
 //    每帧预合成一种（发牌音优先），未预热先触发则当场合成并缓存。
-//  · 人物语音：Resources/VoiceData.json（4 组说话人：0=己方、1=男声1、
-//    2=男声2、3=女声；每条 [base64 MP3, 时长ms]，共 448 条，含快捷短语
+//  · 人物语音：Resources/VoiceData.json（4 组说话人：0=男声1（己方）、1=男声2、
+//    2=女声1、3=女声2；每条 [base64 MP3, 时长ms]，共 448 条，含快捷短语
 //    emote6..emote11）。
 //    懒加载 + 分帧解析（切 16 小块每帧一块，失败回退整表解析，
 //    同 sound.gd）；单条按需解码：base64 落临时文件后用

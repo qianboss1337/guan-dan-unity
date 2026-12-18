@@ -23,7 +23,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.5";
+    private const string AppVersion = "V1.6";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
     private const float TurnSeconds = 15f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -39,7 +39,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private static readonly Color Cream = new Color(1.0f, 0.97f, 0.90f);
     private static readonly Color CardRed = new Color(0.85f, 0.10f, 0.16f);
     private static readonly Color CardBlack = new Color(0.08f, 0.10f, 0.16f);
-    private static readonly Color Jade = new Color(0.04f, 0.30f, 0.22f);      // 国风金玉芯
     private static readonly Color Neon = new Color(0.20f, 0.85f, 1.0f);       // 现代电竞边
     private static readonly Color EsportCore = new Color(0.05f, 0.07f, 0.16f);
 
@@ -82,6 +81,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform tableLayer;
     private Transform tableBgLayer;
     private Transform tableStaticLayer; // 级牌框/播报/徽章/出牌区/底栏
+    private Transform badgeAnimLayer; // 思考金点/低牌光晕（独立子画布）
     private Transform handLayer;
     private Transform actionLayer;
     private Transform clockLayer;
@@ -138,6 +138,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private float toastCx;
     private float toastCy;
     private float toastW;
+    private float toastH = 40f;
     private Text fpsText;
     private int fpsFrames;
     private float fpsTimer;
@@ -304,6 +305,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         tableLayer = MakeLayer(canvasGo.transform, "Table");
         tableBgLayer = MakeLayer(tableLayer, "TableBg");
         tableStaticLayer = MakeLayer(tableLayer, "TableStatic");
+        badgeAnimLayer = MakeLayer(tableLayer, "BadgeAnim");
+        // 徽章呼吸动画独立子画布：金点/光晕 30Hz 改色缩放
+        // 只重建本层，不连带根 Canvas 全量重建（FPS）。
+        // 无 GraphicRaycaster：本层纯装饰不吃点击
+        badgeAnimLayer.gameObject.AddComponent<Canvas>();
         handLayer = MakeLayer(tableLayer, "Hand");
         actionLayer = MakeLayer(tableLayer, "Action");
         clockLayer = MakeLayer(tableLayer, "Clock");
@@ -706,42 +712,86 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             new Vector4(cut, cut, cut, cut));
     }
 
-    // 实测字宽（照 Godot _text_w），不再按字数估算
+    // 实测字宽（照 Godot _text_w），不再按字数估算。
+    // 结果缓存：全量重建时同文本同字号反复测量
+    // （徽章/按钮/折行），缓存免重复 RequestCharactersInTexture
+    private readonly Dictionary<string, float> measureCache =
+        new Dictionary<string, float>();
     private float MeasureText(string text, float size)
     {
         if (string.IsNullOrEmpty(text) || font == null) return 0f;
+        string key = size.ToString("0.0") + "|" + text;
+        float cached;
+        if (measureCache.TryGetValue(key, out cached)) return cached;
         int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
         font.RequestCharactersInTexture(text, fs, FontStyle.Normal);
         float w = 0f;
-        foreach (char ch in text)
-        {
-            CharacterInfo ci;
-            if (font.GetCharacterInfo(ch, out ci, fs, FontStyle.Normal))
-                w += ci.advance;
-            else
-                w += fs * 0.5f;
-        }
-        return w / 2f;
+        foreach (char ch in text) w += CharAdvance(ch, fs);
+        w /= 2f;
+        if (measureCache.Count >= 1024) measureCache.Clear();
+        measureCache[key] = w;
+        return w;
+    }
+
+    // 单字步进宽（2 倍字号像素）：折行增量累加用
+    private float CharAdvance(char ch, int fs)
+    {
+        CharacterInfo ci;
+        if (font.GetCharacterInfo(ch, out ci, fs, FontStyle.Normal))
+            return ci.advance;
+        return fs * 0.5f;
     }
 
 
-    // 逐字折行（照 Godot _wrap：cur+ch 实测超宽才断行）
+    // 逐字折行（照 Godot _wrap：超宽才断行）。增量累加
+    // 单字宽，O(n)；原逐字整串重测为 O(n^2)，长文本卡顿
     private List<string> WrapLines(string text, float size, float maxW)
     {
         var lines = new List<string>();
         if (string.IsNullOrEmpty(text)) return lines;
-        string cur = "";
+        int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
+        if (font != null)
+            font.RequestCharactersInTexture(text, fs,
+                FontStyle.Normal);
+        var cur = new System.Text.StringBuilder();
+        float curW = 0f;
         foreach (char ch in text)
         {
-            if (cur != "" && MeasureText(cur + ch, size) > maxW)
+            float cw = font != null ? CharAdvance(ch, fs) / 2f
+                : size * 0.5f;
+            if (cur.Length > 0 && curW + cw > maxW)
             {
-                lines.Add(cur);
-                cur = ch.ToString();
+                lines.Add(cur.ToString());
+                cur.Length = 0;
+                curW = 0f;
             }
-            else cur += ch;
+            cur.Append(ch);
+            curW += cw;
         }
-        if (cur != "") lines.Add(cur);
+        if (cur.Length > 0) lines.Add(cur.ToString());
         return lines;
+    }
+
+    // 按实测宽截断加省略号（房名/昵称等长文本防溢出压按钮）
+    private string TruncateToWidth(string text, float size, float maxW)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        if (MeasureText(text, size) <= maxW) return text;
+        float ellW = MeasureText("…", size);
+        int fs = Mathf.Max(1, Mathf.RoundToInt(size * 2f));
+        if (font != null)
+            font.RequestCharactersInTexture(text, fs,
+                FontStyle.Normal);
+        float w = 0f;
+        int i = 0;
+        for (; i < text.Length; i++)
+        {
+            float cw = font != null
+                ? CharAdvance(text[i], fs) / 2f : size * 0.5f;
+            if (w + cw + ellW > maxW) break;
+            w += cw;
+        }
+        return text.Substring(0, i) + "…";
     }
 
     // 左对齐文字：leftX 为文字左边缘（照 Godot _text_left）
@@ -1807,12 +1857,28 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void ShowToast(string text)
     {
         bool esport = btnStyle == "esport";
-        const float h = 40f;
-        float textW = MeasureText(text, 15f);
+        // 长文本折行（最多 3 行，超出截断加省略号），
+        // 不再单行溢出胶囊/屏幕
+        float maxTextW = W - 160f - 58f;
+        var toastLines = WrapLines(text, 15f, maxTextW);
+        if (toastLines.Count > 3)
+        {
+            toastLines.RemoveRange(3, toastLines.Count - 3);
+            toastLines[2] = TruncateToWidth(
+                toastLines[2] + "…", 15f, maxTextW);
+        }
+        string shown = string.Join("\n", toastLines.ToArray());
+        float textW = 0f;
+        foreach (string ln in toastLines)
+            textW = Mathf.Max(textW, MeasureText(ln, 15f));
+        float h = 40f + Mathf.Max(0, toastLines.Count - 1) * 20f;
         float w = Mathf.Clamp(textW + 58f, 120f, W - 160f);
         toastCx = W / 2f;
         toastCy = H * 0.30f;
         toastW = w;
+        toastH = h;
+        // 层级提到所有弹窗之上（Extras 等后建层可能盖住 Toast）
+        if (toastLayer != null) toastLayer.SetAsLastSibling();
         Place(toastRoot, toastCx, toastCy - 8f, w, h);
         Clear(toastRoot.transform);
         if (esport)
@@ -1838,17 +1904,20 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         else
         {
             // 阴影 + 金渐变胶囊边 + 玉绿渐变芯 + 内细金线
+            float rad = Mathf.Min(h / 2f, 20f); // 多行时不超圆
             PanelIn(toastRoot.transform, 0, 4f, w, h,
-                new Color(0f, 0f, 0f, 0.50f), true, h / 2f);
+                new Color(0f, 0f, 0f, 0.50f), true, rad);
             GradPanelIn(toastRoot.transform, 0, 0, w, h,
-                GoldLight, GoldDark, h / 2f);
+                GoldLight, GoldDark, rad);
             GradPanelIn(toastRoot.transform, 0, 0, w - 3f, h - 3f,
                 new Color(0.07f, 0.38f, 0.28f, 0.94f),
-                new Color(0.02f, 0.20f, 0.15f, 0.95f), (h - 3f) / 2f);
+                new Color(0.02f, 0.20f, 0.15f, 0.95f),
+                Mathf.Min((h - 3f) / 2f, 18.5f));
             var ring = PanelIn(toastRoot.transform, 0, 0, w - 9f,
                 h - 9f, new Color(0.98f, 0.82f, 0.45f, 0.40f),
-                true, (h - 9f) / 2f);
-            ring.sprite = RoundedRingSprite((h - 9f) / 2f, 1f);
+                true, Mathf.Min((h - 9f) / 2f, 15.5f));
+            ring.sprite = RoundedRingSprite(
+                Mathf.Min((h - 9f) / 2f, 15.5f), 1f);
             ring.type = Image.Type.Sliced;
         }
         // 状态圆点（电竞带发光底）
@@ -1862,9 +1931,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var dot = PanelIn(toastRoot.transform, dotX, 0, 8f, 8f,
             esport ? Neon : GoldLight, false);
         dot.sprite = circleSprite;
-        toastText = LabelIn(toastRoot.transform, text, 15f,
+        toastText = LabelIn(toastRoot.transform, shown, 15f,
             esport ? new Color(0.87f, 0.96f, 1.0f) : GoldLight,
-            8f, 0, w - 44f, 34f);
+            8f, 0, w - 44f, h - 6f);
         toastRoot.transform.localScale = new Vector3(0.96f, 0.96f, 1f);
         if (toastGroup != null) toastGroup.alpha = 0f;
         toastRoot.SetActive(true);
@@ -2364,6 +2433,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RefreshStatic()
     {
         Clear(tableStaticLayer);
+        if (badgeAnimLayer != null) Clear(badgeAnimLayer);
         thinkingDots.Clear();
         lowHalos.Clear();
         if (state != "table") return;
@@ -2560,7 +2630,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             for (int i = 0; i < 3; i++)
             {
-                var dot = Panel(tableStaticLayer,
+                var dot = Panel(badgeAnimLayer,
                     tx + textW + 6f + i * 8f, center.y, 5f, 5f,
                     WithA(GoldLight, 0.6f), true, false, 2.5f);
                 dot.sprite = circleSprite;
@@ -2572,7 +2642,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             float lpx = acx + ar - 2f;
             float lpy = center.y - ar + 2f;
-            var halo = Panel(tableStaticLayer, lpx, lpy, 26f, 26f,
+            var halo = Panel(badgeAnimLayer, lpx, lpy, 26f, 26f,
                 new Color(1f, 0.1f, 0.1f, 0.35f), true, false, 13f);
             halo.sprite = circleSprite;
             lowHalos.Add(halo);
@@ -2987,6 +3057,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RefreshClock()
     {
         Clear(clockLayer);
+        // 重建后清数值缓存：否则同秒重建时 UpdateClockVisual
+        // 以为没变化，新时钟停在初始 "15"/满环
+        lastClockSec = -999;
+        lastClockFill = -1f;
+        lastClockUrgent = false;
         clockRoot = null;
         clockFill = null;
         clockText = null;
@@ -3694,6 +3769,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bool wasQuick = mode == "quick" && phase == "settlement";
         string quickNote = settlementTitle;
         if (LanInterceptGoHome()) return;
+        SetPeek(false); // 防按住透明残留到首页/下一局
         gameToken++;
         trustee = false;
         phase = "idle";
@@ -4134,6 +4210,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var root = new GameObject("FirstMark", typeof(RectTransform));
         root.transform.SetParent(tableLayer, false);
         Full(root);
+        // 独立子画布：入场位移/光晕星星呼吸只重建本层，
+        // 不连带根 Canvas（FPS）；纯装饰无 Raycaster 不吃点击
+        root.AddComponent<Canvas>();
         root.transform.SetSiblingIndex(
             clockLayer.GetSiblingIndex() + 1);
         firstMarkObj = root;
@@ -4612,7 +4691,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             settlementTitle = matchNote != ""
                 && (RoomCfg.RuleMode == "rounds"
                     || RoomCfg.RuleMode == "time")
-                ? "🏆 整场结束" : "🏆 " + winName + " 赢下整场！";
+                ? "★ 整场结束" : "★ " + winName + " 赢下整场！";
             settlementText = (matchNote != "" ? matchNote
                 : "打 A 成功，全场结束。")
                 + "点击下一局重新从打 2 开始。";
@@ -4827,6 +4906,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void OpenOverlay(string name)
     {
         if (phase == "dealing") return; // 发牌期不打开浮层
+        SetPeek(false); // 浮层下手牌/操作组不能残留透明隐藏
         settingsScrollY = 0f;
         settingsContentRt = null;
         overlay = name;
@@ -5614,6 +5694,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void ShowSettlement()
     {
+        SetPeek(false); // 结算弹窗下不能残留 peek 透明/隐藏
         phase = "settlement";
         Clear(overlayLayer);
         overlayDim = MakePopupDim(overlayLayer);
@@ -5784,7 +5865,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 toastRoot.transform.localScale =
                     new Vector3(sc, sc, 1f);
                 Place(toastRoot, toastCx, toastCy - 8f * (1f - e),
-                    toastW, 40f);
+                    toastW, toastH);
             }
         }
 
@@ -6197,22 +6278,31 @@ public class DragScrollForwarder : MonoBehaviour, IBeginDragHandler,
     }
 }
 
-// 首页漂浮牌拖动（松手后继续按原速度飘，不回原位）
-public class PressScale : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
+// 按压缩放反馈：滑出/禁用/销毁前必须复位，防缩放残留
+public class PressScale : MonoBehaviour, IPointerDownHandler,
+    IPointerUpHandler, IPointerExitHandler
 {
     public float Scale = 0.96f;
     private Vector3 baseScale = Vector3.one;
+    private bool pressed;
     private void Awake() { baseScale = transform.localScale; }
     public void OnPointerDown(PointerEventData e)
     {
+        pressed = true;
         transform.localScale = baseScale * Scale;
     }
-    public void OnPointerUp(PointerEventData e)
+    public void OnPointerUp(PointerEventData e) { ResetScale(); }
+    public void OnPointerExit(PointerEventData e) { ResetScale(); }
+    private void OnDisable() { ResetScale(); }
+    private void ResetScale()
     {
+        if (!pressed) return;
+        pressed = false;
         transform.localScale = baseScale;
     }
 }
 
+// 首页漂浮牌拖动（松手后继续按原速度飘，不回原位）
 public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
     IEndDragHandler, IPointerDownHandler, IPointerUpHandler
 {

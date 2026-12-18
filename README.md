@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.5-blue?logo=github" alt="最新版本 V1.5">
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.6-blue?logo=github" alt="最新版本 V1.6">
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.6"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
@@ -26,7 +26,7 @@
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
   <a href="http://42.194.194.77:8989/play/"><b>网页版试玩（国内服务器）</b></a> ·
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.5"><b>下载 App</b></a> ·
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.6"><b>下载 App</b></a> ·
   <a href="#游戏截图"><b>截图</b></a> ·
   <a href="#功能亮点"><b>亮点</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
@@ -97,6 +97,15 @@
 - 🔋 状态栏显示真实时间、电量、网络状态、帧率和联机延迟。
 
 ## 更新日志
+
+### V1.6
+- 在线房间内新增一键邀请，复制链接朋友点开直接进房
+- 网页切屏或重载后自动回原房间
+- 更新下载支持断点续传，自动选最快源
+- 检查更新提速，国内直连更稳
+- 在线联机页面改版，房间状态一目了然
+- 修复延迟图标、结算弹窗、表情面板遮挡问题
+- 优化帧率，牌桌和首页更流畅
 
 ### V1.5
 - 修复在线和局域网房间内「房间设置」点不开，房主改完同步全房

@@ -15,20 +15,30 @@ public static class BuildAndroid
     public static void Build()
     {
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS/WebGL 一致
-        // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：Unity 默认拦截明文请求，必须放行
+        // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：
+        // Unity 默认拦截明文请求且无按主机放行的选项，只能
+        // AlwaysAllowed；实际收窄靠运行时 URL 白名单
+        // （Main.Extras NormalizeUpdateUrl 只许服务器 IP 走
+        // http）+ 安卓 networkSecurityConfig / iOS ATS 只
+        // 放行 42.194.194.77，代码里禁止新增其他 http 地址
         PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
         PlayerSettings.companyName = "qianboss1337";
         // 安卓无独立显示名设置，桌面标签即 productName
         PlayerSettings.productName = "一起来掼蛋";
         PlayerSettings.SetApplicationIdentifier(
             BuildTargetGroup.Android, "com.qianboss1337.yiqilaiguandan.unity");
-        // 默认当前版本；给旧版本补安卓包时 CI 用环境变量覆盖
-        PlayerSettings.bundleVersion =
-            System.Environment.GetEnvironmentVariable("GUANDAN_VERSION")
-            ?? "1.5";
-        PlayerSettings.Android.bundleVersionCode =
-            int.TryParse(System.Environment.GetEnvironmentVariable(
-                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 150;
+        // 默认当前版本；给旧版本（V1.0-V1.2）补安卓包时 CI 用
+        // 环境变量覆盖。当前版不认环境变量：workflow 文件改动
+        // 受 GitHub App 权限限制可能滞后于代码（曾传 1.5/150），
+        // 以代码内当前版本为准，避免打出旧版本号的包
+        string envVer = System.Environment.GetEnvironmentVariable(
+            "GUANDAN_VERSION");
+        bool backport = envVer == "1.0" || envVer == "1.1"
+            || envVer == "1.2";
+        PlayerSettings.bundleVersion = backport ? envVer : "1.6";
+        PlayerSettings.Android.bundleVersionCode = backport
+            && int.TryParse(System.Environment.GetEnvironmentVariable(
+                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 160;
 
         // minSdk 26（Android 8.0）：Unity 6.3 最低支持 API 25，
         // 取 26 覆盖绝大多数现役设备且自适应图标等 API 齐全；

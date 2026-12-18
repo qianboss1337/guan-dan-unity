@@ -179,6 +179,16 @@ public partial class Main
     private static void OpenExternalUrl(string url)
     {
         if (string.IsNullOrEmpty(url)) return;
+        // 只开 https（唯一例外服务器 IP 的 http）：防下发数据
+        // 混入 javascript:/file: 等 scheme 被系统/浏览器执行
+        Uri uri;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri)
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || (uri.Scheme != "https"
+                && !(uri.Scheme == "http"
+                    && uri.Host == "42.194.194.77")))
+            return;
+        url = uri.AbsoluteUri;
 #if UNITY_WEBGL && !UNITY_EDITOR
         YiQiLaiGuanDanOpenUrl(url);
 #else
@@ -200,6 +210,11 @@ public partial class Main
     // 表情用彩色 PNG 显示：emoji.ttf 是 CBDT 彩色位图字体，
     // Unity 旧版 Font 渲染不了彩色字形（会空白），故预先提取
     // Resources/emoji_<码点>.png；缺图退回金菱形，不出豆腐块
+    // EmojiTex 结果缓存（含缺图 null）：聊天/表情每帧判定
+    // 是否 emoji 都会调，Resources.Load 反复查表没必要
+    private static readonly Dictionary<int, Texture2D> emojiTexCache =
+        new Dictionary<int, Texture2D>();
+
     private static Texture2D EmojiTex(string emoji)
     {
         if (string.IsNullOrEmpty(emoji)) return null;
@@ -220,8 +235,13 @@ public partial class Main
         {
             code = emoji[0];
         }
-        return Resources.Load<Texture2D>(
+        Texture2D cached;
+        if (emojiTexCache.TryGetValue(code, out cached))
+            return cached;
+        var tex = Resources.Load<Texture2D>(
             "emoji_" + code.ToString("x"));
+        emojiTexCache[code] = tex;
+        return tex;
     }
 
     // 昵称/房名首字安全截取：emoji 代理对整取（Substring(0,1)
@@ -378,6 +398,14 @@ public partial class Main
     {
         if (extrasInited || canvasRoot == null) return;
         extrasInited = true;
+        // 纯 UI 游戏：相机 HDR/MSAA 只多吃显存带宽（场景里已关，
+        // 这里运行时再兜底，防场景被改回默认）
+        var mainCam = Camera.main;
+        if (mainCam != null)
+        {
+            mainCam.allowHDR = false;
+            mainCam.allowMSAA = false;
+        }
 
         // 层序：状态栏移到 overlay 之下（浮层/结算打开时被遮罩
         // 压暗、不隐藏，照 Godot dyn 层在 overlay 层之下）；
@@ -1044,6 +1072,9 @@ public partial class Main
     };
     private const long UpdatePkgMinBytes = 10L * 1024 * 1024;
     private const long UpdatePkgMaxBytes = 512L * 1024 * 1024;
+    // 检查更新等小响应上限：版本 JSON 正常几 KB，超限即
+    // 中止丢弃，防异常源塞大响应吃内存
+    private const long UpdateJsonMaxBytes = 256L * 1024;
     private const float UpdateTimeout = 6f; // 单轮硬上限（秒）
     // 提前判定（V1.6）：服务器源（源序 0/1，Hayden 后端权威
     // 数据）已有合法结果时，首个合法结果到达后留 0.8 秒宽限
@@ -1070,9 +1101,10 @@ public partial class Main
     private string updateUrl = "";
     private string updateApkUrl = "";
     private string updateIpaUrl = "";
-    private string updateApkSha256 = ""; // 版本文件下发才校验
+    private string updateApkSha256 = ""; // 必填强校验，缺失不下包
     private string updateIpaSha256 = "";
     private bool updateDownloading;
+    private bool updateDlCancel; // 用户点取消下载（保留 .part 可续）
     private float updateDlProgress; // 0..1，-1 表示未知总量
     private string updateDlStatus = "";
     private Text updateDlLabel;
@@ -1110,7 +1142,7 @@ public partial class Main
         public string url;
         public string apk; // 安卓包直链（应用内下载，可相对路径）
         public string ipa; // iOS 包直链（应用内下载存文件，可相对路径）
-        public string apk_sha256; // 可选：下发则下载后强校验
+        public string apk_sha256; // 必填：缺失拒绝应用内下载（只许手动下载）
         public string ipa_sha256;
         public string tag_name; // 兼容 GitHub API 格式字段（仅解析，不请求）
         public string body;
@@ -1295,10 +1327,21 @@ public partial class Main
                 FinishUpdateRound(gen);
                 yield break;
             }
-            bool serverReady = updateBestData != null
+            // 提前判定只许在已确认有新版时用：先回的源报旧版
+            // （CDN/后端缓存）就提前判「已是最新」会漏报后到
+            // 源的新版；没查到新版必须等全部源回来或硬超时
+            // 提前判定还须 best 带合法 sha256：服务器旧版
+            // /api/version 可能先回新版但无哈希，此时等镜像源
+            // （version-unity.json 带哈希）同版本数据到达，
+            // 否则应用内下载会被无哈希拒绝。无哈希源最终仍可
+            // 在全部回来/6 秒硬上限时定案（只许手动下载）。
+            bool foundNewer = updateBestData != null
+                && IsNewerVersion(ParseUpdateTag(updateBestData))
+                && UpdateHashScore(updateBestData) > 0;
+            bool serverReady = foundNewer
                 && updateServerValidAt >= 0f
                 && now - updateServerValidAt >= UpdateServerGrace;
-            bool mirrorReady = updateBestData != null
+            bool mirrorReady = foundNewer
                 && elapsed >= UpdateEarlyDecideAfter
                 && updateFirstValidAt >= 0f
                 && now - updateFirstValidAt
@@ -1486,11 +1529,16 @@ public partial class Main
 
     private static bool IsHaydenServerUrl(string url)
     {
-        return !string.IsNullOrEmpty(url)
-            && (url.StartsWith("http://42.194.194.77")
-                || url.StartsWith("https://42.194.194.77")
-                || url.StartsWith("https://qian.baqian.space")
-                || url.StartsWith("http://qian.baqian.space"));
+        // 必须解析主机名精确比对：前缀匹配会被
+        // 42.194.194.77.evil.com 这类域名冒充，把设备标识
+        // 头发给第三方
+        Uri uri;
+        if (string.IsNullOrEmpty(url)
+            || !Uri.TryCreate(url, UriKind.Absolute, out uri))
+            return false;
+        string host = uri.Host.ToLowerInvariant();
+        return host == "42.194.194.77"
+            || host == "qian.baqian.space";
     }
 
     // 网页版静默上报：进首页后向服务器 /api/version 发一次
@@ -1504,8 +1552,11 @@ public partial class Main
     private IEnumerator UpdateWebPingRoutine()
     {
         string page = Application.absoluteURL ?? "";
-        string url = page.StartsWith("http://42.194.194.77")
-            ? UpdateSources[0] : UpdateSources[1];
+        Uri pageUri;
+        bool ipPage = Uri.TryCreate(page, UriKind.Absolute,
+                out pageUri)
+            && pageUri.Host == "42.194.194.77";
+        string url = ipPage ? UpdateSources[0] : UpdateSources[1];
         url += "?t=" + DateTimeOffset.UtcNow
             .ToUnixTimeSeconds().ToString();
         var req = UnityWebRequest.Get(url);
@@ -1516,7 +1567,11 @@ public partial class Main
         float deadline = Time.realtimeSinceStartup + UpdateTimeout;
         while (!op.isDone
             && Time.realtimeSinceStartup < deadline)
+        {
+            if (req.downloadedBytes > (ulong)UpdateJsonMaxBytes)
+                break; // 响应超上限，中止丢弃
             yield return null;
+        }
         if (!op.isDone) req.Abort();
         float wait = Time.realtimeSinceStartup + 1f;
         while (!op.isDone && Time.realtimeSinceStartup < wait)
@@ -1539,6 +1594,11 @@ public partial class Main
         float deadline = Time.realtimeSinceStartup + UpdateTimeout;
         while (!op.isDone)
         {
+            if (req.downloadedBytes > (ulong)UpdateJsonMaxBytes)
+            {
+                req.Abort(); // 响应超上限，整份丢弃
+                break;
+            }
             if (gen != updateGen || Time.realtimeSinceStartup >= deadline)
             {
                 // 已判定/新一轮，或硬超时：主动中止，不干等
@@ -1553,7 +1613,8 @@ public partial class Main
             yield return null;
         if (op.isDone && gen == updateGen &&
             req.result == UnityWebRequest.Result.Success &&
-            req.responseCode == 200)
+            req.responseCode == 200
+            && req.downloadedBytes <= (ulong)UpdateJsonMaxBytes)
             text = req.downloadHandler.text;
         updateActiveReqs.Remove(req);
         req.Dispose();
@@ -1575,8 +1636,16 @@ public partial class Main
             string tag = ParseUpdateTag(data);
             int cmp = updateBestData == null ? 1
                 : CompareVersions(tag, ParseUpdateTag(updateBestData));
-            if (cmp > 0 || (cmp == 0
-                && sourceIdx < updateBestSourceIdx))
+            // 同版本先比 sha256 齐全度（带哈希的镜像源优先于
+            // 无哈希的服务器旧版源，应用内下载才不被拒），
+            // 再比源序
+            bool better = cmp > 0 || (cmp == 0
+                && (UpdateHashScore(data)
+                        > UpdateHashScore(updateBestData)
+                    || (UpdateHashScore(data)
+                            == UpdateHashScore(updateBestData)
+                        && sourceIdx < updateBestSourceIdx)));
+            if (better)
             {
                 if (updateBestData == null)
                     updateFirstValidAt = Time.realtimeSinceStartup;
@@ -1634,6 +1703,10 @@ public partial class Main
     {
         if (string.IsNullOrEmpty(raw)) return "";
         string url = raw.Trim();
+        // 反斜杠/空白/控制字符是 URL 解析差异的常用绕过手法
+        // （https:\\evil、https://github.com%09@evil 等），直接拒
+        foreach (char c in url)
+            if (c <= ' ' || c == '\\' || c == 0x7f) return "";
         // scheme 式注入（javascript: 等冒号在首个斜杠前）直接拒绝
         int colon = url.IndexOf(':');
         int slash = url.IndexOf('/');
@@ -1648,16 +1721,58 @@ public partial class Main
                 + url.TrimStart('/');
         Uri uri;
         if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return "";
+        // userinfo（https://github.com@evil.com）/尾点域名
+        // （github.com.）/非默认端口一律拒，防白名单边角绕过
+        if (!string.IsNullOrEmpty(uri.UserInfo)) return "";
         string host = uri.Host.ToLowerInvariant();
+        if (host.EndsWith(".")) return "";
         bool hostOk = false;
         foreach (string h in UpdateHostWhitelist)
             if (host == h) { hostOk = true; break; }
         if (!hostOk) return "";
+        bool portOk = uri.IsDefaultPort
+            || (host == "42.194.194.77" && uri.Port == 8989);
+        if (!portOk) return "";
+        // 路径也收窄到各源的合法前缀：下发字段被篡改时不能
+        // 把用户引到同域名下的任意路径（如后台/其他文件）
+        string path = uri.AbsolutePath;
+        bool pathOk;
+        if (host == "qian.baqian.space" || host == "42.194.194.77")
+            pathOk = path.StartsWith("/download/");
+        else if (host == "github.com")
+            pathOk = path.StartsWith(
+                "/qianboss1337/guan-dan-unity/releases/");
+        else if (host == "raw.githubusercontent.com")
+            pathOk = path.StartsWith("/qianboss1337/");
+        else if (host == "cdn.jsdelivr.net"
+            || host == "fastly.jsdelivr.net"
+            || host == "gcore.jsdelivr.net"
+            || host == "cdn.statically.io")
+            pathOk = path.StartsWith("/gh/qianboss1337/");
+        else if (host == "ghfast.top")
+            pathOk = path.StartsWith(
+                    "/https://github.com/qianboss1337/")
+                || path.StartsWith(
+                    "/https://raw.githubusercontent.com/qianboss1337/");
+        else // objects/release-assets：GitHub 签名资产域名，路径不可预知
+            pathOk = true;
+        if (!pathOk) return "";
         if (uri.Scheme == "https") return uri.AbsoluteUri;
         // 唯一 http 例外：服务器 IP 直连（无证书）
         if (uri.Scheme == "http" && host == "42.194.194.77")
             return uri.AbsoluteUri;
         return "";
+    }
+
+    // 更新数据 sha256 齐全度 0/1/2（apk/ipa 各一）：同版本
+    // 多源取舍用，带哈希者优先
+    private static int UpdateHashScore(UpdateVersionData data)
+    {
+        if (data == null) return 0;
+        int score = 0;
+        if (NormalizeSha256(data.apk_sha256) != "") score++;
+        if (NormalizeSha256(data.ipa_sha256) != "") score++;
+        return score;
     }
 
     private static string NormalizeSha256(string raw)
@@ -1680,6 +1795,8 @@ public partial class Main
             updateTag = tag;
             updateNotes = (!string.IsNullOrEmpty(data.notes)
                 ? data.notes : (data.body ?? "")).Trim();
+            if (updateNotes.Length > 8000)
+                updateNotes = updateNotes.Substring(0, 8000);
             updateNotesScroll = 0f; // 新弹窗日志从顶部看起
             // 下发链接逐个规范化+白名单校验，相对直链补全为
             // 绝对 URL；校验不过退回拼装/兜底地址
@@ -1753,7 +1870,10 @@ public partial class Main
     }
 
     // 更新包完整性校验：大小区间 + ZIP 魔数（APK/IPA 都是
-    // ZIP，PK\x03\x04）+ 版本文件下发了 sha256 时强校验。
+    // ZIP，PK\x03\x04）+ sha256 必填强校验。无校验码的源
+    // 不下包（信任链：包可走 IP 明文/镜像，完整性只靠
+    // sha256；version-unity.json 与 /api/version 发布时都
+    // 必须带 apk_sha256/ipa_sha256，缺失时只许手动下载）。
     // 校验不过的包一律删除，不复用坏缓存。
     private bool ValidateUpdatePackage(string path)
     {
@@ -1772,7 +1892,7 @@ public partial class Main
                     return false;
             }
             string expected = UpdateExpectedSha256();
-            if (!string.IsNullOrEmpty(expected))
+            if (string.IsNullOrEmpty(expected)) return false;
             {
                 using (var fs = System.IO.File.OpenRead(path))
                 using (var sha = System.Security.Cryptography
@@ -1819,6 +1939,7 @@ public partial class Main
     private const string UpdateDlMetaEtag = "update_dl_etag";
     private const string UpdateDlMetaHost = "update_dl_host";
     private const string UpdateDlMetaBytes = "update_dl_bytes";
+    private const string UpdateDlMetaSha = "update_dl_sha";
 
     private class UpdateSourceProbe
     {
@@ -1841,6 +1962,10 @@ public partial class Main
         private System.IO.FileStream stream;
         public long Received;
         private long sinceFlush;
+        // 落盘硬上限（本次请求最多再写多少字节）：源塞超量
+        // 数据时 ReceiveData 返回 false 中止，防写满磁盘；
+        // 协程侧的超量检查只是第二道
+        public long LimitBytes = long.MaxValue;
 
         public UpdateDownloadHandler(string partPath, long offset)
             : base(new byte[65536])
@@ -1857,6 +1982,7 @@ public partial class Main
             int dataLength)
         {
             if (data == null || dataLength <= 0) return true;
+            if (Received + dataLength > LimitBytes) return false;
             try
             {
                 stream.Write(data, 0, dataLength);
@@ -1942,6 +2068,8 @@ public partial class Main
         PlayerPrefs.SetString(UpdateDlMetaHost, host ?? "");
         PlayerPrefs.SetString(UpdateDlMetaBytes,
             bytes.ToString());
+        PlayerPrefs.SetString(UpdateDlMetaSha,
+            UpdateExpectedSha256());
         PlayerPrefs.Save();
     }
 
@@ -1952,6 +2080,7 @@ public partial class Main
         PlayerPrefs.DeleteKey(UpdateDlMetaEtag);
         PlayerPrefs.DeleteKey(UpdateDlMetaHost);
         PlayerPrefs.DeleteKey(UpdateDlMetaBytes);
+        PlayerPrefs.DeleteKey(UpdateDlMetaSha);
         PlayerPrefs.Save();
     }
 
@@ -1959,6 +2088,16 @@ public partial class Main
     {
         DeleteUpdatePackage(UpdatePartPath(path));
         ClearUpdateDownloadMeta();
+    }
+
+    // ETag 规范化：去弱校验前缀 W/ 与首尾空白，同一文件在
+    // 不同源/代理下弱/强形式不一致时不误判「包被替换」
+    private static string NormalizeEtag(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        string v = raw.Trim();
+        if (v.StartsWith("W/")) v = v.Substring(2).Trim();
+        return v;
     }
 
     private static string UpdateUrlHost(string url)
@@ -1983,7 +2122,11 @@ public partial class Main
         string metaTag = PlayerPrefs.GetString(
             UpdateDlMetaTag, "");
         long metaTotal;
-        if (metaTag != updateTag
+        string metaSha = PlayerPrefs.GetString(
+            UpdateDlMetaSha, "");
+        if ((metaSha.Length > 0
+                && metaSha != UpdateExpectedSha256())
+            || metaTag != updateTag
             || !long.TryParse(PlayerPrefs.GetString(
                    UpdateDlMetaTotal, "-1"), out metaTotal)
             || (metaTotal > 0
@@ -2000,7 +2143,8 @@ public partial class Main
             return 0;
         }
         total = metaTotal;
-        etag = PlayerPrefs.GetString(UpdateDlMetaEtag, "");
+        etag = NormalizeEtag(PlayerPrefs.GetString(
+            UpdateDlMetaEtag, ""));
         host = PlayerPrefs.GetString(UpdateDlMetaHost, "");
         return len;
     }
@@ -2043,6 +2187,16 @@ public partial class Main
             BuildUpdatePrompt();
             return;
         }
+        if (string.IsNullOrEmpty(UpdateExpectedSha256()))
+        {
+            // 无 sha256 校验码拒绝应用内下载（含复用缓存包），
+            // 引导手动下载（浏览器/GitHub 发布页自带校验）
+            updateDlStatus = "该版本未提供校验码，" +
+                "为安全请用手动下载";
+            BuildUpdatePrompt();
+            return;
+        }
+        updateDlCancel = false;
         string path = UpdatePackagePath();
         // 已下好的包校验通过才复用；坏包删掉重新下，不复用
         if (System.IO.File.Exists(path))
@@ -2100,155 +2254,159 @@ public partial class Main
     // 不支持续传，不把整包下下来测速。
     private IEnumerator UpdateProbeRoutine(UpdateSourceProbe probe)
     {
-        float startAt = Time.realtimeSinceStartup;
-        var req = UnityWebRequest.Get(probe.Url);
-        req.timeout = Mathf.CeilToInt(UpdateProbeTimeout);
-        req.SetRequestHeader("Range",
-            "bytes=0-" + (UpdateProbeBytes - 1));
-        ApplyUpdateRequestHeaders(req,
-            IsHaydenServerUrl(probe.Url));
-        var op = req.SendWebRequest();
-        bool earlyAbort = false;
-        while (!op.isDone)
+        // finally 置 Done：探针抛异常也不能让下载协程
+        // 干等测速超时
+        try
         {
-            float elapsed = Time.realtimeSinceStartup - startAt;
-            if (elapsed >= UpdateProbeTimeout
-                || req.downloadedBytes
-                    > (ulong)(UpdateProbeBytes * 8))
+            float startAt = Time.realtimeSinceStartup;
+            var req = UnityWebRequest.Get(probe.Url);
+            req.timeout = Mathf.CeilToInt(UpdateProbeTimeout);
+            req.SetRequestHeader("Range",
+                "bytes=0-" + (UpdateProbeBytes - 1));
+            ApplyUpdateRequestHeaders(req,
+                IsHaydenServerUrl(probe.Url));
+            var op = req.SendWebRequest();
+            bool earlyAbort = false;
+            float scoreAt = -1f;
+            while (!op.isDone)
             {
-                earlyAbort = req.responseCode == 200;
-                req.Abort();
-                break;
+                float elapsed = Time.realtimeSinceStartup - startAt;
+                // 计分时刻 = 收到满 32KB 的时刻（206/200 同口径）；
+                // 不能用中止落定后的时刻，Abort 等待会把 200 源
+                // 的耗时虚高、测速排序失真
+                if (req.downloadedBytes >= (ulong)UpdateProbeBytes)
+                {
+                    scoreAt = Time.realtimeSinceStartup;
+                    earlyAbort = req.responseCode == 200;
+                    req.Abort();
+                    break;
+                }
+                if (elapsed >= UpdateProbeTimeout
+                    || req.downloadedBytes
+                        > (ulong)(UpdateProbeBytes * 8))
+                {
+                    scoreAt = Time.realtimeSinceStartup;
+                    earlyAbort = req.responseCode == 200;
+                    req.Abort();
+                    break;
+                }
+                yield return null;
             }
-            yield return null;
-        }
-        float wait = Time.realtimeSinceStartup + 0.5f;
-        while (!op.isDone && Time.realtimeSinceStartup < wait)
-            yield return null;
-        probe.Elapsed = Time.realtimeSinceStartup - startAt;
-        long code = req.responseCode;
-        if (code == 206)
-        {
-            long rangeStart, rangeTotal;
-            if (ParseContentRange(
-                    req.GetResponseHeader("Content-Range"),
-                    out rangeStart, out rangeTotal)
-                && rangeStart == 0 && rangeTotal > 0)
+            if (scoreAt < 0f) scoreAt = Time.realtimeSinceStartup;
+            float wait = Time.realtimeSinceStartup + 0.5f;
+            while (!op.isDone && Time.realtimeSinceStartup < wait)
+                yield return null;
+            probe.Elapsed = scoreAt - startAt;
+            long code = req.responseCode;
+            if (code == 206)
             {
-                probe.Ok = true;
-                probe.RangeOk = true;
-                probe.Total = rangeTotal;
+                long rangeStart, rangeTotal;
+                if (ParseContentRange(
+                        req.GetResponseHeader("Content-Range"),
+                        out rangeStart, out rangeTotal)
+                    && rangeStart == 0
+                    && rangeTotal >= UpdatePkgMinBytes
+                    && rangeTotal <= UpdatePkgMaxBytes)
+                {
+                    probe.Ok = true;
+                    probe.RangeOk = true;
+                    probe.Total = rangeTotal;
+                }
             }
+            else if (code == 200)
+            {
+                long contentLength;
+                if (long.TryParse(
+                        req.GetResponseHeader("Content-Length"),
+                        out contentLength)
+                    && contentLength >= UpdatePkgMinBytes
+                    && contentLength <= UpdatePkgMaxBytes)
+                    probe.Total = contentLength;
+                // 200 且确实中止了整包传输也算测通，但不支持续传；
+                // 总大小不在包大小区间内的源不算测通（错文件/错误页）
+                probe.Ok = (op.isDone || earlyAbort)
+                    && probe.Total > 0;
+                probe.RangeOk = false;
+            }
+            probe.Etag = NormalizeEtag(req.GetResponseHeader("ETag"));
+            req.Dispose();
+            probe.Done = true;
         }
-        else if (code == 200)
-        {
-            long contentLength;
-            if (long.TryParse(
-                    req.GetResponseHeader("Content-Length"),
-                    out contentLength) && contentLength > 0)
-                probe.Total = contentLength;
-            // 200 且确实中止了整包传输也算测通，但不支持续传
-            probe.Ok = op.isDone || earlyAbort;
-            probe.RangeOk = false;
-        }
-        string etag = req.GetResponseHeader("ETag");
-        probe.Etag = string.IsNullOrEmpty(etag) ? "" : etag.Trim();
-        req.Dispose();
-        probe.Done = true;
+        finally { probe.Done = true; }
     }
 
     private IEnumerator UpdateDownloadRoutine(string primary,
         string path)
     {
-        updateDownloading = true;
-        // 源序（测速失败时兜底序）：IP > 域名 > 下发直链 >
-        // ghfast 镜像。所有源都带目标版本号，绝不用无版本号
-        // 路径（服务器无版本号路径是旧版包，下到会装回旧版）。
-        string ext = Application.platform ==
-            RuntimePlatform.Android ? ".apk" : ".ipa";
-        var sourceList = new List<string>();
-        string ipUrl = "http://42.194.194.77:8989/download/"
-            + updateTag + "/YiQiLaiGuanDan" + ext;
-        string serverUrl = "https://qian.baqian.space/download/"
-            + updateTag + "/YiQiLaiGuanDan" + ext;
-        sourceList.Add(ipUrl);
-        if (!sourceList.Contains(serverUrl))
-            sourceList.Add(serverUrl);
-        if (!string.IsNullOrEmpty(primary)
-            && !sourceList.Contains(primary))
-            sourceList.Add(primary);
-        if (!string.IsNullOrEmpty(primary)
-            && primary.StartsWith("https://github.com/"))
-            sourceList.Add("https://ghfast.top/" + primary);
-
-        long metaTotal;
-        string metaEtag, metaHost;
-        long resumeOffset = UpdateResumeOffset(path,
-            out metaTotal, out metaEtag, out metaHost);
-        updateDlProgress = metaTotal > 0
-            ? Mathf.Clamp01((float)resumeOffset / metaTotal) : 0f;
-        updateDlStatus = resumeOffset > 0
-            ? "正在测速选源，稍后继续下载…"
-            : "正在测速选源…";
-        BuildUpdatePrompt();
-
-        // 并行测速，整体限时（单源 3 秒 + 0.5 秒收尾）
-        var probes = new List<UpdateSourceProbe>();
-        for (int i = 0; i < sourceList.Count; i++)
+        // try/finally 防卡死：协程中途抛异常也不能让
+        // updateDownloading 永远为 true（按钮变取消、再也
+        // 下不了）；异常时给出可重试状态，.part 保留续传
+        bool dlFinished = false;
+        try
         {
-            var probe = new UpdateSourceProbe
+            updateDownloading = true;
+            // 源序（测速失败时兜底序）：IP > 域名 > 下发直链 >
+            // ghfast 镜像。所有源都带目标版本号，绝不用无版本号
+            // 路径（服务器无版本号路径是旧版包，下到会装回旧版）。
+            string ext = Application.platform ==
+                RuntimePlatform.Android ? ".apk" : ".ipa";
+            var sourceList = new List<string>();
+            string ipUrl = "http://42.194.194.77:8989/download/"
+                + updateTag + "/YiQiLaiGuanDan" + ext;
+            string serverUrl = "https://qian.baqian.space/download/"
+                + updateTag + "/YiQiLaiGuanDan" + ext;
+            sourceList.Add(ipUrl);
+            if (!sourceList.Contains(serverUrl))
+                sourceList.Add(serverUrl);
+            if (!string.IsNullOrEmpty(primary)
+                && !sourceList.Contains(primary))
+                sourceList.Add(primary);
+            if (!string.IsNullOrEmpty(primary)
+                && primary.StartsWith("https://github.com/"))
+                sourceList.Add("https://ghfast.top/" + primary);
+
+            long metaTotal;
+            string metaEtag, metaHost;
+            long resumeOffset = UpdateResumeOffset(path,
+                out metaTotal, out metaEtag, out metaHost);
+            updateDlProgress = metaTotal > 0
+                ? Mathf.Clamp01((float)resumeOffset / metaTotal) : 0f;
+            updateDlStatus = resumeOffset > 0
+                ? "正在测速选源，稍后继续下载…"
+                : "正在测速选源…";
+            BuildUpdatePrompt();
+
+            // 并行测速，整体限时（单源 3 秒 + 0.5 秒收尾）
+            var probes = new List<UpdateSourceProbe>();
+            for (int i = 0; i < sourceList.Count; i++)
             {
-                Url = sourceList[i],
-                Order = i,
-            };
-            probes.Add(probe);
-            StartCoroutine(UpdateProbeRoutine(probe));
-        }
-        float probeStart = Time.realtimeSinceStartup;
-        while (Time.realtimeSinceStartup - probeStart
-                < UpdateProbeTimeout + 0.5f)
-        {
-            bool allDone = true;
-            foreach (var probe in probes)
-                if (!probe.Done) { allDone = false; break; }
-            if (allDone) break;
-            yield return null;
-        }
-
-        // 定预期总大小：续传时以元数据为准，否则取原序最靠
-        // 前的测通源（IP 优先）。与预期不一致的源排除（文件
-        // 不一致，续上会拼坏）；续传时若没有任何测通源与元
-        // 数据总大小一致，说明包已换版，丢弃 .part 整包重下。
-        long expectedTotal = metaTotal;
-        if (expectedTotal <= 0)
-        {
-            foreach (var probe in probes)
-            {
-                if (probe.Ok && probe.Total > 0)
+                var probe = new UpdateSourceProbe
                 {
-                    expectedTotal = probe.Total;
-                    break;
-                }
+                    Url = sourceList[i],
+                    Order = i,
+                };
+                probes.Add(probe);
+                StartCoroutine(UpdateProbeRoutine(probe));
             }
-        }
-        if (resumeOffset > 0 && expectedTotal > 0)
-        {
-            bool anyMatch = false;
-            bool anyOk = false;
-            foreach (var probe in probes)
+            float probeStart = Time.realtimeSinceStartup;
+            while (!updateDlCancel
+                && Time.realtimeSinceStartup - probeStart
+                    < UpdateProbeTimeout + 0.5f)
             {
-                if (!probe.Ok || probe.Total <= 0) continue;
-                anyOk = true;
-                if (probe.Total == expectedTotal) anyMatch = true;
+                bool allDone = true;
+                foreach (var probe in probes)
+                    if (!probe.Done) { allDone = false; break; }
+                if (allDone) break;
+                yield return null;
             }
-            if (anyOk && !anyMatch)
+
+            // 定预期总大小：续传时以元数据为准，否则取原序最靠
+            // 前的测通源（IP 优先）。与预期不一致的源排除（文件
+            // 不一致，续上会拼坏）；续传时若没有任何测通源与元
+            // 数据总大小一致，说明包已换版，丢弃 .part 整包重下。
+            long expectedTotal = metaTotal;
+            if (expectedTotal <= 0)
             {
-                DiscardUpdatePart(path);
-                resumeOffset = 0;
-                metaTotal = -1;
-                metaEtag = "";
-                metaHost = "";
-                expectedTotal = -1;
                 foreach (var probe in probes)
                 {
                     if (probe.Ok && probe.Total > 0)
@@ -2258,245 +2416,342 @@ public partial class Main
                     }
                 }
             }
-        }
-        // 同主机 ETag 变了 = 同版本包被替换，丢弃 .part 重下
-        // （跨主机 ETag 格式不同，不拿来比）
-        if (resumeOffset > 0 && metaEtag.Length > 0
-            && metaHost.Length > 0)
-        {
-            foreach (var probe in probes)
+            if (resumeOffset > 0 && expectedTotal > 0)
             {
-                if (probe.Ok && probe.Etag.Length > 0
-                    && UpdateUrlHost(probe.Url) == metaHost
-                    && probe.Etag != metaEtag)
+                bool anyMatch = false;
+                bool anyOk = false;
+                foreach (var probe in probes)
+                {
+                    if (!probe.Ok || probe.Total <= 0) continue;
+                    anyOk = true;
+                    if (probe.Total == expectedTotal) anyMatch = true;
+                }
+                if (anyOk && !anyMatch)
                 {
                     DiscardUpdatePart(path);
                     resumeOffset = 0;
+                    metaTotal = -1;
                     metaEtag = "";
                     metaHost = "";
-                    break;
-                }
-            }
-        }
-        foreach (var probe in probes)
-        {
-            if (probe.Ok && expectedTotal > 0
-                && probe.Total > 0 && probe.Total != expectedTotal)
-                probe.Ok = false; // 大小不一致源不参与下载
-        }
-
-        // 排序：测通优先；续传时支持 Range 优先（不支持的
-        // 源续不上）；其后按测速耗时，耗时接近按原序。
-        bool resuming = resumeOffset > 0;
-        probes.Sort((a, b) =>
-        {
-            if (a.Ok != b.Ok) return a.Ok ? -1 : 1;
-            if (resuming && a.RangeOk != b.RangeOk)
-                return a.RangeOk ? -1 : 1;
-            if (a.Ok && Mathf.Abs(a.Elapsed - b.Elapsed) > 0.05f)
-                return a.Elapsed < b.Elapsed ? -1 : 1;
-            return a.Order.CompareTo(b.Order);
-        });
-
-        bool ok = false;
-        bool freshRetried = false;
-        string partPath = UpdatePartPath(path);
-        for (int i = 0; i < probes.Count && !ok; i++)
-        {
-            var probe = probes[i];
-            long offset = UpdateFileLength(partPath);
-            if (expectedTotal > 0 && offset > expectedTotal)
-            {
-                DiscardUpdatePart(path);
-                offset = 0;
-            }
-            // 续传时跳过不支持 Range 的源（保留 .part 等能
-            // 续的源/下次重试，不为它整包重下）
-            if (offset > 0 && probe.Ok && !probe.RangeOk)
-                continue;
-            // 预期总大小只在未知时采纳本源的（大小不一致源
-            // 已排除，兜底尝试它也不能改预期拼坏 .part）
-            if (expectedTotal <= 0 && probe.Total > 0)
-                expectedTotal = probe.Total;
-            string host = UpdateUrlHost(probe.Url);
-            SaveUpdateDownloadMeta(expectedTotal, probe.Etag,
-                host, offset);
-            updateDlProgress = expectedTotal > 0
-                ? Mathf.Clamp01((float)offset / expectedTotal)
-                : -1f;
-            updateDlStatus = offset > 0
-                ? "继续下载… " + (offset / 1048576f)
-                    .ToString("0.0") + " MB 起"
-                : (i == 0 ? "正在下载…" : "换个源继续下载…");
-            BuildUpdatePrompt();
-
-            var handler = new UpdateDownloadHandler(partPath,
-                offset);
-            var req = UnityWebRequest.Get(probe.Url);
-            req.downloadHandler = handler;
-            if (offset > 0)
-                req.SetRequestHeader("Range",
-                    "bytes=" + offset + "-");
-            ApplyUpdateRequestHeaders(req,
-                IsHaydenServerUrl(probe.Url));
-            var op = req.SendWebRequest();
-            long lastReceived = 0;
-            float lastChange = Time.realtimeSinceStartup;
-            float lastUi = 0f;
-            float lastMetaSave = Time.realtimeSinceStartup;
-            bool headerChecked = false;
-            bool badResponse = false; // 忽略 Range/范围不符
-            while (!op.isDone)
-            {
-                long received = handler.Received;
-                if (offset + received
-                    > UpdatePkgMaxBytes
-                    || (expectedTotal > 0
-                        && offset + received > expectedTotal))
-                {
-                    req.Abort(); // 超总大小，防塞满磁盘/拼坏
-                    break;
-                }
-                if (!headerChecked && req.responseCode > 0)
-                {
-                    headerChecked = true;
-                    long code = req.responseCode;
-                    if (offset > 0 && code != 206)
+                    expectedTotal = -1;
+                    foreach (var probe in probes)
                     {
-                        // 源忽略 Range 回整包：中止并回滚，
-                        // .part 保持续传起点不被错位数据污染
-                        badResponse = true;
-                        req.Abort();
+                        if (probe.Ok && probe.Total > 0)
+                        {
+                            expectedTotal = probe.Total;
+                            break;
+                        }
+                    }
+                }
+            }
+            // 同主机 ETag 变了 = 同版本包被替换，丢弃 .part 重下
+            // （跨主机 ETag 格式不同，不拿来比）
+            if (resumeOffset > 0 && metaEtag.Length > 0
+                && metaHost.Length > 0)
+            {
+                foreach (var probe in probes)
+                {
+                    if (probe.Ok && probe.Etag.Length > 0
+                        && UpdateUrlHost(probe.Url) == metaHost
+                        && probe.Etag != metaEtag)
+                    {
+                        DiscardUpdatePart(path);
+                        resumeOffset = 0;
+                        metaEtag = "";
+                        metaHost = "";
                         break;
                     }
-                    if (code == 206)
+                }
+            }
+            foreach (var probe in probes)
+            {
+                if (probe.Ok && expectedTotal > 0
+                    && probe.Total > 0 && probe.Total != expectedTotal)
+                    probe.Ok = false; // 大小不一致源不参与下载
+            }
+
+            // 排序：测通优先；续传时支持 Range 优先（不支持的
+            // 源续不上）；其后按测速耗时，耗时接近按原序。
+            bool resuming = resumeOffset > 0;
+            probes.Sort((a, b) =>
+            {
+                if (a.Ok != b.Ok) return a.Ok ? -1 : 1;
+                if (resuming && a.RangeOk != b.RangeOk)
+                    return a.RangeOk ? -1 : 1;
+                if (a.Ok && Mathf.Abs(a.Elapsed - b.Elapsed) > 0.15f)
+                    return a.Elapsed < b.Elapsed ? -1 : 1;
+                return a.Order.CompareTo(b.Order);
+            });
+
+            bool ok = false;
+            bool freshRetried = false;
+            string partPath = UpdatePartPath(path);
+            for (int i = 0; i < probes.Count && !ok
+                    && !updateDlCancel; i++)
+            {
+                var probe = probes[i];
+                long offset = UpdateFileLength(partPath);
+                if (expectedTotal > 0 && offset > expectedTotal)
+                {
+                    DiscardUpdatePart(path);
+                    offset = 0;
+                }
+                // 续传时跳过不支持 Range 的源（保留 .part 等能
+                // 续的源/下次重试，不为它整包重下）
+                if (offset > 0 && probe.Ok && !probe.RangeOk)
+                    continue;
+                // 预期总大小只在未知时采纳本源的（大小不一致源
+                // 已排除，兜底尝试它也不能改预期拼坏 .part）
+                if (expectedTotal <= 0 && probe.Total > 0)
+                    expectedTotal = probe.Total;
+                string host = UpdateUrlHost(probe.Url);
+                // 元数据不在请求发出前覆盖：本源若连不上/回错，
+                // 旧元数据（ETag 守卫）必须原样保留给 .part；
+                // 等响应头校验通过后再落盘（见 headerChecked）
+                updateDlProgress = expectedTotal > 0
+                    ? Mathf.Clamp01((float)offset / expectedTotal)
+                    : -1f;
+                updateDlStatus = offset > 0
+                    ? "继续下载… " + (offset / 1048576f)
+                        .ToString("0.0") + " MB 起"
+                    : (i == 0 ? "正在下载…" : "换个源继续下载…");
+                BuildUpdatePrompt();
+
+                var handler = new UpdateDownloadHandler(partPath,
+                    offset);
+                handler.LimitBytes = (expectedTotal > 0
+                    ? expectedTotal : UpdatePkgMaxBytes) - offset;
+                var req = UnityWebRequest.Get(probe.Url);
+                req.downloadHandler = handler;
+                if (offset > 0)
+                    req.SetRequestHeader("Range",
+                        "bytes=" + offset + "-");
+                ApplyUpdateRequestHeaders(req,
+                    IsHaydenServerUrl(probe.Url));
+                var op = req.SendWebRequest();
+                long lastReceived = 0;
+                float lastChange = Time.realtimeSinceStartup;
+                float lastUi = 0f;
+                float lastMetaSave = Time.realtimeSinceStartup;
+                bool headerChecked = false;
+                bool headerVerified = false; // 响应头校验通过才存元数据
+                string responseEtag = "";
+                bool badResponse = false; // 忽略 Range/范围不符
+                float dripStart = Time.realtimeSinceStartup;
+                long dripBytes = 0;
+                while (!op.isDone)
+                {
+                    if (updateDlCancel)
                     {
-                        long rangeStart, rangeTotal;
-                        if (ParseContentRange(
-                                req.GetResponseHeader(
-                                    "Content-Range"),
-                                out rangeStart, out rangeTotal)
-                            && (rangeStart != offset
-                                || (expectedTotal > 0
-                                    && rangeTotal
-                                        != expectedTotal)))
+                        req.Abort(); // 用户取消：保留 .part 可续
+                        break;
+                    }
+                    long received = handler.Received;
+                    // 慢速滴流判死：15 秒窗口收到不足 48KB
+                    // （约 3.2KB/s，正常源再慢也不至于）判定
+                    // 半死连接，换源续传，不无限等
+                    if (Time.realtimeSinceStartup - dripStart >= 15f)
+                    {
+                        if (received - dripBytes < 49152
+                            && !(expectedTotal > 0
+                                && offset + received >= expectedTotal))
                         {
+                            req.Abort();
+                            break;
+                        }
+                        dripStart = Time.realtimeSinceStartup;
+                        dripBytes = received;
+                    }
+                    if (offset + received
+                        > UpdatePkgMaxBytes
+                        || (expectedTotal > 0
+                            && offset + received > expectedTotal))
+                    {
+                        req.Abort(); // 超总大小，防塞满磁盘/拼坏
+                        break;
+                    }
+                    if (!headerChecked && req.responseCode > 0)
+                    {
+                        headerChecked = true;
+                        long code = req.responseCode;
+                        if (offset > 0 && code != 206)
+                        {
+                            // 源忽略 Range 回整包：中止并回滚，
+                            // .part 保持续传起点不被错位数据污染
                             badResponse = true;
                             req.Abort();
                             break;
                         }
-                        if (expectedTotal <= 0
-                            && rangeTotal > 0)
-                            expectedTotal = rangeTotal;
+                        if (code == 206)
+                        {
+                            long rangeStart, rangeTotal;
+                            if (ParseContentRange(
+                                    req.GetResponseHeader(
+                                        "Content-Range"),
+                                    out rangeStart, out rangeTotal)
+                                && (rangeStart != offset
+                                    || (expectedTotal > 0
+                                        && rangeTotal
+                                            != expectedTotal)))
+                            {
+                                badResponse = true;
+                                req.Abort();
+                                break;
+                            }
+                            if (expectedTotal <= 0
+                                && rangeTotal >= UpdatePkgMinBytes
+                                && rangeTotal <= UpdatePkgMaxBytes)
+                            {
+                                expectedTotal = rangeTotal;
+                                handler.LimitBytes =
+                                    expectedTotal - offset;
+                            }
+                        }
+                        if (!badResponse
+                            && (code == 200 || code == 206))
+                        {
+                            // 响应头可信后才覆盖续传元数据，ETag
+                            // 以实际响应为准（测速探针的作兜底）
+                            headerVerified = true;
+                            responseEtag = NormalizeEtag(
+                                req.GetResponseHeader("ETag"));
+                            if (responseEtag.Length == 0)
+                                responseEtag = probe.Etag;
+                            SaveUpdateDownloadMeta(expectedTotal,
+                                responseEtag, host,
+                                offset + handler.Received);
+                        }
                     }
-                }
-                if (received != lastReceived)
-                {
-                    lastReceived = received;
-                    lastChange = Time.realtimeSinceStartup;
-                }
-                else if (Time.realtimeSinceStartup - lastChange
-                    > UpdateStallTimeout)
-                {
-                    req.Abort(); // 25 秒没数据，判定卡死换源
-                    break;
-                }
-                long have = offset + received;
-                updateDlProgress = expectedTotal > 0
-                    ? Mathf.Clamp01((float)have / expectedTotal)
-                    : -1f;
-                if (Time.realtimeSinceStartup - lastUi > 0.25f)
-                {
-                    lastUi = Time.realtimeSinceStartup;
-                    if (expectedTotal > 0)
+                    if (received != lastReceived)
                     {
-                        int pct = Mathf.RoundToInt(
-                            Mathf.Clamp01(updateDlProgress)
-                                * 100f);
-                        updateDlStatus = "正在下载… " + pct
-                            + "%（" + (have / 1048576f)
-                                .ToString("0.0") + " / "
-                            + (expectedTotal / 1048576f)
-                                .ToString("0.0") + " MB）";
+                        lastReceived = received;
+                        lastChange = Time.realtimeSinceStartup;
                     }
-                    else
+                    else if (Time.realtimeSinceStartup - lastChange
+                        > UpdateStallTimeout)
                     {
-                        updateDlStatus = "正在下载… "
-                            + (have / 1048576f).ToString("0.0")
-                            + " MB";
+                        req.Abort(); // 25 秒没数据，判定卡死换源
+                        break;
                     }
-                    RefreshUpdateDownloadUi();
+                    long have = offset + received;
+                    updateDlProgress = expectedTotal > 0
+                        ? Mathf.Clamp01((float)have / expectedTotal)
+                        : -1f;
+                    if (Time.realtimeSinceStartup - lastUi > 0.25f)
+                    {
+                        lastUi = Time.realtimeSinceStartup;
+                        if (expectedTotal > 0)
+                        {
+                            int pct = Mathf.RoundToInt(
+                                Mathf.Clamp01(updateDlProgress)
+                                    * 100f);
+                            updateDlStatus = "正在下载… " + pct
+                                + "%（" + (have / 1048576f)
+                                    .ToString("0.0") + " / "
+                                + (expectedTotal / 1048576f)
+                                    .ToString("0.0") + " MB）";
+                        }
+                        else
+                        {
+                            updateDlStatus = "正在下载… "
+                                + (have / 1048576f).ToString("0.0")
+                                + " MB";
+                        }
+                        RefreshUpdateDownloadUi();
+                    }
+                    if (headerVerified
+                        && Time.realtimeSinceStartup - lastMetaSave
+                            > 2f)
+                    {
+                        lastMetaSave = Time.realtimeSinceStartup;
+                        handler.FlushPart();
+                        SaveUpdateDownloadMeta(expectedTotal,
+                            responseEtag, host, have);
+                    }
+                    yield return null;
                 }
-                if (Time.realtimeSinceStartup - lastMetaSave
-                    > 2f)
-                {
-                    lastMetaSave = Time.realtimeSinceStartup;
-                    handler.FlushPart();
-                    SaveUpdateDownloadMeta(expectedTotal,
-                        probe.Etag, host, have);
-                }
-                yield return null;
-            }
-            float wait = Time.realtimeSinceStartup + 1f;
-            while (!op.isDone
-                && Time.realtimeSinceStartup < wait)
-                yield return null;
-            long responseCode = req.responseCode;
-            bool reqOk = op.isDone
-                && req.result == UnityWebRequest.Result.Success;
-            if (badResponse) handler.TruncateTo(offset);
-            handler.ClosePart();
-            req.Dispose();
+                float wait = Time.realtimeSinceStartup + 1f;
+                while (!op.isDone
+                    && Time.realtimeSinceStartup < wait)
+                    yield return null;
+                long responseCode = req.responseCode;
+                bool reqOk = op.isDone
+                    && req.result == UnityWebRequest.Result.Success;
+                if (badResponse) handler.TruncateTo(offset);
+                handler.ClosePart();
+                req.Dispose();
 
-            long partLen = UpdateFileLength(partPath);
-            SaveUpdateDownloadMeta(expectedTotal, probe.Etag,
-                host, partLen);
-            bool complete = expectedTotal > 0
-                && partLen == expectedTotal
-                && (reqOk || responseCode == 416);
-            if (!complete && reqOk && expectedTotal <= 0)
-                complete = true; // 无总大小信息，以请求成功为准
-            if (complete)
-            {
-                if (ValidateUpdatePackage(partPath)
-                    && MoveUpdatePartToFinal(path))
+                long partLen = UpdateFileLength(partPath);
+                // 只有真正下到数据（或响应头已验）才更新元数据；
+                // 本源一字节没下就失败时保留旧 ETag 守卫
+                if (headerVerified || partLen > offset)
+                    SaveUpdateDownloadMeta(expectedTotal,
+                        responseEtag.Length > 0
+                            ? responseEtag : probe.Etag,
+                        host, partLen);
+                bool complete = expectedTotal > 0
+                    && partLen == expectedTotal
+                    && (reqOk || responseCode == 416);
+                if (!complete && reqOk && expectedTotal <= 0)
+                    complete = true; // 无总大小信息，以请求成功为准
+                if (complete)
                 {
-                    ok = true;
+                    if (ValidateUpdatePackage(partPath)
+                        && MoveUpdatePartToFinal(path))
+                    {
+                        ok = true;
+                        break;
+                    }
+                    // 下完整但校验失败（拼坏/包被换）：删包整包
+                    // 重下一次，再失败就报错，不无限循环
+                    DiscardUpdatePart(path);
+                    expectedTotal = probe.Total > 0
+                        ? probe.Total : -1;
+                    if (!freshRetried)
+                    {
+                        freshRetried = true;
+                        i = -1;
+                        continue;
+                    }
                     break;
                 }
-                // 下完整但校验失败（拼坏/包被换）：删包整包
-                // 重下一次，再失败就报错，不无限循环
-                DiscardUpdatePart(path);
-                expectedTotal = probe.Total > 0
-                    ? probe.Total : -1;
-                if (!freshRetried)
-                {
-                    freshRetried = true;
-                    i = -1;
-                    continue;
-                }
-                break;
+                // 失败/中断/提前断开：保留 .part，换源续传
             }
-            // 失败/中断/提前断开：保留 .part，换源续传
+            updateDownloading = false;
+            if (ok)
+            {
+                updateDlProgress = 1f;
+                FinishUpdateDownload(path);
+            }
+            else
+            {
+                long partLen = UpdateFileLength(partPath);
+                updateDlProgress = expectedTotal > 0
+                    ? Mathf.Clamp01((float)partLen / expectedTotal)
+                    : 0f;
+                updateDlStatus = updateDlCancel
+                    ? "已取消下载" + (partLen > 0
+                        ? "，已保存 " + (partLen / 1048576f)
+                            .ToString("0.0")
+                            + " MB，点下载更新可继续" : "")
+                    : partLen > 0
+                    ? "下载中断，已保存 " + (partLen / 1048576f)
+                        .ToString("0.0")
+                        + " MB，点下载更新可继续"
+                    : "下载失败，检查网络后重试，或用手动下载";
+                BuildUpdatePrompt();
+            }
+            dlFinished = true;
         }
-        updateDownloading = false;
-        if (ok)
+        finally
         {
-            updateDlProgress = 1f;
-            FinishUpdateDownload(path);
-        }
-        else
-        {
-            long partLen = UpdateFileLength(partPath);
-            updateDlProgress = expectedTotal > 0
-                ? Mathf.Clamp01((float)partLen / expectedTotal)
-                : 0f;
-            updateDlStatus = partLen > 0
-                ? "下载中断，已保存 " + (partLen / 1048576f)
-                    .ToString("0.0")
-                    + " MB，点下载更新可继续"
-                : "下载失败，检查网络后重试，或用手动下载";
-            BuildUpdatePrompt();
+            updateDownloading = false;
+            if (!dlFinished)
+            {
+                updateDlStatus = "下载出错，检查网络后重试，" +
+                    "或用手动下载";
+                if (updateShow) BuildUpdatePrompt();
+            }
         }
     }
 
@@ -2598,7 +2853,10 @@ public partial class Main
                        "com.qianboss1337.yiqilaiguandan.unity.GuandanFileProvider"))
             using (var uri = provider.CallStatic<AndroidJavaObject>(
                        "getUriForFile", activity,
-                       Application.identifier + ".fileprovider", file))
+                       // 与 AndroidPostProcess 写死的 authority
+                       // 逐字一致，不靠 Application.identifier 拼
+                       "com.qianboss1337.yiqilaiguandan.unity"
+                           + ".fileprovider", file))
             using (var intent = new AndroidJavaObject(
                        "android.content.Intent",
                        "android.intent.action.VIEW"))
@@ -2931,12 +3189,21 @@ public partial class Main
                 OpenExternalUrl(url);
             });
         ExtrasBtn(root,
-            updateDownloading ? "下载中…" : "下载更新",
+            updateDownloading
+                ? (updateDlCancel ? "取消中…" : "取消下载")
+                : "下载更新",
             pcx + bw + 14f, by, bw, bh,
             true, 17, () =>
             {
                 ClickHaptic();
-                StartUpdateDownload();
+                if (updateDownloading)
+                {
+                    // 取消只置标志，协程中止请求后保留 .part
+                    updateDlCancel = true;
+                    updateDlStatus = "正在取消…";
+                    BuildUpdatePrompt();
+                }
+                else StartUpdateDownload();
             });
         ApplyUpdatePromptAnim();
     }
@@ -3265,18 +3532,6 @@ public partial class Main
             ContentDy(ctx, cy), size, color);
     }
 
-    private void ContentEmoji(ExtrasScrollCtx ctx, string emoji,
-        float cx, float cy, float size)
-    {
-        var tex = EmojiTex(emoji);
-        if (tex == null)
-        {
-            ContentLabel(ctx, "◆", 11, GoldLight, cx, cy, 24, 18);
-            return;
-        }
-        TexImageIn(ctx.Content, tex, ContentDx(ctx, cx),
-            ContentDy(ctx, cy), size, size);
-    }
 
     // 英文按词换行（照 Godot _wrap_words），无空格长串逐字
     private List<string> WrapWordsExtras(string txt, float size,
@@ -3328,7 +3583,21 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.5", Current = true,
+            Version = "V1.6", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "在线房间内新增一键邀请，复制链接朋友点开直接进房" },
+                new[] { "•", "网页切屏或重载后自动回原房间" },
+                new[] { "•", "更新下载支持断点续传，自动选最快源" },
+                new[] { "•", "检查更新提速，国内直连更稳" },
+                new[] { "•", "在线联机页面改版，房间状态一目了然" },
+                new[] { "•", "修复延迟图标、结算弹窗、表情面板遮挡问题" },
+                new[] { "•", "优化帧率，牌桌和首页更流畅" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.5", Current = false,
             Items = new[]
             {
                 new[] { "•", "修复在线和局域网房间内「房间设置」点不开，房主改完同步全房" },
@@ -4175,9 +4444,20 @@ public partial class Main
     // 金粒子拖尾在漂浮牌之下（牌面遮住粒子，不盖在牌上）。
     // BuildHome 的 Clear(homeLayer) 会销毁这两层，引用变假 null，
     // 这里每帧自检重建并清掉已销毁的粒子引用。
+    private float fxCheckT;
     private void EnsureHomeFxLayers()
     {
         if (homeLayer == null) return;
+        // 对局中不自检/不重建雪花（homeLayer 被 Clear 后
+        // 引用为假 null，回首页再重建）；首页也节流到
+        // 0.25 秒查一次层级，不必每帧遍历漂浮牌算 sibling。
+        // 层引用已失效时不等节流，立即重建防闪烁
+        if (state != "home") return;
+        fxCheckT -= Time.deltaTime;
+        if (fxCheckT > 0f && extrasSnowLayer != null
+            && extrasParticleLayer != null)
+            return;
+        fxCheckT = 0.25f;
         if (extrasSnowLayer == null)
         {
             snowflakes.Clear();
@@ -4367,14 +4647,15 @@ public partial class Main
     private void UpdateSnow(float dt)
     {
         if (state != "home" || extrasSnowLayer == null) return;
-        // 网页版雪花降到约 30Hz 更新：100 个 Image 每帧改位置/颜色
-        // 触发整张 UI Canvas 重建，standalone 全屏画布更高、帧时越过
-        // 16.7ms 被量化到 30fps。雪下落慢，30Hz 更新肉眼无差；
-        // dt 累积后一次步进，速度不变。原生版保持每帧。
-        if (IsWebExtras())
+        // 雪花降频更新：网页版约 30Hz（100 个 Image 改位置
+        // 触发 Canvas 重建，手机浏览器帧时被量化）；原生版
+        // 上限 60Hz（120Hz 屏上 300 片雪花每帧改位置/颜色
+        // 纯浪费，雪下落慢 60Hz 肉眼无差）。dt 累积后一次
+        // 步进，速度不变。
         {
+            float interval = IsWebExtras() ? 1f / 30f : 1f / 60f;
             snowAccum += dt;
-            if (snowAccum < 1f / 30f) return;
+            if (snowAccum < interval) return;
             dt = snowAccum;
             snowAccum = 0f;
         }

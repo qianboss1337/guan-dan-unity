@@ -15,10 +15,23 @@ public class GuandanFileProvider extends ContentProvider {
     public boolean onCreate() { return true; }
     public ParcelFileDescriptor openFile(Uri uri, String mode)
             throws FileNotFoundException {
-        String name = uri.getLastPathSegment();
-        if (name == null || name.contains("/") || name.contains(".."))
+        // 只读、只开 files 目录下单个文件名：拒绝写模式、
+        // 路径分隔/穿越与符号链接逃逸
+        if (mode != null && !"r".equals(mode))
             throw new FileNotFoundException();
-        File f = new File(getContext().getFilesDir(), name);
+        String name = uri.getLastPathSegment();
+        if (name == null || name.contains("/") || name.contains("\\")
+                || name.contains(".."))
+            throw new FileNotFoundException();
+        File dir = getContext().getFilesDir();
+        File f = new File(dir, name);
+        try {
+            if (!dir.getCanonicalPath().equals(
+                    f.getCanonicalFile().getParent()))
+                throw new FileNotFoundException();
+        } catch (java.io.IOException e) {
+            throw new FileNotFoundException();
+        }
         return ParcelFileDescriptor.open(f,
             ParcelFileDescriptor.MODE_READ_ONLY);
     }

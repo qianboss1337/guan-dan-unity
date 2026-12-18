@@ -78,26 +78,45 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
         if (application == null)
             throw new FileNotFoundException(
                 "AndroidPostProcess 清单里没有 application 节点");
-        // 服务器 IP 直连 http 下载/联机，放行明文流量
-        application.SetAttribute("usesCleartextTraffic", AndroidNs,
-            "true");
-        bool hasProvider = false;
+        // 明文只放行服务器 IP：用 networkSecurityConfig 精确
+        // 放行 42.194.194.77，其余域名一律 https（不再全局
+        // usesCleartextTraffic=true）。局域网联机走原生 socket，
+        // 不受此配置影响。
+        application.RemoveAttribute("usesCleartextTraffic", AndroidNs);
+        application.SetAttribute("networkSecurityConfig", AndroidNs,
+            "@xml/network_security_config");
+        // FileProvider authority 写死应用包名，与 Main.Extras
+        // 运行时字面量逐字一致；不读清单 package 属性拼
+        // （Gradle 清单 package 可能缺失/为占位，拼错则
+        // 安装器拉起直接失败）。已有 provider 也校正 authority。
+        const string fileProviderAuthority =
+            "com.qianboss1337.yiqilaiguandan.unity.fileprovider";
+        XmlElement existingProvider = null;
         foreach (XmlNode node in application.ChildNodes)
         {
             var el = node as XmlElement;
             if (el != null && el.Name == "provider" &&
-                el.GetAttribute("authorities", AndroidNs)
-                    .EndsWith(".fileprovider"))
-                hasProvider = true;
+                el.GetAttribute("name", AndroidNs) ==
+                    "com.qianboss1337.yiqilaiguandan.unity" +
+                    ".GuandanFileProvider")
+                existingProvider = el;
         }
-        if (!hasProvider)
+        if (existingProvider != null)
         {
-            string pkg = root.GetAttribute("package");
+            existingProvider.SetAttribute("authorities", AndroidNs,
+                fileProviderAuthority);
+            existingProvider.SetAttribute("exported", AndroidNs,
+                "false");
+            existingProvider.SetAttribute("grantUriPermissions",
+                AndroidNs, "true");
+        }
+        else
+        {
             XmlElement provider = doc.CreateElement("provider");
             provider.SetAttribute("name", AndroidNs,
                 "com.qianboss1337.yiqilaiguandan.unity.GuandanFileProvider");
             provider.SetAttribute("authorities", AndroidNs,
-                pkg + ".fileprovider");
+                fileProviderAuthority);
             provider.SetAttribute("exported", AndroidNs, "false");
             provider.SetAttribute("grantUriPermissions", AndroidNs,
                 "true");
@@ -111,6 +130,16 @@ public class AndroidPostProcess : IPostGenerateGradleAndroidProject
         }
         string xmlDir = Path.Combine(path, "src/main/res/xml");
         Directory.CreateDirectory(xmlDir);
+        File.WriteAllText(
+            Path.Combine(xmlDir, "network_security_config.xml"),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<network-security-config>\n" +
+            "    <base-config cleartextTrafficPermitted=\"false\" />\n" +
+            "    <domain-config cleartextTrafficPermitted=\"true\">\n" +
+            "        <domain includeSubdomains=\"false\">" +
+            "42.194.194.77</domain>\n" +
+            "    </domain-config>\n" +
+            "</network-security-config>\n");
         File.WriteAllText(Path.Combine(xmlDir, "file_paths.xml"),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
             "<paths>\n" +

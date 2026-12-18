@@ -255,8 +255,21 @@
   var loading = document.getElementById('loading');
   // Build 文件带版本串防缓存混版（旧 index 配新 Build 或反之会
   // Script error）；发新网页版时同步改这个版本号
-  var BUILD_VER = '20261218a';
+  var BUILD_VER = '20261218b';
   var RETRY_KEY = 'guandan-load-retry';
+  // 重试只换防缓存 v 参数，保留 ?room= 等原参数（邀请链接
+  // 加载失败重试后不能丢房间号）
+  function retryUrl() {
+    try {
+      var u = new URL(location.href);
+      u.searchParams.set('v', Date.now());
+      return u.pathname + u.search + u.hash;
+    } catch (e) {
+      return location.pathname + location.search +
+        (location.search ? '&' : '?') + 'v=' + Date.now() +
+        location.hash;
+    }
+  }
   function loadFailed(msg) {
     console.error(msg);
     var retried = false;
@@ -265,8 +278,7 @@
       try { sessionStorage.setItem(RETRY_KEY, BUILD_VER); } catch (e) {}
       pct.textContent = '加载出错，正在自动重试…';
       setTimeout(function () {
-        var u = location.pathname + '?v=' + Date.now();
-        location.replace(u);
+        location.replace(retryUrl());
       }, 800);
     } else {
       pct.innerHTML = '加载失败，请点下方按钮重试<br>' +
@@ -274,7 +286,7 @@
         'style="margin-top:12px;background:#d4ad38;color:#241c05;border:0;' +
         'border-radius:999px;padding:11px 26px;font-size:16px;font-weight:800">重新加载</button>';
       document.getElementById('reload-btn').onclick = function () {
-        location.replace(location.pathname + '?v=' + Date.now());
+        location.replace(retryUrl());
       };
     }
   }
@@ -285,7 +297,7 @@
     streamingAssetsUrl: "StreamingAssets",
     companyName: "qianboss1337",
     productName: "一起来掼蛋",
-    productVersion: "V1.5",
+    productVersion: "V1.6",
     matchWebGLToCanvasSize: true,
     devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.5), // 限1.5兼顾画质帧率
     // 拦截 Unity 英文错误弹窗，改中文提示+自动重试

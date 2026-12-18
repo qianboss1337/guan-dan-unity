@@ -297,6 +297,14 @@ public partial class Main : IGuandanNetGame
         ShowToast("浏览器不让读剪贴板，请手动输房间号");
     }
 
+    // 填房间号必须同步写进输入框：BuildLanLobby 重建前会
+    // LanCaptureInputs 读旧输入框，只改 lanCodeText 会被旧空值覆盖
+    private void LanSetCodeText(string code)
+    {
+        lanCodeText = code;
+        if (lanCodeInput != null) lanCodeInput.text = code;
+    }
+
     private void LanApplyClipboardText(string text)
     {
         // 状态校验：只处理本次点粘贴的回调，且仍停留在
@@ -324,7 +332,7 @@ public partial class Main : IGuandanNetGame
                 ShowToast("剪贴板里没找到房间号，请手动输入");
                 return;
             }
-            lanCodeText = code;
+            LanSetCodeText(code);
             lanInviteCode = code;
             ShowToast("已填房间号 " + code + "，点「加入」进房");
             BuildLanLobby();
@@ -346,7 +354,7 @@ public partial class Main : IGuandanNetGame
             ShowToast("剪贴板里没找到局域网邀请，请手动输房间号");
             return;
         }
-        lanCodeText = onlyCode;
+        LanSetCodeText(onlyCode);
         ShowToast("已填房间号 " + onlyCode + "，点「加入」进房");
         BuildLanLobby();
     }
@@ -1471,7 +1479,8 @@ public partial class Main : IGuandanNetGame
         float saved = Mathf.Clamp(
             online ? lanOnlineScrollY : lanNearbyScrollY,
             0f, maxScroll);
-        contentRt.anchoredPosition = new Vector2(0f, saved);
+        contentRt.anchoredPosition = new Vector2(
+            contentRt.anchoredPosition.x, saved);
         var scroll = content.parent.GetComponent<ScrollRect>();
         scroll.onValueChanged.AddListener(v =>
         {
@@ -1498,7 +1507,7 @@ public partial class Main : IGuandanNetGame
                 : "让朋友先创建房间；第一次联机记得允许「本地网络」权限";
 #endif
             Label(content, emptyHint, 14, WithA(subBlue, 0.7f), listCx,
-                vy(viewTop + viewH / 2f + 14f), 460, 22);
+                vy(viewTop + viewH / 2f + 14f), listW - 16f, 22);
         }
         for (int i = 0; i < roomCount; i++)
         {

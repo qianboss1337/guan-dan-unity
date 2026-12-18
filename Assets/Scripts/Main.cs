@@ -1006,7 +1006,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         contentRt.anchorMax = new Vector2(0.5f, 1f);
         contentRt.pivot = new Vector2(0.5f, 1f);
         contentRt.sizeDelta = new Vector2(W, contentH);
-        contentRt.anchoredPosition = Vector2.zero;
+        // 内容宽 W 且子件用绝对坐标：视图不在屏幕中心时
+        // 横向补偿 W/2-cx，否则子件整体右偏被右边截断
+        contentRt.anchoredPosition = new Vector2(W / 2f - cx, 0f);
         var scroll = viewGo.GetComponent<ScrollRect>();
         scroll.content = contentRt;
         scroll.viewport = viewGo.GetComponent<RectTransform>();
@@ -1921,7 +1923,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float h = 40f + Mathf.Max(0, toastLines.Count - 1) * 20f;
         float w = Mathf.Clamp(textW + 58f, 120f, W - 160f);
         toastCx = W / 2f;
-        toastCy = H * 0.30f;
+        // 联机入口页标题/昵称/列表标题在上方三成处，提示条
+        // 下移到 176 不压标题；牌桌/房间页仍在对家下方
+        toastCy = overlay == "lan" && lan != null
+            && lan.State == "idle" ? 176f : H * 0.30f;
         toastW = w;
         toastH = h;
         // 层级提到所有弹窗之上（Extras 等后建层可能盖住 Toast）

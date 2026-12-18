@@ -9,7 +9,8 @@
 //    波形与 Godot 版一致）；每种 3 个 AudioSource 池轮换；Setup 后
 //    每帧预合成一种（发牌音优先），未预热先触发则当场合成并缓存。
 //  · 人物语音：Resources/VoiceData.json（4 组说话人：0=己方、1=男声1、
-//    2=男声2、3=女声；每条 [base64 MP3, 时长ms]，共 424 条）。
+//    2=男声2、3=女声；每条 [base64 MP3, 时长ms]，共 448 条，含快捷短语
+//    emote6..emote11）。
 //    懒加载 + 分帧解析（切 16 小块每帧一块，失败回退整表解析，
 //    同 sound.gd）；单条按需解码：base64 落临时文件后用
 //    UnityWebRequestMultimedia 解 MP3（Unity 无内存 MP3 解码 API），
@@ -118,6 +119,8 @@ public class GuandanSound : MonoBehaviour
                 "play_cards_tone", "pass", "error", "bomb4", "bomb_noise4",
                 "sflush", "sflush_noise", "straight", "steel", "steel_knock",
                 "pair_seq", "win", "lose", "alarm",
+                "emote0", "emote1", "emote2", "emote3",
+                "emote4", "emote5",
                 // 炸弹各张数也提前合成，避免首个大炸弹在出牌帧现合成
                 "bomb5", "bomb_noise5", "bomb6", "bomb_noise6",
                 "bomb7", "bomb_noise7", "bomb8", "bomb_noise8",
@@ -420,6 +423,16 @@ public class GuandanSound : MonoBehaviour
     /// <summary>三连对：三声节奏点亮。</summary>
     public void PairSeq() { Play("pair_seq"); }
 
+    /// <summary>快捷 emoji 音效（只音效不配语音）：0👍点赞双音、
+    /// 1😂大笑四连跳、2😡低鸣、3🎉庆祝琶音+噪声、4😭下滑、
+    /// 5🤔两声轻敲。音量跟音效设置（Play 内 SfxVol/SfxOn）。</summary>
+    public void EmoteSfx(int emoteId)
+    {
+        if (emoteId < 0 || emoteId > 5) return;
+        Play("emote" + emoteId);
+        if (emoteId == 3) Play("sflush_noise");
+    }
+
     public void Win() { Play("win"); }
     public void Lose() { Play("lose"); }
 
@@ -554,6 +567,18 @@ public class GuandanSound : MonoBehaviour
             case "alarm":
                 clip = Tone(clipName, new[] { new[] { 988.0, 0.10 }, new[] { 0.0, 0.07 },
                     new[] { 988.0, 0.10 }, new[] { 0.0, 0.07 }, new[] { 988.0, 0.13 } }, 0.26, "sine"); break;
+            case "emote0": // 👍 点赞：上行双音
+                clip = Tone(clipName, new[] { new[] { 880.0, 0.09 }, new[] { 1318.5, 0.20 } }, 0.28, "sine"); break;
+            case "emote1": // 😂 大笑：四连短跳
+                clip = Tone(clipName, new[] { new[] { 659.25, 0.07 }, new[] { 880.0, 0.07 }, new[] { 659.25, 0.07 }, new[] { 1046.5, 0.16 } }, 0.28, "sine"); break;
+            case "emote2": // 😡 生气：低频方波鸣
+                clip = Tone(clipName, new[] { new[] { 164.8, 0.16 }, new[] { 130.8, 0.24 } }, 0.30, "square_soft"); break;
+            case "emote3": // 🎉 庆祝：琶音上行（另叠 sflush_noise）
+                clip = Tone(clipName, new[] { new[] { 523.25, 0.08 }, new[] { 659.25, 0.08 }, new[] { 783.99, 0.08 }, new[] { 1046.5, 0.08 }, new[] { 1318.5, 0.24 } }, 0.30, "sine"); break;
+            case "emote4": // 😭 大哭：下滑三音
+                clip = Tone(clipName, new[] { new[] { 587.33, 0.16 }, new[] { 466.16, 0.16 }, new[] { 349.23, 0.30 } }, 0.26, "sine"); break;
+            case "emote5": // 🤔 思考：两声轻敲带停顿
+                clip = Tone(clipName, new[] { new[] { 440.0, 0.10 }, new[] { 0.0, 0.09 }, new[] { 440.0, 0.16 } }, 0.24, "sine"); break;
             case "deal_whoosh":
                 clip = Noise(clipName, 0.11, 0.13, 0.16); break;
             case "deal_land":
@@ -685,9 +710,17 @@ public class GuandanSound : MonoBehaviour
     /// 映射定格，排队期间换映射不影响已入队句。</summary>
     public void Speak(int seat, string key)
     {
-        if (!SfxOn || seat < 0 || seat > 3 || string.IsNullOrEmpty(key)) return;
+        if (seat < 0 || seat > 3) return;
+        SpeakSpeaker(_speakers[seat], key);
+    }
+
+    /// <summary>按说话人组直接播（观战短语无座位时用）。</summary>
+    public void SpeakSpeaker(int speaker, string key)
+    {
+        if (!SfxOn || speaker < 0 || speaker > 3
+            || string.IsNullOrEmpty(key)) return;
         EnsurePlayers();
-        _voiceQueue.Enqueue(new KeyValuePair<int, string>(_speakers[seat], key));
+        _voiceQueue.Enqueue(new KeyValuePair<int, string>(speaker, key));
         while (_voiceQueue.Count > VoiceQueueMax) _voiceQueue.Dequeue();
         if (_voiceState == 0) PreloadVoice(); // 只启动分帧加载，本帧不解析
         else if (_voiceState == 2) PumpVoice();

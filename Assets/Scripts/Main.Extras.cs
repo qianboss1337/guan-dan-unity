@@ -364,6 +364,94 @@ public partial class Main
             Label(parent, "◆", 13, GoldLight, c.x, c.y, 22, 20);
     }
 
+    // ------------------------------------------------------------ 透明玻璃框
+    // V1.8 更新弹窗 + 更新日志页共用（定版图
+    // update-changelog-transparent-2x2-v3-20261218）：半透明玻璃
+    // 透出首页，四框（两页 × 双主题）透明度一致，只用下面两个
+    // 常量，不许各页各调。边框/形状照设置双主题真实参数
+    // （Main.InfoPanelIn）：国风金边圆角 14 + 内细金线（内缩 5）
+    // + 四角内侧空心金环 9×9（距边 9、环比 5.8/9）；电竞霓虹
+    // 斜切 14 + Neon 发光 0.22。芯色同 InfoPanelIn（国风玉绿
+    // 渐变 / 电竞 EsportCore），只把芯 alpha 从 0.96~0.97 降到
+    // GlassCoreAlpha；边框走描边环（中心透明），不能垫实心边框
+    // 图，否则边色透过半透明芯把整框染成边色。
+    private const float GlassDimAlpha = 0.25f;  // 框外遮罩（原 0.62）
+    private const float GlassCoreAlpha = 0.40f; // 玻璃芯
+
+    private void GlassPanel(Transform parent, float cx, float cy,
+        float w, float h)
+    {
+        if (btnStyle == "esport")
+        {
+            var glow = Panel(parent, cx, cy, w + 7f, h + 7f,
+                WithA(Neon, 0.22f), true, false, 14f);
+            glow.sprite = cutSprite;
+            glow.type = Image.Type.Sliced;
+            var core = Panel(parent, cx, cy, w - 3.6f, h - 3.6f,
+                Color.white, true, false, 12f);
+            core.sprite = CutGradSprite(
+                WithA(EsportCore, GlassCoreAlpha),
+                WithA(EsportCore, GlassCoreAlpha), 12.2f);
+            core.type = Image.Type.Sliced;
+            var edge = Panel(parent, cx, cy, w, h, Neon, false);
+            edge.sprite = CutRingSprite(14f, 1.8f);
+            edge.type = Image.Type.Sliced;
+            // 定版图紫色短段：顶边靠左、底边靠右（主按钮紫
+            // 0.72,0.30,1.0 同 Btn 电竞 prominent 边色）
+            var purple = new Color(0.72f, 0.30f, 1.0f);
+            Panel(parent, cx - w / 2f + 72f, cy - h / 2f + 0.9f,
+                96f, 1.8f, purple, false);
+            Panel(parent, cx + w / 2f - 72f, cy + h / 2f - 0.9f,
+                96f, 1.8f, purple, false);
+        }
+        else
+        {
+            GradPanel(parent, cx, cy, w - 4f, h - 4f,
+                new Color(0.07f, 0.38f, 0.28f, GlassCoreAlpha),
+                new Color(0.02f, 0.20f, 0.15f, GlassCoreAlpha),
+                12f);
+            var edge = Panel(parent, cx, cy, w, h,
+                Color.Lerp(GoldLight, GoldDark, 0.35f), false);
+            edge.sprite = RoundedRingSprite(14f, 2f);
+            edge.type = Image.Type.Sliced;
+            var lineCol = new Color(0.98f, 0.82f, 0.45f, 0.55f);
+            float lw = w - 10f, lh = h - 10f;
+            Panel(parent, cx, cy - lh / 2f, lw, 1f, lineCol, false);
+            Panel(parent, cx, cy + lh / 2f, lw, 1f, lineCol, false);
+            Panel(parent, cx - lw / 2f, cy, 1f, lh, lineCol, false);
+            Panel(parent, cx + lw / 2f, cy, 1f, lh, lineCol, false);
+            var cc = new Color(0.98f, 0.82f, 0.45f, 0.9f);
+            foreach (var cpos in new[]
+            {
+                new Vector2(cx - w / 2f + 9f, cy - h / 2f + 9f),
+                new Vector2(cx + w / 2f - 9f, cy - h / 2f + 9f),
+                new Vector2(cx - w / 2f + 9f, cy + h / 2f - 9f),
+                new Vector2(cx + w / 2f - 9f, cy + h / 2f - 9f),
+            })
+            {
+                var ring = Panel(parent, cpos.x, cpos.y, 9f, 9f, cc,
+                    false);
+                ring.sprite = RingSprite(5.8f / 9f);
+                ring.type = Image.Type.Simple;
+            }
+        }
+    }
+
+    // 玻璃框内文字阴影：透出首页后保清晰。描边黑 0.62 四向
+    // + 落影黑 0.85 右下；文字 GO 有 0.5 缩放（StyleText），
+    // effectDistance 视觉值约为一半（0.75 / 1.2pt）。
+    private static Text GlassText(Text t)
+    {
+        if (t == null) return null;
+        var outline = t.gameObject.AddComponent<Outline>();
+        outline.effectColor = new Color(0f, 0f, 0f, 0.62f);
+        outline.effectDistance = new Vector2(1.5f, -1.5f);
+        var shadow = t.gameObject.AddComponent<Shadow>();
+        shadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
+        shadow.effectDistance = new Vector2(2.4f, -2.4f);
+        return t;
+    }
+
     // 面板标题头（照 Godot _panel_header：饰线 + ◆ + 24 标题 + ◆）
     private void PanelHeaderExtras(Transform parent, float px,
         float py, float pw, string title)
@@ -3184,9 +3272,10 @@ public partial class Main
                c * Mathf.Pow(t - 1f, 2f);
     }
 
-    // 新版本弹窗（照 _draw_update_prompt 5100-5155）：遮罩 0.62 +
-    // info 面板圆角 14 跟随按钮风格，标题 25、副标题 13.5、
-    // 条目 15.5 行距 27，easeOutBack 缩放 0.82→1 + 淡入 0.45s
+    // 新版本弹窗（照 _draw_update_prompt 5100-5155）：V1.8 改
+    // 透明玻璃双主题（GlassPanel，遮罩 GlassDimAlpha、芯
+    // GlassCoreAlpha，与更新日志页四框一致），标题 25、副标题
+    // 13.5、条目 15 行距 25，easeOutBack 缩放 0.82→1 + 淡入 0.45s
     private void BuildUpdatePrompt()
     {
         Clear(extrasUpdateLayer);
@@ -3207,21 +3296,24 @@ public partial class Main
         float pcy = SafeH / 2f;
         bool esport = btnStyle == "esport";
 
-        ExtrasShadow(root, pcx, pcy, pw, ph, 26f, 12f, 0.65f);
-        InfoPanelAt(root, pcx, pcy, pw, ph);
+        // 阴影降到 0.30：太重会把玻璃芯后的首页压黑
+        ExtrasShadow(root, pcx, pcy, pw, ph, 14f, 8f, 0.30f);
+        GlassPanel(root, pcx, pcy, pw, ph);
 
         Color titleC = esport ? new Color(0.55f, 0.95f, 1.0f) : GoldLight;
         Color bodyC = esport ? new Color(0.88f, 0.97f, 1.0f) : Cream;
-        Label(root, "发现新版本 " + updateTag, 25, titleC, pcx,
-            py + 40f, pw - 40f, 34);
-        Label(root, "当前版本 " + AppVersion, 13.5f,
-            WithA(bodyC, 0.8f), pcx, py + 66f, pw - 40f, 20);
+        GlassText(Label(root, "发现新版本 " + updateTag, 25, titleC,
+            pcx, py + 40f, pw - 40f, 34));
+        GlassText(Label(root, "当前版本 " + AppVersion, 13.5f,
+            WithA(bodyC, 0.95f), pcx, py + 66f, pw - 40f, 20));
 
         // 日志滚动区：标题与下载区之间独立视口，触摸拖动/滚轮
         // 上下滚动看全全部条目；状态/进度/按钮固定在视口外。
         // 视口 Image 吃射线，滚动不穿透下层、不误触按钮。
         float viewTop = py + 86f;
-        float viewBot = py + ph - 118f;
+        // 底部区（相对 py+ph）：滚动提示 -124、下载状态 -104、
+        // 进度条 -84（高 8，下沿 -80）、按钮顶 -70，逐层不重叠
+        float viewBot = py + ph - 132f;
         float viewH = Mathf.Max(60f, viewBot - viewTop);
         float viewW = pw - 36f;
         float lineH = 25f;
@@ -3282,10 +3374,10 @@ public partial class Main
         {
             float dy = -contentH / 2f + 12f + i * lineH + lineH / 2f;
             if (noteLines[i][1] == "1")
-                LabelIn(contentGo.transform, "◆", 10, titleC,
-                    -viewW / 2f + 26f, dy, 20, 18);
-            LabelInLeft(contentGo.transform, noteLines[i][0], 15f,
-                bodyC, -viewW / 2f + 42f, dy);
+                GlassText(LabelIn(contentGo.transform, "◆", 10,
+                    titleC, -viewW / 2f + 26f, dy, 20, 18));
+            GlassText(LabelInLeft(contentGo.transform,
+                noteLines[i][0], 15f, bodyC, -viewW / 2f + 42f, dy));
         }
 
         // 滚动条（可滚时显示）：轨道+滑块随滚动位置移动
@@ -3315,20 +3407,28 @@ public partial class Main
                     contentRt.anchoredPosition.y, 0f, maxScroll);
                 placeThumb();
             });
-            Label(root, "上下滑动查看全部", 11f,
-                WithA(bodyC, 0.55f), pcx, viewBot + 9f,
-                pw - 60f, 16);
+            GlassText(Label(root, "上下滑动查看全部", 11f,
+                WithA(bodyC, 0.85f), pcx, viewBot + 8f,
+                pw - 60f, 16));
         }
 
+        float bw = 150f;
+        float bh = 46f;
+        float by = py + ph - 24f - bh / 2f; // 按钮顶 py+ph-70
+
         // 下载状态行（进度/结果），平时为空；进度更新只改
-        // 文字与填充条，不重建弹窗防闪烁
-        updateDlLabel = Label(root, updateDlStatus, 14,
-            WithA(bodyC, 0.9f), pcx, py + ph - 92f, pw - 60f, 20);
-        updateDlBarW = pw - 120f;
+        // 文字与填充条，不重建弹窗防闪烁。V1.8 上移：旧进度条
+        // 中心 py+ph-72、下沿 -68，压按钮顶 -70 共 2pt；新中心
+        // -84、下沿 -80，与按钮顶留 10pt，状态行同步上移到
+        // -104（下沿 -94，与条上沿 -88 留 6pt）。
+        updateDlLabel = GlassText(Label(root, updateDlStatus, 14,
+            bodyC, pcx, py + ph - 104f, pw - 60f, 20));
+        // 条宽与三按钮行同宽（定版图条两端对齐按钮行）
+        updateDlBarW = Mathf.Min(pw - 72f, bw * 3f + 28f);
         updateDlBarX = pcx - updateDlBarW / 2f;
-        updateDlBarY = py + ph - 72f;
+        updateDlBarY = py + ph - 84f;
         Panel(root, pcx, updateDlBarY, updateDlBarW, 8f,
-            WithA(bodyC, 0.25f), true, false, 4f)
+            new Color(1f, 1f, 1f, 0.75f), true, false, 4f)
             .gameObject.SetActive(updateDownloading);
         float frac = Mathf.Clamp01(updateDlProgress);
         updateDlBarFill = Panel(root,
@@ -3338,9 +3438,6 @@ public partial class Main
         updateDlBarFill.gameObject.SetActive(
             updateDownloading && frac > 0.01f);
 
-        float bw = 150f;
-        float bh = 46f;
-        float by = py + ph - 24f - bh / 2f;
         ExtrasBtn(root, "稍后", pcx - bw - 14f, by, bw, bh,
             false, 17, () =>
             {
@@ -3380,7 +3477,7 @@ public partial class Main
     {
         if (updateDim != null)
             updateDim.color = new Color(0f, 0f, 0f,
-                PopupDimAlpha * EaseOutCubic(updateT));
+                GlassDimAlpha * EaseOutCubic(updateT));
         if (updatePromptRoot == null) return;
         float e = EaseOutBack(updateT);
         float sc = Mathf.Lerp(0.82f, 1f, e);
@@ -3524,8 +3621,11 @@ public partial class Main
             float f = extrasOverlayClosing
                 ? Mathf.Clamp01(extrasOverlayT / 0.22f)
                 : EaseOutCubic(extrasOverlayT);
-            extrasPageDim.color = new Color(0f, 0f, 0f,
-                PopupDimAlpha * f);
+            // 更新日志页透明玻璃：遮罩与更新弹窗同 GlassDimAlpha；
+            // 开源许可页保持原 PopupDimAlpha 不变
+            float dimA = extrasPageKind == "changelog"
+                ? GlassDimAlpha : PopupDimAlpha;
+            extrasPageDim.color = new Color(0f, 0f, 0f, dimA * f);
         }
         if (extrasPageRoot == null) return;
         float e = EaseOutCubic(extrasOverlayT);
@@ -3582,9 +3682,12 @@ public partial class Main
         ApplyExtrasPageAnim();
     }
 
-    // 滚动区：视口铺满面板内侧（面板内任意处可拖，照 Godot
+    // 滚动区：默认视口铺满面板内侧（面板内任意处可拖，照 Godot
     // press_kind=scroll），上下靠遮罩带裁切；内容高按 Godot
     // content_h 补视口差，保证最大滚动量一致。无惯性（Godot 1:1 跟手）
+    // clipToView=true（透明玻璃页）：视口只占 viewTop..viewBot
+    // 并直接裁切，标题/按钮区不再靠不透明遮罩带藏滚动内容，
+    // 内容高不再补视口差。
     private class ExtrasScrollCtx
     {
         public Transform Content;
@@ -3596,15 +3699,19 @@ public partial class Main
 
     private ExtrasScrollCtx MakeExtrasScroll(Transform root, float px,
         float py, float pw, float ph, float viewTop, float viewBot,
-        float contentH, float savedScroll)
+        float contentH, float savedScroll, bool clipToView = false)
     {
-        float viewH = ph - 6f;
-        float totalH = contentH + (viewH - (viewBot - viewTop));
+        float viewH = clipToView ? viewBot - viewTop : ph - 6f;
+        float totalH = clipToView
+            ? contentH
+            : contentH + (viewH - (viewBot - viewTop));
         var viewGo = new GameObject("ExtrasScrollView",
             typeof(RectTransform), typeof(Image), typeof(Mask),
             typeof(ScrollRect));
         viewGo.transform.SetParent(root, false);
-        Place(viewGo, px + pw / 2f, py + ph / 2f, pw - 6f, viewH);
+        Place(viewGo, px + pw / 2f,
+            clipToView ? (viewTop + viewBot) / 2f : py + ph / 2f,
+            pw - 6f, viewH);
         var viewImg = viewGo.GetComponent<Image>();
         viewImg.color = Color.white;
         viewImg.raycastTarget = true;
@@ -3636,7 +3743,7 @@ public partial class Main
         {
             Content = contentGo.transform,
             ViewX = px + 3f,
-            ViewTop = py + 3f,
+            ViewTop = clipToView ? viewTop : py + 3f,
             ViewW = pw - 6f,
             ContentH = totalH,
         };
@@ -3734,10 +3841,13 @@ public partial class Main
 
     // ------------------------------------------------------------ 更新日志页
     // 照 Godot _changelog_sections / _draw_changelog（5804-5919）：
-    // 面板 min(680,wp-56) × min(458,SafeH-32)（SafeH 419 时 680×387），
-    // 深蓝渐变圆角 26、金边 2.4、内框四角 ◆，大小王小牌 42 倾斜，
-    // 标题 26/副标题 13.5，版本金胶囊 14 + 条目 16 行高 34 滚动，
-    // 关闭 NavyBtn 宽 116+实测(18)
+    // 面板 min(680,wp-56) × min(458,SafeH-32)（SafeH 419 时 680×387）。
+    // V1.8 改透明玻璃双主题，框与更新弹窗同款 GlassPanel（国风
+    // 金边圆角 14 + 内细金线 + 四角空心金环 9×9 同尺寸 / 电竞
+    // 霓虹斜切 14，芯 GlassCoreAlpha、遮罩 GlassDimAlpha 四框
+    // 一致），去掉大小王牌角与四角 ◆；标题 26/副标题 13.5，
+    // 版本胶囊 14 + 条目 16 行高 34 滚动，关闭按钮宽 116+实测(18)
+    // （国风金 NavyBtn / 电竞蓝紫 ExtrasBtn 主按钮）
     private class ChangelogSection
     {
         public string Version;
@@ -3838,7 +3948,15 @@ public partial class Main
         float px = (W - pw) / 2f;
         float py = (SafeH - ph) / 2f;
         float pcx = W / 2f;
-        NavyGoldPanel(root, pcx, SafeH / 2f, pw, ph, 26f, 2.4f, true);
+        bool esport = btnStyle == "esport";
+        Color titleC = esport ? new Color(0.55f, 0.95f, 1.0f)
+                              : GoldLight;
+        Color bodyC = esport ? new Color(0.88f, 0.97f, 1.0f) : Cream;
+        ExtrasShadow(root, pcx, SafeH / 2f, pw, ph, 14f, 8f, 0.30f);
+        GlassPanel(root, pcx, SafeH / 2f, pw, ph);
+        // 透明挡板吃面板内点击，防点标题/空白穿到遮罩误关页
+        Panel(root, pcx, SafeH / 2f, pw, ph,
+            new Color(0f, 0f, 0f, 0f), true, true, 14f);
 
         float hy = py + 48f;
         float viewTop = hy + 40f;
@@ -3847,78 +3965,91 @@ public partial class Main
         foreach (var sec in ChangelogSections)
             contentH += 50f + sec.Items.Length * 34f;
         var ctx = MakeExtrasScroll(root, px, py, pw, ph, viewTop,
-            viewBot, contentH, changelogScroll);
+            viewBot, contentH, changelogScroll, true);
 
         float secY = viewTop + 12f;
         foreach (var sec in ChangelogSections)
         {
             float capW = MeasureText(sec.Version, 14f) + 24f;
             float capCx = px + 30f + capW / 2f;
-            ContentPanel(ctx, capCx, secY, capW, 22f, GoldLight,
-                true, 11f);
-            ContentGradPanel(ctx, capCx, secY, capW - 2f, 20f,
-                GoldLight, Gold, 10f);
-            ContentLabel(ctx, sec.Version, 14f,
-                new Color(0.35f, 0.20f, 0f), capCx, secY,
-                capW, 20f);
+            if (esport)
+            {
+                // 电竞蓝斜切胶囊（定版图），白字带阴影
+                var cap = ContentPanel(ctx, capCx, secY, capW, 22f,
+                    Color.white, true, 6f);
+                cap.sprite = CutGradSprite(
+                    new Color(0.05f, 0.45f, 0.95f),
+                    new Color(0.10f, 0.30f, 0.90f), 6f);
+                cap.type = Image.Type.Sliced;
+                GlassText(ContentLabel(ctx, sec.Version, 14f,
+                    Color.white, capCx, secY, capW, 20f));
+            }
+            else
+            {
+                ContentPanel(ctx, capCx, secY, capW, 22f, GoldLight,
+                    true, 11f);
+                ContentGradPanel(ctx, capCx, secY, capW - 2f, 20f,
+                    GoldLight, Gold, 10f);
+                ContentLabel(ctx, sec.Version, 14f,
+                    new Color(0.35f, 0.20f, 0f), capCx, secY,
+                    capW, 20f);
+            }
             float curX = px + 30f + capW + 8f;
             if (sec.Current)
             {
-                ContentLabelLeft(ctx, "当前版本", 12f, GoldLight,
-                    curX, secY);
+                GlassText(ContentLabelLeft(ctx, "当前版本", 12f,
+                    bodyC, curX, secY));
                 curX += MeasureText("当前版本", 12f) + 8f;
             }
             float lineEnd = px + pw - 30f;
             if (lineEnd > curX)
                 ContentPanel(ctx, (curX + lineEnd) / 2f, secY,
-                    lineEnd - curX, 1.2f, WithA(Gold, 0.55f), false);
+                    lineEnd - curX, 1.2f,
+                    WithA(esport ? Neon : Gold, 0.55f), false);
             float itemY = secY + 38f;
             foreach (var item in sec.Items)
             {
-                var dotPanel = ContentPanel(ctx, px + 40.5f, itemY,
-                    9f, 9f, GoldLight, true, 4.5f);
-                dotPanel.sprite = circleSprite;
+                if (esport)
+                {
+                    // 电竞青菱形（定版图，与更新弹窗条目同款）
+                    GlassText(ContentLabel(ctx, "◆", 10f, titleC,
+                        px + 40.5f, itemY, 20f, 18f));
+                }
+                else
+                {
+                    var dotPanel = ContentPanel(ctx, px + 40.5f,
+                        itemY, 9f, 9f, GoldLight, true, 4.5f);
+                    dotPanel.sprite = circleSprite;
+                }
                 // 长条目（V1.5）超宽时缩字号，避免顶出面板
                 float itemFont = 16f;
                 float itemW = MeasureText(item[1], itemFont);
                 if (itemW > pw - 95f)
                     itemFont *= (pw - 95f) / itemW;
-                ContentLabelLeft(ctx, item[1], itemFont, Cream,
-                    px + 57f, itemY);
+                GlassText(ContentLabelLeft(ctx, item[1], itemFont,
+                    bodyC, px + 57f, itemY));
                 itemY += 34f;
             }
             secY = itemY + 12f;
         }
 
-        // 上下遮罩裁切滚动内容（渐变与面板底一致）
-        float topBandH = viewTop - py - 3f;
-        GradPanel(root, pcx, py + 3f + topBandH / 2f, pw - 6f,
-            topBandH, NavyLight,
-            Color.Lerp(NavyLight, NavyDeep, 0.35f), 23f);
-        float botBandH = py + ph - 3f - viewBot;
-        GradPanel(root, pcx, viewBot + botBandH / 2f, pw - 6f,
-            botBandH, Color.Lerp(NavyLight, NavyDeep, 0.82f),
-            NavyDeep, 23f);
-        FrameLines(root, pcx, SafeH / 2f, pw - 12f, ph - 12f,
-            WithA(Gold, 0.45f), 1f, 20f);
-        CornerDiamonds(root, px, py, pw, ph);
-
-        foreach (int side in new[] { -1, 1 })
-        {
-            var card = CardView(root,
-                new Card(side > 0 ? "大王" : "小王", ""),
-                pcx + side * (pw / 2f - 51f), hy, 42f, true, false);
-            card.transform.localRotation =
-                Quaternion.Euler(0f, 0f, -11f * side);
-        }
-        Label(root, "更新日志", 26, GoldLight, pcx, hy - 12f,
-            pw - 160f, 34);
-        Label(root, "一起来掼蛋 · " + AppVersion, 13.5f,
-            WithA(Cream, 0.85f), pcx, hy + 14f, pw - 160f, 20);
+        // 滚动内容已由视口 clipToView 裁在 viewTop..viewBot，
+        // 不再画不透明上下遮罩带（会挡住玻璃透明），也不再有
+        // 大小王牌角/四角 ◆（框饰在 GlassPanel 内）
+        GlassText(Label(root, "更新日志", 26, titleC, pcx, hy - 12f,
+            pw - 80f, 34));
+        GlassText(Label(root, "一起来掼蛋 · " + AppVersion, 13.5f,
+            WithA(bodyC, 0.95f), pcx, hy + 14f, pw - 80f, 20));
 
         float btnW = 116f + MeasureText("关闭", 18f);
-        NavyBtn(root, "关闭", pcx, py + ph - 41f, btnW, 46f, true,
-            18f, () => { ClickHaptic(); CloseExtrasPage(); });
+        if (esport)
+            ExtrasBtn(root, "关闭", pcx, py + ph - 41f, btnW, 46f,
+                true, 18f,
+                () => { ClickHaptic(); CloseExtrasPage(); });
+        else
+            NavyBtn(root, "关闭", pcx, py + ph - 41f, btnW, 46f,
+                true, 18f,
+                () => { ClickHaptic(); CloseExtrasPage(); });
     }
 
     // ------------------------------------------------------------ 开源许可页

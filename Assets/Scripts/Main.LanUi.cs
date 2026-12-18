@@ -2927,7 +2927,7 @@ public partial class Main : IGuandanNetGame
             if ((phase == "my" || phase == "ai") && currentSeat == seat)
             {
                 aiThinkingSeat = -1;
-                aiHasPending = false;
+                aiHasPending = false; aiDecideSeq++;
                 countdown = EffectiveTurnSeconds;
                 lanTurnSeq++;
             }
@@ -2962,7 +2962,7 @@ public partial class Main : IGuandanNetGame
         if ((phase == "my" || phase == "ai") && currentSeat == seat)
         {
             aiThinkingSeat = -1;
-            aiHasPending = false;
+            aiHasPending = false; aiDecideSeq++;
             countdown = EffectiveTurnSeconds;
             lanTurnSeq++;
         }
@@ -2970,11 +2970,30 @@ public partial class Main : IGuandanNetGame
         LanNetBroadcast();
     }
 
-    // 快捷表情到达：座位走头像气泡（复用 bubble），观战/大厅走提示行
+    // 快捷表情到达：座位走头像气泡（复用 bubble），观战/大厅走提示行。
+    // 声音各端本地播（发送者也经广播回显，只响一次）：emoji
+    // 0..5 只配合成音效（音量跟音效设置），短语 6..11 配人物
+    // 语音 emote6..emote11（发送座位的说话人，音量跟语音设置；
+    // 观战发送无座位，用说话人 1）。旧端不带 id 按 text 反查。
     public void NetEmote(int seat, string name, string text,
-        bool spectator)
+        bool spectator, int emoteId)
     {
+        if (emoteId < 0 || emoteId >= GuandanLan.EmoteTexts.Length)
+            emoteId = GuandanLan.EmoteIdOf(text);
+        if (emoteId >= 0) text = GuandanLan.EmoteTexts[emoteId];
         if (string.IsNullOrEmpty(text)) return;
+        LanSyncSound();
+        if (lanSound != null && emoteId >= 0)
+        {
+            if (emoteId < 6) lanSound.EmoteSfx(emoteId);
+            else if (!spectator && seat >= 0 && seat < 4)
+            {
+                int local = netRole == "host"
+                    ? seat : (seat - netMySeat + 4) % 4;
+                lanSound.Speak(local, "emote" + emoteId);
+            }
+            else lanSound.SpeakSpeaker(1, "emote" + emoteId);
+        }
         if (!spectator && seat >= 0 && seat < 4 && lan != null)
         {
             if (state == "table" && lan.InGame && overlay != "lan")
@@ -3285,7 +3304,7 @@ public partial class Main : IGuandanNetGame
         trustee = false;
         phase = "idle";
         aiThinkingSeat = -1;
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         aiPendingCards = null;
         noBeat = false;
         selectedIds.Clear();
@@ -3864,7 +3883,10 @@ public partial class Main : IGuandanNetGame
             && bubbleText[seat].StartsWith("接风");
         if (wasJiefeng)
         {
-            LanSpeak(seat, "jiefeng");
+            // 接风台词池：接风/接住了/交给我吧（jf1/jf2），
+            // 气泡仍标「接风」认场景
+            string[] jfLines = { "jiefeng", "jf1", "jf2" };
+            LanSpeak(seat, jfLines[rng.Next(0, 3)]);
             bubble = "接风，" + bubble;
         }
         else if (wasBeat && !bombLike && rng.NextDouble() < 0.38)
@@ -3923,6 +3945,20 @@ public partial class Main : IGuandanNetGame
                 LanSpeak(mate, mateLines[rng.Next(0, 2)]);
             }
         }
+        // 对手低张警告：某家首次打到剩 1~3 张（sheng 播报后），
+        // 对方一家 70% 提醒队友「他没几张了/盯紧他」（opp1/
+        // opp2，只语音不气泡）；说话人优先上家对手（提醒下家
+        // 对手盯人），已出完则换另一对手，都出完不说。每家每局
+        // 只在跨入低张时触发一次，不重复念。
+        if (remaining >= 1 && remaining <= 3 && before > 3
+            && rng.NextDouble() < 0.7)
+        {
+            int warn = (seat + 1) % 4;
+            if (finished.Contains(warn)) warn = (seat + 3) % 4;
+            if (!finished.Contains(warn))
+                LanSpeak(warn, rng.Next(0, 2) == 0
+                    ? "opp1" : "opp2");
+        }
         // 剩 10 张警报（跨过 10 张时响一次）
         if (before > 10 && remaining <= 10 && remaining > 0
             && !lanAlarmSeats.Contains(seat))
@@ -3935,13 +3971,11 @@ public partial class Main : IGuandanNetGame
     }
 
     // DoPass 钩子：照 main.gd _do_pass 的不出台词池（同座位不连说同一句）
-    private void LanOnPass(int seat)
+    private void LanOnPass(int seat, bool cannot)
     {
         LanSyncSound();
         if (lanSound != null) lanSound.PassSound();
-        bool cannot = lastPlayInfo != null && seat < hands.Count
-            && GuandanEngine.HintList(hands[seat], lastPlayInfo,
-                roundLevel).Count == 0;
+        // cannot 由 DoPass 算好传入（V1.8 去重复 HintList）
         string[,] pool = cannot
             ? new[,]
             {
@@ -4288,6 +4322,8 @@ public partial class Main : IGuandanNetGame
         if (newDeal)
         {
             guestDealSeq = snapDealSeq;
+            allPlayedCards.Clear(); // 记牌历史随新局清（V1.8）
+            allPlayedIds.Clear();
             grouped = false;
             groupedGroups = new List<GroupColumn>();
             selectedIds.Clear();
@@ -4355,6 +4391,11 @@ public partial class Main : IGuandanNetGame
                 var cs = cardsOf(LanParseIntList(
                     LanSnapGet(tp, "cardIds")));
                 playedCards[local] = cs;
+                // 记牌历史累积（V1.8）：桌面牌按 id 去重并入，
+                // 客人提示/重连后也能记到已出大牌
+                foreach (var c in cs)
+                    if (c.Id.HasValue && allPlayedIds.Add(c.Id.Value))
+                        allPlayedCards.Add(c);
                 passFlag[local] = cs.Count == 0;
                 string tpType = GuandanJson.GetString(
                     tp, "comboType", "");
@@ -4402,7 +4443,7 @@ public partial class Main : IGuandanNetGame
         trustee = LanParseIntList(
             LanSnapGet(snap, "trusteeSeats")).Contains(r);
         // 客人永不本地调度 AI，清掉旧对局残留的待出牌防误打
-        aiHasPending = false;
+        aiHasPending = false; aiDecideSeq++;
         aiPendingCards = null;
         if (snapPhase == "playing")
             phase = currentSeat == 0 && !trustee && !IsSpectatorView ? "my" : "ai";
@@ -4884,7 +4925,7 @@ public partial class Main : IGuandanNetGame
                 {
                     int seat = currentSeat;
                     var cards = aiPendingCards;
-                    aiHasPending = false;
+                    aiHasPending = false; aiDecideSeq++;
                     if (cards == null || cards.Count == 0) DoPass(seat);
                     else DoPlay(seat, cards);
                 }

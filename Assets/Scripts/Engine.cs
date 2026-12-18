@@ -27,7 +27,8 @@
 //    （非炸弹类为 0，同花顺 5.5，天王炸 100）。非法牌 Valid=false。
 //  · context（AI/提示局势）见 AiContext：PartnerWinning、
 //    PartnerRemaining、OpponentMinRemaining；也可给 Seat + LastSeat +
-//    RemainingCounts(4) + Finished 自动推导；ThinkMs 见 Decide。
+//    RemainingCounts(4) + Finished 自动推导；SeenCards 给本局已出
+//    牌做记牌推断（V1.8，未见大牌/最大可能炸弹）；ThinkMs 见 Decide。
 //  · GDScript 返回空 Dictionary 表示「无」之处（GiftCard/BackCard/
 //    TributeTransfer.Back），C# 返回 null。
 //
@@ -126,6 +127,10 @@ public class AiContext
     public int? LastSeat = null;
     public List<int> RemainingCounts = null;
     public List<int> Finished = null;
+    // 记牌（V1.8）：本局已公开打出的全部牌（不含自己手牌，
+    // 引擎用两副牌总量减已出减自己手牌推断未见大牌/炸弹）。
+    // null = 无记牌信息，退回旧口径（保守假设大牌都在外面）。
+    public List<Card> SeenCards = null;
 }
 
 /// <summary>一笔进贡：Giver 进 Gift 给 Receiver，Receiver 还 Back（可为 null）。</summary>
@@ -237,6 +242,27 @@ public static class GuandanEngine
         public int OpponentMin;
         public int NextOpponent;
         public int ThinkMs;
+        // V1.8 增强：座位/桌面赢家/队友已走完/记牌。
+        // Seat/LastSeat 未知为 -1；PartnerFinished 由
+        // PartnerRemaining==0 或 Finished 推导。
+        public int Seat;
+        public int LastSeat;
+        public bool PartnerFinished;
+        public int FinishedCount;
+        public List<Card> SeenCards;
+    }
+
+    // 记牌推断结果（V1.8）：未见牌 = 两副牌总量 - 已出 - 自己手牌。
+    // Known=false（调用方没给 SeenCards）时按「大牌全在外面」
+    // 保守填充，相关加成自动失效、行为退回旧口径。
+    private class SeenInfo
+    {
+        public bool Known;
+        public int MaxUnseenSingle; // 未见最大单张强度
+        public int MaxUnseenPair;   // 未见最大对子强度（凑得出对才算）
+        public double BiggestBomb;  // 外面可能存在的最大炸弹威力
+        public int UnseenWild;      // 未见逢人配张数
+        public int UnseenJokers;    // 未见王总张数
     }
 
     private static readonly Dictionary<string, GroupedTiers> GroupCache =
@@ -1917,13 +1943,20 @@ public static class GuandanEngine
                 foreach (int s in new[] { (seat + 1) % 4, (seat + 3) % 4 })
                     if (!finished.Contains(s)) opp.Add(counts[s]);
                 opponentMin = opp.Count > 0 ? MinOf(opp) : 27;
-                int next = (seat + 1) % 4;
-                // 下家已出完则轮次跳过他、直达队友，不构成截胡
+                // 出牌顺序逆时针：下家 = seat+3（NextSeat），
+                // 旧代码误取 seat+1（上家），送队友守卫看错人，
+                // V1.8 更正。下家已出完则轮次跳过他、直达队友，
+                // 不构成截胡。
+                int next = (seat + 3) % 4;
                 nextOpponent = finished.Contains(next) ? 27 : counts[next];
             }
             if (context.LastSeat.HasValue)
                 partnerWinning = context.LastSeat.Value == (seat + 2) % 4;
         }
+        int seatOut = context.Seat.HasValue ? context.Seat.Value : -1;
+        List<int> finishedOut = context.Finished ?? new List<int>();
+        bool partnerFinished = partnerRemaining == 0
+            || (seatOut >= 0 && finishedOut.Contains((seatOut + 2) % 4));
         return new Ctx
         {
             PartnerWinning = partnerWinning,
@@ -1931,7 +1964,92 @@ public static class GuandanEngine
             OpponentMin = opponentMin,
             NextOpponent = nextOpponent,
             ThinkMs = context.ThinkMs,
+            Seat = seatOut,
+            LastSeat = context.LastSeat.HasValue
+                ? context.LastSeat.Value : -1,
+            PartnerFinished = partnerFinished,
+            FinishedCount = finishedOut.Count,
+            SeenCards = context.SeenCards,
         };
+    }
+
+    // 记牌推断：未见 = 总量 - 已出 - 自己手牌。
+    // 每点数共 8 张（两副×四花色），大小王各 2 张，
+    // 逢人配（红桃级牌）共 2 张。
+    private static SeenInfo AnalyzeSeen(List<ICard> hand, int level,
+        List<Card> seenCards)
+    {
+        SeenInfo info = new SeenInfo
+        {
+            Known = seenCards != null,
+            MaxUnseenSingle = 100,
+            MaxUnseenPair = 100,
+            BiggestBomb = 100.0,
+            UnseenWild = 2,
+            UnseenJokers = 4,
+        };
+        if (seenCards == null) return info;
+        int[] unseen = new int[15]; // 下标=点数 2..14
+        for (int r = 2; r < 15; r++) unseen[r] = 8;
+        int unseenSmall = 2, unseenBig = 2, unseenWild = 2;
+        foreach (ICard c in ToInternal(seenCards))
+        {
+            if (c.Joker == 1) unseenSmall--;
+            else if (c.Joker == 2) unseenBig--;
+            else
+            {
+                if (c.Rank >= 2 && c.Rank < 15) unseen[c.Rank]--;
+                if (IsWildI(c, level)) unseenWild--;
+            }
+        }
+        foreach (ICard c in hand)
+        {
+            if (c.Joker == 1) unseenSmall--;
+            else if (c.Joker == 2) unseenBig--;
+            else
+            {
+                if (c.Rank >= 2 && c.Rank < 15) unseen[c.Rank]--;
+                if (IsWildI(c, level)) unseenWild--;
+            }
+        }
+        if (unseenSmall < 0) unseenSmall = 0;
+        if (unseenBig < 0) unseenBig = 0;
+        if (unseenWild < 0) unseenWild = 0;
+        info.UnseenWild = unseenWild;
+        info.UnseenJokers = unseenSmall + unseenBig;
+        int maxSingle = 0, maxPair = 0;
+        for (int r = 2; r < 15; r++)
+        {
+            if (unseen[r] <= 0) continue;
+            int s = RankStrengthI(r, level);
+            if (s > maxSingle) maxSingle = s;
+            // 对子：同点两张，或一张+逢人配（逢人配本身是级牌，
+            // 与级牌成对强度 90 已被同点两张覆盖口径内）
+            if ((unseen[r] >= 2 || unseenWild > 0) && s > maxPair)
+                maxPair = s;
+        }
+        if (unseenSmall > 0) maxSingle = Math.Max(maxSingle, 99);
+        if (unseenBig > 0) maxSingle = 100;
+        if (unseenSmall >= 2) maxPair = Math.Max(maxPair, 99);
+        if (unseenBig >= 2) maxPair = 100;
+        info.MaxUnseenSingle = maxSingle;
+        info.MaxUnseenPair = maxPair;
+        // 外面可能的最大炸弹：某点未见张数+未见逢人配（逢人配
+        // 可补炸弹），同花顺威力 5.5 只要外面还有成顺可能就
+        // 保守计入（未见牌 ≥5 张且逢人配/同花未绝），天王炸
+        // 需四张王全在外面才可能。
+        double biggest = 0.0;
+        for (int r = 2; r < 15; r++)
+        {
+            int n = Math.Max(0, unseen[r]) + unseenWild;
+            if (n >= 4 && n > biggest) biggest = n;
+        }
+        int unseenTotal = unseenSmall + unseenBig;
+        for (int r = 2; r < 15; r++) unseenTotal += Math.Max(0, unseen[r]);
+        if (unseenTotal >= 5 && biggest < 5.5) biggest = 5.5;
+        if (unseenSmall + unseenBig >= 4) biggest = 100.0;
+        info.BiggestBomb = biggest;
+        return info;
     }
 
     private static int MinOf(List<int> xs)
@@ -1951,13 +2069,41 @@ public static class GuandanEngine
             return hand.Count > 0
                 ? new List<ICard> { hand[0] }
                 : new List<ICard>();
+        Ctx ctx = new Ctx
+        {
+            PartnerRemaining = partnerRemaining,
+            NextOpponent = nextOpponentRemaining,
+            OpponentMin = 27,
+            Seat = -1,
+            LastSeat = -1,
+            PartnerFinished = partnerRemaining == 0,
+        };
         return LeadFrom(res.Cands, res.Grouped, hand.Count, level,
-            partnerRemaining, nextOpponentRemaining);
+            ctx, AnalyzeSeen(hand, level, null), hand);
+    }
+
+    // 炸弹是否值得出（V1.8 记牌/残局/接风口径，旧门槛保留）：
+    // 对手 ≤2、自己 ≤6、桌面炸弹且对手 ≤4 照旧；新增对手剩 3
+    // 且刚出多张（再领一手可能走完）、队友已走完抢先手冲刺、
+    // 记牌确认外面没有更大的炸弹且残局时用炸弹锁局。
+    private static bool BombWorth(int handSize, ComboInfo last, Ctx ctx,
+        SeenInfo seen, double myBombPower)
+    {
+        if (ctx.OpponentMin <= 2 || handSize <= 6) return true;
+        if (last != null && last.IsBomb && ctx.OpponentMin <= 4)
+            return true;
+        if (ctx.OpponentMin <= 3 && last != null && last.Count >= 2
+            && handSize <= 14) return true;
+        if (ctx.PartnerFinished && handSize <= 10
+            && ctx.OpponentMin <= 8) return true;
+        if (seen != null && seen.Known && myBombPower > seen.BiggestBomb
+            && handSize <= 8 && ctx.OpponentMin <= 6) return true;
+        return false;
     }
 
     private static List<ICard> LeadFrom(List<Cand> allCands, GroupedTiers grouped,
-        int handSize, int level, int partnerRemaining,
-        int nextOpponentRemaining = 27)
+        int handSize, int level, Ctx ctx, SeenInfo seen,
+        List<ICard> hand)
     {
         // 领出默认连对：歧义牌钢板解释不进领出池
         List<Cand> cands = FilterLeadCandidates(allCands, level);
@@ -1968,8 +2114,8 @@ public static class GuandanEngine
         // （下家紧跟出手，会先走完或截胡；队友剩 2 下家剩 1
         // 正是此情形）。送单也不拆炸弹，与提示同口径；无不
         // 拆炸弹单张时落到普通领出。
-        if (partnerRemaining > 0 && partnerRemaining <= 2
-            && nextOpponentRemaining != 1)
+        if (ctx.PartnerRemaining > 0 && ctx.PartnerRemaining <= 2
+            && ctx.NextOpponent != 1)
         {
             List<Cand> singles = IntactCandidates(
                 cands.FindAll(c => c.Info.Type == "single"),
@@ -1977,14 +2123,73 @@ public static class GuandanEngine
             if (singles.Count > 0)
                 return BestByCost(singles, grouped, level, false).Cards;
         }
+        // 送队友抢先手（V1.8）：队友剩 3~4 张、自己还留有控制
+        // （炸弹组或记牌确认的大单）且对手不告急时，领小单让
+        // 队友上大单抢先手再出完剩余组合；无控制时照常结构领出。
+        if (ctx.PartnerRemaining >= 3 && ctx.PartnerRemaining <= 4
+            && handSize >= 7 && ctx.NextOpponent > 2
+            && ctx.OpponentMin > 2)
+        {
+            bool control = false;
+            foreach (GroupTier g in grouped.Groups)
+                if (g.Type == "bomb" || g.Type == "sflush"
+                    || g.Type == "jokerBomb") control = true;
+            if (!control && seen != null && seen.Known)
+                foreach (ICard c in hand)
+                    if (StrengthI(c, level) >= seen.MaxUnseenSingle)
+                        control = true;
+            if (control)
+            {
+                List<Cand> smallSingles = IntactCandidates(
+                    cands.FindAll(c => c.Info.Type == "single"
+                        && c.Info.MainRank <= 10),
+                    grouped, handSize);
+                if (smallSingles.Count > 0)
+                    return BestByCost(smallSingles, grouped, level,
+                        false).Cards;
+            }
+        }
         // 不拆炸弹，与提示领出同口径：非炸弹不拆组优先，其次
         // 整组炸弹，实在无候选（手牌全在炸弹类列里）才放行原池，
         // 领出不能不出牌。
         List<Cand> intact = IntactCandidates(cands, grouped, handSize);
         List<Cand> nonBomb = intact.FindAll(c => !c.Info.IsBomb);
         List<Cand> wholeBombs = intact.FindAll(c => c.Info.IsBomb);
+        // 残局先炸后小（V1.8）：只剩炸弹+1~2 张小牌时先领炸弹
+        // 抢下这一轮，再出小牌走完；小牌若是级牌/王则先出小牌
+        // 留炸弹兜底（落到普通领出）。
+        if (wholeBombs.Count > 0 && nonBomb.Count > 0
+            && grouped.Groups.Count == 2)
+        {
+            Cand bomb = BestByCost(wholeBombs, grouped, level, false);
+            int restCount = handSize - bomb.Cards.Count;
+            if (restCount >= 1 && restCount <= 2)
+            {
+                HashSet<int> bombIds = new HashSet<int>();
+                foreach (ICard c in bomb.Cards) bombIds.Add(c.Id);
+                int restMax = 0;
+                foreach (ICard c in hand)
+                    if (!bombIds.Contains(c.Id))
+                        restMax = Math.Max(restMax, StrengthI(c, level));
+                if (restMax <= 14) return bomb.Cards;
+            }
+        }
         List<Cand> pool = nonBomb.Count > 0 ? nonBomb
             : (wholeBombs.Count > 0 ? wholeBombs : cands);
+        // 不送对手走（V1.8）：对手剩 1 张不领单张、剩 2 张不领
+        // 小对子（有其他可选时）；级牌/王对子对手管不住可领。
+        if (ctx.OpponentMin == 1)
+        {
+            List<Cand> noSingle = pool.FindAll(
+                c => c.Info.Type != "single");
+            if (noSingle.Count > 0) pool = noSingle;
+        }
+        else if (ctx.OpponentMin == 2)
+        {
+            List<Cand> noSmallPair = pool.FindAll(c =>
+                !(c.Info.Type == "pair" && c.Info.MainRank < 90));
+            if (noSmallPair.Count > 0) pool = noSmallPair;
+        }
         return BestByCost(pool, grouped, level, true).Cards;
     }
 
@@ -1999,17 +2204,27 @@ public static class GuandanEngine
             partnerRemaining, nextOpponentRemaining), level));
     }
 
-    private static List<ICard> FindFollowI(List<ICard> hand, ComboInfo last, int level,
-        bool partnerWinning, int partnerRemaining, int opponentMin)
+    private static List<ICard> FindFollowI(List<ICard> hand, ComboInfo last,
+        int level, Ctx ctx)
     {
         Candidates res = CandidatesOf(hand, level);
         return FollowFrom(res.Cands, res.Grouped, hand.Count, last, level,
-            partnerWinning, partnerRemaining, opponentMin);
+            ctx, AnalyzeSeen(hand, level, ctx.SeenCards));
+    }
+
+    // 队友在本轮是否还没轮到（在我之后出手）：出牌顺序
+    // lastSeat -> +3 -> +2 -> +1，位置 = (lastSeat-seat) mod 4。
+    private static bool PartnerActsAfterMe(Ctx ctx)
+    {
+        if (ctx.Seat < 0 || ctx.LastSeat < 0) return false;
+        int partner = (ctx.Seat + 2) % 4;
+        int myPos = ((ctx.LastSeat - ctx.Seat) % 4 + 4) % 4;
+        int partnerPos = ((ctx.LastSeat - partner) % 4 + 4) % 4;
+        return partnerPos > myPos;
     }
 
     private static List<ICard> FollowFrom(List<Cand> allCands, GroupedTiers grouped,
-        int handSize, ComboInfo last, int level, bool partnerWinning,
-        int partnerRemaining, int opponentMin)
+        int handSize, ComboInfo last, int level, Ctx ctx, SeenInfo seen)
     {
         List<Cand> cands = allCands.FindAll(c => CanBeatI(c.Info, last));
         if (cands.Count == 0) return new List<ICard>();
@@ -2017,39 +2232,75 @@ public static class GuandanEngine
         if (finishing.Count > 0)
             return BestByCost(finishing, grouped, level, false).Cards;
         // 不拆炸弹，与提示跟牌同口径：拆炸弹拼的管法不进候选；
-        // 只有拆炸弹能管时，残局封堵（对手 ≤2/自己 ≤6/桌面
-        // 炸弹且对手 ≤4）才放行，否则宁可不出、保留炸弹整组。
+        // 只有拆炸弹能管时，残局封堵才放行，否则宁可不出、
+        // 保留炸弹整组（BombWorth 含 V1.8 记牌/接风口径）。
         List<Cand> intact = IntactCandidates(cands, grouped, handSize);
         if (intact.Count == 0)
         {
-            bool bombWorth = opponentMin <= 2 || handSize <= 6
-                || (last.IsBomb && opponentMin <= 4);
-            if (!bombWorth) return new List<ICard>();
+            if (!BombWorth(handSize, last, ctx, seen, 0.0))
+                return new List<ICard>();
         }
         else cands = intact;
-        if (partnerWinning)
+        if (ctx.PartnerWinning)
         {
-            if (partnerRemaining <= 10) return new List<ICard>();
-            if (handSize > 6) return new List<ICard>();
-            List<Cand> cheap = cands.FindAll(c => !c.Info.IsBomb);
+            // 队友已走完且其最后一手不大：便宜管上抢先手接风，
+            // 不让后面对手管掉队友的牌夺走领出权。
+            if (ctx.PartnerFinished && !last.IsBomb
+                && last.MainRank <= 11)
+            {
+                List<Cand> cheap0 = cands.FindAll(c => !c.Info.IsBomb
+                    && c.Info.MainRank <= 14);
+                if (cheap0.Count > 0)
+                    return BestByCost(cheap0, grouped, level, false).Cards;
+                return new List<ICard>();
+            }
+            // 队友大牌/炸弹/剩牌不多绝不压（V1.8 收紧：旧口径
+            // 队友剩 >10 且自己 ≤6 就压，经常压掉队友的先手）；
+            // 只有自己快走完、队友牌还很多、能用小牌便宜接管
+            // 时才压。
+            if (last.IsBomb || last.MainRank >= 13)
+                return new List<ICard>();
+            if (ctx.PartnerRemaining <= 12) return new List<ICard>();
+            if (handSize > 5) return new List<ICard>();
+            List<Cand> cheap = cands.FindAll(c => !c.Info.IsBomb
+                && c.Info.MainRank <= 11);
             if (cheap.Count == 0) return new List<ICard>();
             return BestByCost(cheap, grouped, level, false).Cards;
         }
+        // 对手正赢、队友还没轮到且队友剩牌少：不抬高门槛挡
+        // 队友走牌，让队友自己管（对手告急 ≤2 时照常封堵）。
+        if (ctx.PartnerRemaining > 0 && ctx.PartnerRemaining <= 4
+            && ctx.OpponentMin > 2 && last.MainRank <= 12
+            && PartnerActsAfterMe(ctx))
+            return new List<ICard>();
         List<Cand> nonBomb = cands.FindAll(c => !c.Info.IsBomb);
         if (nonBomb.Count > 0)
         {
             Cand best = BestByCost(nonBomb, grouped, level, false);
             // 桌面不大却只能甩级牌/王、自己手牌还多、对手不告急：忍住
+            // （队友已走完冲刺时不忍，抢先手优先）
             if (best.Info.MainRank >= 90 && last.MainRank < 60
-                && handSize > 10 && opponentMin > 5)
+                && handSize > 10 && ctx.OpponentMin > 5
+                && !ctx.PartnerFinished)
+                return new List<ICard>();
+            // 记牌忍住（V1.8）：最便宜的管法就是外面管不住的
+            // 大单/大对（王/级牌已出完时 A 也是），桌面又小，
+            // 留着当控制牌，不为小牌交出去。
+            if (seen != null && seen.Known && !ctx.PartnerFinished
+                && handSize > 10 && ctx.OpponentMin > 5
+                && last.MainRank <= 10
+                && ((best.Info.Type == "single"
+                        && best.Info.MainRank >= seen.MaxUnseenSingle)
+                    || (best.Info.Type == "pair"
+                        && best.Info.MainRank >= seen.MaxUnseenPair)))
                 return new List<ICard>();
             return best.Cards;
         }
-        // 只有炸弹能压：值得才炸
-        bool worth = opponentMin <= 2 || handSize <= 6
-            || (last.IsBomb && opponentMin <= 4);
-        if (!worth) return new List<ICard>();
-        return BestByCost(cands, grouped, level, false).Cards;
+        // 只有炸弹能压：值得才炸（最小的炸弹先用）
+        Cand bestBomb = BestByCost(cands, grouped, level, false);
+        if (!BombWorth(handSize, last, ctx, seen, bestBomb.Info.Power))
+            return new List<ICard>();
+        return bestBomb.Cards;
     }
 
     /// <summary>AI 跟牌（Swift AI.findFollow）：空数组 = 不出。队友正赢且牌不多
@@ -2063,8 +2314,7 @@ public static class GuandanEngine
         if (last == null)
             return FindLead(hand, levelRank, ctx.PartnerRemaining,
                 ctx.NextOpponent);
-        List<ICard> picked = FindFollowI(ToInternal(hand), last, level,
-            ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
+        List<ICard> picked = FindFollowI(ToInternal(hand), last, level, ctx);
         return picked.Count > 0
             ? Origs(OrderedI(picked, level, last.Type))
             : new List<Card>();
@@ -2279,10 +2529,227 @@ public static class GuandanEngine
 
     // ---------------------------------------------------------------- AI 决策
 
+    // 残局精确算牌（V1.8）：剩余 ≤10 张时递归求最少出完手数
+    // （候选生成+记忆化，节点预算兜底防爆炸）。理牌组数只是
+    // 一种分法，最少手数能发现理牌没分出的两手走完路线。
+    private static int MinTurns(List<ICard> cards, int level,
+        Dictionary<string, int> memo, ref int budget)
+    {
+        if (cards.Count == 0) return 0;
+        if (ClassifyI(cards, level) != null) return 1;
+        List<int> ids = new List<int>();
+        foreach (ICard c in cards) ids.Add(c.Id);
+        ids.Sort();
+        string key = string.Join(",", ids);
+        int hit;
+        if (memo.TryGetValue(key, out hit)) return hit;
+        if (budget-- <= 0) return 9;
+        Candidates res = CandidatesOf(cards, level);
+        List<Cand> cands = IntactCandidates(res.Cands, res.Grouped,
+            cards.Count);
+        // 大组合优先试（手数下界先命中可早停），单张只在
+        // 打完后剩一手时有意义，其余剪掉
+        cands = StableSorted(cands,
+            (a, b) => a.Cards.Count > b.Cards.Count);
+        int best = 9;
+        HashSet<string> triedRest = new HashSet<string>();
+        int tried = 0;
+        foreach (Cand c in cands)
+        {
+            if (tried >= 24 || budget <= 0) break;
+            HashSet<int> used = new HashSet<int>();
+            foreach (ICard x in c.Cards) used.Add(x.Id);
+            List<ICard> rest = cards.FindAll(x => !used.Contains(x.Id));
+            if (c.Cards.Count == 1 && rest.Count > 0
+                && ClassifyI(rest, level) == null) continue;
+            List<int> restIds = new List<int>();
+            foreach (ICard x in rest) restIds.Add(x.Id);
+            restIds.Sort();
+            string restKey = string.Join(",", restIds);
+            if (!triedRest.Add(restKey)) continue;
+            tried++;
+            int val = 1 + MinTurns(rest, level, memo, ref budget);
+            if (val < best) best = val;
+            if (best <= 2) break;
+        }
+        if (budget > 0) memo[key] = best;
+        return best;
+    }
+
+    // 剩余手牌结构评估（V1.8 加重）：组数/单张/弱单张罚，
+    // 保留炸弹/记牌确认的控制牌（外面管不住的大单大对）奖。
+    // 返回罚分（越小越好），groupsOut 带出组数供局势调整。
+    private static double RemainingEval(List<ICard> remaining, int level,
+        SeenInfo seen, out int groupsOut, out bool controlOut)
+    {
+        groupsOut = 0;
+        controlOut = false;
+        if (remaining.Count == 0) return -6000.0; // 出完最好
+        Dictionary<int, ICard> byId = new Dictionary<int, ICard>();
+        foreach (ICard c in remaining) byId[c.Id] = c;
+        List<GroupTier> groups = GroupedTiersOf(remaining, level).Groups;
+        groupsOut = groups.Count;
+        int singles = 0, weakSingles = 0, bombGroups = 0, bossControl = 0;
+        foreach (GroupTier g in groups)
+        {
+            if (g.Type == "bomb" || g.Type == "sflush"
+                || g.Type == "jokerBomb")
+            {
+                bombGroups++;
+                controlOut = true;
+            }
+            if (g.Count == 1)
+            {
+                singles++;
+                foreach (int id in g.Ids)
+                {
+                    ICard c;
+                    if (!byId.TryGetValue(id, out c)) continue;
+                    int s = StrengthI(c, level);
+                    if (seen != null && seen.Known
+                        && s >= seen.MaxUnseenSingle)
+                    {
+                        bossControl++;
+                        controlOut = true;
+                    }
+                    else if (s <= 11) weakSingles++;
+                }
+            }
+            else if (g.Type == "pair" && seen != null && seen.Known)
+            {
+                List<ICard> cs = new List<ICard>();
+                foreach (int id in g.Ids)
+                {
+                    ICard c;
+                    if (byId.TryGetValue(id, out c)) cs.Add(c);
+                }
+                ComboInfo gi = ClassifyI(cs, level);
+                if (gi != null && gi.MainRank >= seen.MaxUnseenPair)
+                {
+                    bossControl++;
+                    controlOut = true;
+                }
+            }
+        }
+        double look = groups.Count * 300.0 + singles * 420.0
+            + weakSingles * 300.0 - bombGroups * 900.0
+            - bossControl * 650.0;
+        // 残局用最少手数替代组数口径（更准）：每手 1500，
+        // 理牌组数与最少手数差一手即明显拉开候选差距
+        if (remaining.Count <= 10)
+        {
+            int budget = 500;
+            int turns = MinTurns(remaining, level,
+                new Dictionary<string, int>(), ref budget);
+            if (turns < 9)
+                look += turns * 1500.0 - groups.Count * 300.0;
+        }
+        return look;
+    }
+
+    // 局势调整分（V1.8）：记牌/配合队友/残局，负=更想出。
+    // 量级对齐 FollowCost（main*20）与 LeadScore 同档差，
+    // 能在同类候选间改选，不推翻战略门槛与牌型偏好大档。
+    private static double SituationalAdjust(Cand c, int groupsAfter,
+        bool controlAfter, Ctx ctx, SeenInfo seen, ComboInfo last,
+        int handSize)
+    {
+        double adj = 0.0;
+        ComboInfo info = c.Info;
+        bool bossSingle = seen != null && seen.Known
+            && info.Type == "single"
+            && info.MainRank >= seen.MaxUnseenSingle;
+        bool bossPair = seen != null && seen.Known
+            && info.Type == "pair"
+            && info.MainRank >= seen.MaxUnseenPair;
+        // 出完后只剩一组（下手走完）/两组带控制：残局重奖
+        if (groupsAfter == 1)
+            adj -= handSize <= 12 ? 9000.0 : 3500.0;
+        else if (groupsAfter == 2 && controlAfter)
+            adj -= handSize <= 12 ? 4000.0 : 1200.0;
+        if (info.IsBomb)
+        {
+            // 炸完还是散牌一堆：浪费；炸完接近走完：值得
+            if (groupsAfter >= 4 && ctx.OpponentMin > 4) adj += 2500.0;
+            if (groupsAfter <= 2) adj -= 2500.0;
+            if (seen != null && seen.Known
+                && info.Power > seen.BiggestBomb
+                && ctx.OpponentMin <= 6) adj -= 800.0; // 无敌炸锁局
+        }
+        if (last == null)
+        {
+            // 领出配合：队友剩 3~5 张领小单/小对/小三带二给
+            // 队友上牌抢先手（剩 ≤2 的送单走门槛定案）
+            if (ctx.PartnerRemaining >= 3 && ctx.PartnerRemaining <= 5
+                && !ctx.PartnerFinished)
+            {
+                if ((info.Type == "single" || info.Type == "pair")
+                    && info.MainRank <= 11)
+                {
+                    adj -= 1500.0;
+                    if (controlAfter) adj -= 700.0;
+                }
+                if (ctx.PartnerRemaining == 5 && info.Type == "full"
+                    && info.MainRank <= 9) adj -= 1200.0;
+                if (info.Type == "single" && info.MainRank >= 14)
+                    adj += 900.0; // 大单队友多半管不住
+            }
+            // 队友剩 6~8 张也适度领小牌给队友上牌机会
+            if (ctx.PartnerRemaining >= 6 && ctx.PartnerRemaining <= 8
+                && !ctx.PartnerFinished
+                && (info.Type == "single" || info.Type == "pair")
+                && info.MainRank <= 10) adj -= 700.0;
+            // 不送对手：对手剩 2 张小对子送走（池已过滤，兜底罚）；
+            // 对手残局张数与领出牌型同型时避开小牌型（对手同型
+            // 一手走完的风险），大牌型（级牌以上）不受影响
+            if (ctx.OpponentMin == 2 && info.Type == "pair"
+                && info.MainRank < 90) adj += 6000.0;
+            if (ctx.OpponentMin == 3 && info.Type == "trio"
+                && info.MainRank <= 13) adj += 2500.0;
+            if (ctx.OpponentMin == 5 && info.Type == "full"
+                && info.MainRank <= 11) adj += 1800.0;
+            if (ctx.OpponentMin == 6 && info.Type == "pairSeq"
+                && info.MainRank <= 11) adj += 1500.0;
+            if (ctx.OpponentMin <= 3 && info.Type == "single"
+                && info.MainRank <= 10 && ctx.PartnerRemaining > 5
+                && !ctx.PartnerFinished) adj += 900.0;
+            // 队友已走完（接风冲刺）：多出牌、结构牌出大一点抢轮次
+            if (ctx.PartnerFinished)
+            {
+                adj -= c.Cards.Count * 260.0;
+                if (info.Type != "single" && info.MainRank <= 14)
+                    adj -= info.MainRank * 30.0;
+                if (info.Type == "single" && handSize > 4) adj += 500.0;
+            }
+            // 残局先大后小：记牌确认外面没炸弹时先领控制牌锁局
+            if (handSize <= 12 && (bossSingle || bossPair)
+                && groupsAfter <= 2)
+                adj -= (seen.BiggestBomb < 4.0) ? 2500.0 : 800.0;
+        }
+        else
+        {
+            // 跟牌封堵：对手剩牌少时用外面管不住的大牌封死
+            if (ctx.OpponentMin <= 4 && (bossSingle || bossPair))
+                adj -= 1100.0;
+            // 对手不告急时留控制牌，不为小桌面交出去
+            if (ctx.OpponentMin > 8 && (bossSingle || bossPair)
+                && last.MainRank <= 11 && !ctx.PartnerFinished)
+                adj += 1300.0;
+            if (ctx.PartnerFinished) adj -= c.Cards.Count * 150.0;
+            // 对手剩 1~2 张必须管上：多张管法优先消耗
+            if (ctx.OpponentMin <= 2 && !info.IsBomb)
+                adj -= c.Cards.Count * 120.0;
+        }
+        return adj;
+    }
+
     /// <summary>
-    /// AI 真实思考决策（Swift AI.decide 移植）：战略门槛由 FindLead/
-    /// FindFollow 把关，前瞻只在同类战略池内选优（出掉后剩余手牌的
-    /// 理牌结构：组数/单张数/保留炸弹类）。返回 Cards（空=不出）、
+    /// AI 真实思考决策（Swift AI.decide 移植 + V1.8 增强）：战略
+    /// 门槛由 FindLead/FindFollow 把关（记牌推断未见大牌/炸弹、
+    /// 队友大牌不压/送队友抢先手/接风冲刺、不拆炸弹、残局
+    /// 先炸后小与先大后小），前瞻在同类战略池内选优（剩余结构
+    /// 评估加重、残局放大、局势加减分）。托管与 AI 同走此入口、
+    /// 同等牌力。返回 Cards（空=不出）、
     /// Evaluated 候选数、Passes 采样轮次、ElapsedMs。
     /// 与 Swift 的差异：Swift 必须烧满调用方给的思考预算（1.2–2.5 秒，
     /// 后台线程）；这里默认 ThinkMs=0 只做一轮前瞻立即返回（不阻塞
@@ -2303,11 +2770,12 @@ public static class GuandanEngine
         Candidates res = CandidatesOf(handI, level);
         List<Cand> allCands = res.Cands;
         GroupedTiers grouped = res.Grouped;
+        SeenInfo seenInfo = AnalyzeSeen(handI, level, ctx.SeenCards);
         List<ICard> baseCards;
         if (last != null)
         {
-            baseCards = FollowFrom(allCands, grouped, handI.Count, last, level,
-                ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin);
+            baseCards = FollowFrom(allCands, grouped, handI.Count, last,
+                level, ctx, seenInfo);
         }
         else if (allCands.Count == 0)
         {
@@ -2318,7 +2786,37 @@ public static class GuandanEngine
         else
         {
             baseCards = LeadFrom(allCands, grouped, handI.Count, level,
-                ctx.PartnerRemaining, ctx.NextOpponent);
+                ctx, seenInfo, handI);
+        }
+
+        // 不出再考虑（V1.8 残局算牌）：门槛忍住/不炸时，若某种
+        // 管法出完只剩一两组（下手接近走完），改管抢先手；
+        // 队友正赢的让牌不推翻，炸弹管法要求对手更告急。
+        if (last != null && baseCards.Count == 0 && !ctx.PartnerWinning
+            && ctx.OpponentMin <= 8)
+        {
+            List<Cand> beat = IntactCandidates(
+                allCands.FindAll(c => CanBeatI(c.Info, last)),
+                grouped, handI.Count);
+            Cand reconsider = null;
+            int reconsiderGroups = 99;
+            foreach (Cand c in beat)
+            {
+                if (c.Info.IsBomb && ctx.OpponentMin > 6
+                    && !ctx.PartnerFinished) continue;
+                HashSet<int> used = new HashSet<int>();
+                foreach (ICard x in c.Cards) used.Add(x.Id);
+                List<ICard> rest = handI.FindAll(
+                    x => !used.Contains(x.Id));
+                int gAfter = rest.Count == 0 ? 0
+                    : GroupedTiersOf(rest, level).Groups.Count;
+                if (gAfter <= 2 && gAfter < reconsiderGroups)
+                {
+                    reconsider = c;
+                    reconsiderGroups = gAfter;
+                }
+            }
+            if (reconsider != null) baseCards = reconsider.Cards;
         }
 
         Func<Cand, int> baseCost = (c) =>
@@ -2333,7 +2831,7 @@ public static class GuandanEngine
         bool partnerFeed = last == null && baseCards.Count == 1
             && handI.Count > 1
             && ctx.PartnerRemaining >= 1
-            && ctx.PartnerRemaining <= 2
+            && ctx.PartnerRemaining <= 4
             && ctx.NextOpponent != 1;
         if (baseCards.Count == 0 || allCands.Count == 0
             || baseCards.Count >= handI.Count || partnerFeed)
@@ -2375,15 +2873,23 @@ public static class GuandanEngine
         List<Cand> intactPool = IntactCandidates(pool, grouped,
             handI.Count);
         if (intactPool.Count > 0) pool = intactPool;
-        // 对手剩 1 张领出不送单张封堵（与 hintAdvice 一致；有其他
-        // 非单张可选时才排除单张）
+        // 对手剩 1 张领出不送单张、剩 2 张不送小对子封堵
+        // （与 LeadFrom 门槛同口径；有其他可选时才排除）
         if (last == null && ctx.OpponentMin == 1)
         {
             List<Cand> noSingle = pool.FindAll(c => c.Info.Type != "single");
             if (noSingle.Count > 0) pool = noSingle;
         }
+        else if (last == null && ctx.OpponentMin == 2)
+        {
+            List<Cand> noSmallPair = pool.FindAll(c =>
+                !(c.Info.Type == "pair" && c.Info.MainRank < 90));
+            if (noSmallPair.Count > 0) pool = noSmallPair;
+        }
 
-        // 同牌型/同 main/同张数只留代价最低，取靠前 16
+        // 同牌型/同 main/同张数只留代价最低，取靠前 16；
+        // 另保留最便宜的单张/对子各一（V1.8 送队友/残局候选，
+        // 领出牌型偏好会把单张挤出前 16，局势加成无从生效）
         List<KeyValuePair<Cand, int>> scoredPool =
             new List<KeyValuePair<Cand, int>>();
         foreach (Cand c in pool)
@@ -2402,29 +2908,34 @@ public static class GuandanEngine
             shortlist.Add(c);
             if (shortlist.Count >= 16) break;
         }
+        foreach (string reserveType in new[] { "single", "pair" })
+        {
+            if (shortlist.Exists(c => c.Info.Type == reserveType))
+                continue;
+            foreach (KeyValuePair<Cand, int> entry in scoredPool)
+            {
+                if (entry.Key.Info.Type != reserveType) continue;
+                shortlist.Add(entry.Key);
+                break;
+            }
+        }
 
-        // 前瞻：剩余手牌结构
+        // 前瞻：剩余手牌结构（V1.8 加重+残局放大）+ 局势调整
+        double lookScale = handI.Count <= 8 ? 2.2
+            : (handI.Count <= 12 ? 1.6 : 1.0);
         List<double> totals = new List<double>();
         foreach (Cand c in shortlist)
         {
             HashSet<int> ids = new HashSet<int>();
             foreach (ICard card in c.Cards) ids.Add(card.Id);
             List<ICard> remaining = handI.FindAll(card => !ids.Contains(card.Id));
-            int look = 0;
-            if (remaining.Count > 0)
-            {
-                List<GroupTier> groups = GroupedTiersOf(remaining, level).Groups;
-                int singles = 0;
-                int preserved = 0;
-                foreach (GroupTier g in groups)
-                {
-                    if (g.Count == 1) singles++;
-                    if (g.Type == "bomb" || g.Type == "sflush" || g.Type == "jokerBomb")
-                        preserved++;
-                }
-                look = groups.Count * 110 + singles * 170 - preserved * 260;
-            }
-            totals.Add(baseCost(c) + look);
+            int groupsAfter;
+            bool controlAfter;
+            double look = RemainingEval(remaining, level, seenInfo,
+                out groupsAfter, out controlAfter);
+            double adj = SituationalAdjust(c, groupsAfter, controlAfter,
+                ctx, seenInfo, last, handI.Count);
+            totals.Add(baseCost(c) + look * lookScale + adj);
         }
 
         // 未来局面采样迭代加深（仅 ThinkMs>0，与 Swift 相同口径）

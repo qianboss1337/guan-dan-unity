@@ -64,8 +64,11 @@ public interface IGuandanNetGame
     void NetReturnToRoom(string text);
     /// <summary>大厅状态变化，刷新 UI。</summary>
     void NetLobbyChanged();
-    /// <summary>快捷表情/短语（seat 主机坐标，观战 seat=-2）。</summary>
-    void NetEmote(int seat, string name, string text, bool spectator);
+    /// <summary>快捷表情/短语（seat 主机坐标，观战 seat=-2；
+    /// emoteId 为 EmoteTexts 下标 0..11，旧端不带时 -1，
+    /// 接收方按 text 反查）。</summary>
+    void NetEmote(int seat, string name, string text, bool spectator,
+        int emoteId);
     /// <summary>播报栏文案（断线重连/操作被拒提示写这里）。</summary>
     string Broadcast { get; set; }
     /// <summary>四家当前手牌张数（自测张数同步检查用）。</summary>
@@ -2669,7 +2672,8 @@ public class GuandanLan : MonoBehaviour
                 }
                 break;
             case "emote":
-                HostEmote(c, GuandanJson.GetString(msg, "text", ""));
+                HostEmote(c, GuandanJson.GetString(msg, "text", ""),
+                    GuandanJson.GetInt(msg, "id", -1));
                 break;
             case "leave":
                 HostConnClosed(c);
@@ -3070,58 +3074,83 @@ public class GuandanLan : MonoBehaviour
         });
     }
 
-    // 快捷表情/短语白名单（与服务器 EMOTES 同表）
+    // 快捷表情/短语白名单（与服务器 EMOTES 同表，下标即协议
+    // emote id：0..5 emoji 只配音效，6..11 短语配人物语音，
+    // 各端按 id 本地播、不传音频）
     public static readonly string[] EmoteTexts =
     {
         "👍", "😂", "😡", "🎉", "😭", "🤔",
         "打得好", "快点吧", "哈哈", "厉害", "别走", "再来一局",
     };
 
+    /// <summary>text 反查 emote id，不在白名单返回 -1。</summary>
+    public static int EmoteIdOf(string text)
+    {
+        if (text == null) return -1;
+        for (int i = 0; i < EmoteTexts.Length; i++)
+            if (EmoteTexts[i] == text) return i;
+        return -1;
+    }
+
+    // id/text 互校：id 合法且与 text 一致用 id；id 合法但
+    // text 不一致/缺失以 id 为准补 text；id 非法按 text 反查。
+    // 都不行返回 -1（调用方丢弃）。
+    static int ResolveEmote(int emoteId, ref string text)
+    {
+        if (emoteId >= 0 && emoteId < EmoteTexts.Length)
+        {
+            text = EmoteTexts[emoteId];
+            return emoteId;
+        }
+        return EmoteIdOf(text != null ? text.Trim() : null);
+    }
+
     /// <summary>发表情/短语：在线发服务器转发，局域网客人发房主、
-    /// 房主本地广播；2 秒限速（本地先拦，服务器/房主再拦）。</summary>
+    /// 房主本地广播；2 秒限速（本地先拦，服务器/房主再拦）。
+    /// 协议带 id+text（text 兼容旧端气泡显示）。</summary>
     public bool SendEmote(string text)
     {
-        bool ok = false;
-        foreach (var t in EmoteTexts) if (t == text) ok = true;
-        if (!ok) return false;
+        int emoteId = EmoteIdOf(text);
+        if (emoteId < 0) return false;
         long now = Conn.NowMs();
         if (now - _emoteAtMs < 2000) return false;
         _emoteAtMs = now;
         if (IsHost())
         {
-            BroadcastEmote(0, Nickname, text, false);
+            BroadcastEmote(0, Nickname, text, false, emoteId);
             return true;
         }
         if (_guestConn == null) return false;
         _guestConn.SendMsg(new Dictionary<string, object>
         {
-            { "type", "emote" }, { "text", text },
+            { "type", "emote" }, { "id", emoteId },
+            { "text", text },
         });
         return true;
     }
 
     void BroadcastEmote(int seat, string name, string text,
-        bool spectator)
+        bool spectator, int emoteId)
     {
         var msg = new Dictionary<string, object>
         {
             { "type", "emote" }, { "seat", seat },
-            { "name", name }, { "text", text },
-            { "spectator", spectator },
+            { "name", name }, { "id", emoteId },
+            { "text", text }, { "spectator", spectator },
         };
         foreach (var kv in _hostConns) kv.Value.SendMsg(msg);
         foreach (var kv in _spectatorConns) kv.Value.SendMsg(msg);
-        if (Game != null) Game.NetEmote(seat, name, text, spectator);
+        if (Game != null)
+            Game.NetEmote(seat, name, text, spectator, emoteId);
     }
 
     // 局域网房主转发客人/观战表情（同样白名单+2 秒限速）
     readonly Dictionary<string, long> _emoteAtByToken =
         new Dictionary<string, long>();
-    void HostEmote(Conn c, string text)
+    void HostEmote(Conn c, string text, int emoteId)
     {
-        bool ok = false;
-        foreach (var t in EmoteTexts) if (t == text) ok = true;
-        if (!ok) return;
+        emoteId = ResolveEmote(emoteId, ref text);
+        if (emoteId < 0) return;
         string key = c.Seat >= 0 ? "seat" + c.Seat : "spec" + c.GetHashCode();
         long now = Conn.NowMs(), last;
         if (_emoteAtByToken.TryGetValue(key, out last)
@@ -3131,7 +3160,8 @@ public class GuandanLan : MonoBehaviour
         {
             string name;
             _seatNames.TryGetValue(c.Seat, out name);
-            BroadcastEmote(c.Seat, name ?? "玩家", text, false);
+            BroadcastEmote(c.Seat, name ?? "玩家", text, false,
+                emoteId);
         }
         else
         {
@@ -3140,7 +3170,8 @@ public class GuandanLan : MonoBehaviour
                 {
                     string name;
                     _spectatorNames.TryGetValue(kv.Key, out name);
-                    BroadcastEmote(-2, name ?? "观战者", text, true);
+                    BroadcastEmote(-2, name ?? "观战者", text, true,
+                        emoteId);
                     break;
                 }
         }
@@ -3615,7 +3646,8 @@ public class GuandanLan : MonoBehaviour
                         GuandanJson.GetInt(msg, "seat", -1),
                         GuandanJson.GetString(msg, "name", ""),
                         GuandanJson.GetString(msg, "text", ""),
-                        GuandanJson.GetBool(msg, "spectator", false));
+                        GuandanJson.GetBool(msg, "spectator", false),
+                        GuandanJson.GetInt(msg, "id", -1));
                 break;
             case "kicked":
                 LastKicked = true;
@@ -4799,8 +4831,9 @@ public class GuandanLan : MonoBehaviour
             PartnerRemaining = counts2[partner],
             OpponentMinRemaining = Math.Min(
                 counts2[(mySeat + 1) % 4], counts2[(mySeat + 3) % 4]),
-            NextOpponentRemaining = counts2[(mySeat + 1) % 4] == 0
-                ? 27 : counts2[(mySeat + 1) % 4],
+            // 下家 = seat+3（逆时针出牌顺序，V1.8 更正旧 +1 口径）
+            NextOpponentRemaining = counts2[(mySeat + 3) % 4] == 0
+                ? 27 : counts2[(mySeat + 3) % 4],
         });
         if (decision.Cards.Count == 0)
         {

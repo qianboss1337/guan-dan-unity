@@ -1,9 +1,11 @@
 // 「一起来掼蛋」Unity 局域网联机 UI + 快照驱动（Main 的 partial 分部）。
 //
 // 对照 Godot 版 project/scripts/main.gd 的联机页与 _net_* 一组逻辑移植：
-//  · 大厅：未进房时是附近房间发现页（定版 UI：左创建房间卡、
-//    右附近房间列表、刷新图标搜索时旋转、满员置灰、底部昵称 +
-//    手动输 IP 入口）；建房/加入后是围桌椭圆桌 + 上下左右四
+//  · 大厅：未进房时是在线/局域网统一骨架入口页（V1.7 定版：
+//    左昵称胶囊+创建区，右可滚动房间列表，底部 6 位房间号+
+//    加入+粘贴邀请，双主题按钮；局域网开房生成 6 位房间号，
+//    输号按号匹配发现房间，邀请链接带房主地址粘贴加入）；
+//    建房/加入后是围桌椭圆桌 + 上下左右四
 //    座位卡（对家上/右家右/左家左/房主下，主机坐标）、4 空座
 //    虚线卡、房主每座「+ AI」/「移除」、真人准备、满 4 座才能
 //    开始、联机自测、状态/错误一行。等待中关大厅 = 离开房间。
@@ -109,9 +111,7 @@ public partial class Main : IGuandanNetGame
 
     // 大厅输入框（重建大厅时保留已输入文本）
     private InputField lanNickInput;
-    private InputField lanIpInput;
     private string lanNickText = "";
-    private string lanIpText = "";
     private bool lanOnlineMode; // 大厅走在线入口（房间页与局域网共用）
     private float lanOnlineRoomsT; // 在线入口页房间列表自动刷新计时
     private bool lanLobbyRebuildPending; // 输入中暂缓的大厅重建
@@ -122,7 +122,14 @@ public partial class Main : IGuandanNetGame
     private InputField lanPwdInput;
     private string lanPwdText = "";
     private string lanPwdPromptCode = "";
-    private int lanOnlineRoomsPage; // 在线房间列表分页（每页 2 行）
+    private float lanOnlineScrollY; // 在线房间列表滚动位置（重建保留）
+    private float lanNearbyScrollY; // 附近房间列表滚动位置（重建保留）
+    private bool lanCopyInvitePending; // 入口复制邀请：开房后自动复制
+    private string lanLastErrorShown = ""; // 入口错误已弹 Toast 去重
+    private RectTransform lanListContentRt; // 入口列表滚动内容
+    private Transform lanScrollThumb;       // 入口列表滚动条滑块
+    private float lanListViewTop, lanListViewH, lanListContentH;
+    private float lanListThumbX, lanListThumbH;
     private int lanBadPwdSeenSeq;   // 已处理的 bad_password 序号
     private string lanInviteCode = ""; // 邀请链接/粘贴预填的房间号
     private bool lanPastePending; // 已点粘贴邀请、等剪贴板回调
@@ -130,8 +137,7 @@ public partial class Main : IGuandanNetGame
     private readonly string[] lanTableComboType =
         new string[4]; // 房主侧各座桌面牌型（含钢板意图）
     private static Sprite lanCrownSprite;
-    // 附近房间发现页状态
-    private bool lanManualOpen;          // 手动 IP 输入展开
+    // 入口页状态
     private Transform lanRefreshIcon;    // 刷新图标（搜索时旋转）
     private Transform lanSearchDot;      // 正在搜索绿点（呼吸）
     private float lanRefreshAngle;
@@ -287,28 +293,61 @@ public partial class Main : IGuandanNetGame
     {
         if (!lanPastePending) return; // 过期/非本次回调不处理
         lanPastePending = false;
-        if (overlay != "lan" || !lanOnlineMode) return;
+        if (overlay != "lan") return;
         ShowToast("浏览器不让读剪贴板，请手动输房间号");
     }
 
     private void LanApplyClipboardText(string text)
     {
         // 状态校验：只处理本次点粘贴的回调，且仍停留在
-        // 在线入口页未进房时才预填；异步回调迟到（已离开/
+        // 入口页未进房时才处理；异步回调迟到（已离开/
         // 已加入房间）直接丢弃，不改房间号不弹提示
         if (!lanPastePending) return;
         lanPastePending = false;
-        if (overlay != "lan" || !lanOnlineMode
-            || lan == null || lan.State != "idle") return;
-        string code = GuandanLan.ExtractRoomCode(text ?? "");
-        if (code == "")
+        if (overlay != "lan" || lan == null
+            || lan.State != "idle") return;
+        string clip = text ?? "";
+        string lanHost, lanCode;
+        int lanPort;
+        bool isLanInvite = GuandanLan.ExtractLanInvite(clip,
+            out lanHost, out lanPort, out lanCode);
+        if (lanOnlineMode)
         {
-            ShowToast("剪贴板里没找到房间号，请手动输入");
+            if (isLanInvite)
+            {
+                ShowToast("这是局域网邀请，去「局域网联机」粘贴");
+                return;
+            }
+            string code = GuandanLan.ExtractRoomCode(clip);
+            if (code == "")
+            {
+                ShowToast("剪贴板里没找到房间号，请手动输入");
+                return;
+            }
+            lanCodeText = code;
+            lanInviteCode = code;
+            ShowToast("已填房间号 " + code + "，点「加入」进房");
+            BuildLanLobby();
             return;
         }
-        lanCodeText = code;
-        lanInviteCode = code;
-        ShowToast("已填房间号 " + code + "，点「加入」进房");
+        // 局域网：邀请链接带房主地址直接加入；只有房间号
+        // 先填号，点「加入」按号匹配附近发现结果
+        LanCaptureInputs();
+        lan.Nickname = (lanNickText ?? "").Trim();
+        if (isLanInvite)
+        {
+            if (lanCode != "") lanCodeText = lanCode;
+            lan.JoinLanInvite(clip);
+            return;
+        }
+        string onlyCode = GuandanLan.ExtractRoomCode(clip);
+        if (onlyCode == "")
+        {
+            ShowToast("剪贴板里没找到局域网邀请，请手动输房间号");
+            return;
+        }
+        lanCodeText = onlyCode;
+        ShowToast("已填房间号 " + onlyCode + "，点「加入」进房");
         BuildLanLobby();
     }
 
@@ -815,6 +854,9 @@ public partial class Main : IGuandanNetGame
     private void LanCloseLobby()
     {
         lanPastePending = false;
+        lanCopyInvitePending = false;
+        lanScrollThumb = null;
+        lanListContentRt = null;
         lanLobbyPinnedInGame = false;
         LanCaptureInputs();
         if (lan != null) lan.StopDiscovery();
@@ -825,7 +867,6 @@ public partial class Main : IGuandanNetGame
         overlay = "";
         Clear(overlayLayer);
         lanNickInput = null;
-        lanIpInput = null;
         lanCodeInput = null;
         if (leave)
         {
@@ -861,7 +902,6 @@ public partial class Main : IGuandanNetGame
     private void LanCaptureInputs()
     {
         if (lanNickInput != null) lanNickText = lanNickInput.text;
-        if (lanIpInput != null) lanIpText = lanIpInput.text;
         if (lanCodeInput != null) lanCodeText = lanCodeInput.text;
         if (lanCustomInput != null) lanCustomText = lanCustomInput.text;
         if (lanRoomPwdInput != null) lanRoomPwdText = lanRoomPwdInput.text;
@@ -876,11 +916,12 @@ public partial class Main : IGuandanNetGame
         LanCaptureInputs();
         Clear(overlayLayer);
         lanNickInput = null;
-        lanIpInput = null;
         lanCodeInput = null;
         lanCustomInput = null;
         lanRefreshIcon = null;
         lanSearchDot = null;
+        lanScrollThumb = null;
+        lanListContentRt = null;
         // 与其他弹窗统一的变暗遮罩
         overlayDim = MakePopupDim(overlayLayer);
         // 房间设置页：未进房建房时、或进房后房主改设置时都画
@@ -903,6 +944,15 @@ public partial class Main : IGuandanNetGame
             return;
         }
 
+        // 入口页点「复制邀请链接」开的房：房间就绪后自动复制
+        if (lanCopyInvitePending
+            && ((lan.OnlineMode && lan.State == "guest"
+                    && lan.OnlineRoomCode != "")
+                || (!lan.OnlineMode && lan.State == "hosting")))
+        {
+            lanCopyInvitePending = false;
+            LanCopyInviteLink();
+        }
         float pw = Mathf.Min(836f, W - 28f);
         float ph = Mathf.Min(412f, SafeH - 12f);
         float px = (W - pw) / 2f;          // 面板左
@@ -978,22 +1028,24 @@ public partial class Main : IGuandanNetGame
         lanNickInput = LanMakeInput(px + 86f + 107f, py + 89f, 214f, 38f,
             "输入昵称", lanNickText, 24, 16f, lan.State == "idle",
             v => lanNickText = v);
-        if (lan.State == "hosting" || lan.OnlineMode)
+        if (lan.State == "hosting" || lan.OnlineMode
+            || lan.LanRoomCode != "")
         {
             Label(overlayLayer,
-                lan.OnlineMode ? "房间号 " + lan.OnlineRoomCode
-                    : "房间 " + lan.HostAddress,
+                "房间号 " + (lan.OnlineMode
+                    ? lan.OnlineRoomCode : lan.LanRoomCode),
                 15, GoldLight,
                 px + 330f + (pw - 356f) / 2f, py + 89f, pw - 356f, 20,
                 TextAnchor.MiddleLeft)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
-            // 房主改设置入口：在线与局域网房主都有（局域网旧版
-            // 无入口，建房后改不了）；在线右侧还有邀请好友，
-            // 设置钮左移一格，局域网贴右
+            // 房主改设置入口：在线与局域网房主都有；右侧还有
+            // 邀请好友（在线/局域网房主），设置钮左移一格
+            bool showInvite = lan.OnlineMode
+                || lan.State == "hosting";
             if (LanEditingRoomSettings())
                 NavyBtn(overlayLayer, "房间设置",
                     px + pw - 26f - 62f
-                        - (lan.OnlineMode ? 134f : 0f),
+                        - (showInvite ? 134f : 0f),
                     py + 89f, 124f, 38f,
                     false, 15, () =>
                     {
@@ -1003,43 +1055,22 @@ public partial class Main : IGuandanNetGame
                         lanSettingsOpen = true;
                         BuildLanLobby();
                     });
-            if (lan.OnlineMode)
+            if (showInvite)
                 NavyBtn(overlayLayer, "邀请好友",
                     px + pw - 26f - 62f, py + 89f, 124f, 38f,
-                    false, 15, () =>
-                    {
-                        // 连接中房间号未定（撞号会换号）不复制
-                        if (lan.State != "guest"
-                            || lan.OnlineRoomCode == "") return;
-                        // 邀请文案含房间号+网页链接，不带密码
-                        LanClick();
-                        string invite = GuandanLan.BuildInviteText(
-                            lan.OnlineRoomCode);
-#if UNITY_WEBGL && !UNITY_EDITOR
-                        // jslib 复制无成功回调：不谎报已复制，
-                        // 提示带房间号，粘贴失败也能手动发
-                        YiQiLaiGuanDanCopyText(invite);
-                        ShowToast("房间号 " + lan.OnlineRoomCode
-                            + "，邀请文案已生成，粘贴发给朋友");
-#else
-                        GUIUtility.systemCopyBuffer = invite;
-                        if (GUIUtility.systemCopyBuffer == invite)
-                            ShowToast("邀请已复制，发给朋友点链接进房");
-                        else
-                            ShowToast("复制失败，房间号 "
-                                + lan.OnlineRoomCode + " 请手动发给朋友");
-#endif
-                    }, lan.State == "guest"
-                        && lan.OnlineRoomCode != "");
+                    false, 15, LanCopyInviteLink,
+                    lan.OnlineMode
+                        ? lan.State == "guest"
+                            && lan.OnlineRoomCode != ""
+                        : lan.State == "hosting");
         }
         else if (lan.State == "idle")
         {
-            float ipW = pw - 356f - 150f;
-            lanIpInput = LanMakeInput(px + 356f + ipW / 2f, py + 89f,
-                ipW, 38f, "主机 IP:端口", lanIpText, 32, 15f, true,
-                v => lanIpText = v);
-            NavyBtn(overlayLayer, "加入房间", px + pw - 26f - 52f, py + 89f,
-                104f, 38f, false, 16, () => LanActivate("lan_join"));
+            Label(overlayLayer, "在附近房间列表点加入，或输房间号加入",
+                14, WithA(Cream, 0.9f),
+                px + 330f + (pw - 356f) / 2f, py + 89f, pw - 356f, 20,
+                TextAnchor.MiddleLeft)
+                .horizontalOverflow = HorizontalWrapMode.Overflow;
         }
         else
         {
@@ -1071,16 +1102,10 @@ public partial class Main : IGuandanNetGame
             centerNote = "房间号 " + lan.OnlineRoomCode
                 + " · 发给朋友加入";
         }
-        else if (lan.State == "hosting")
+        else if (lan.State == "hosting" || lan.LanRoomCode != "")
         {
-            centerNote = lan.HostAddress;
-            if (lan.HostCandidates.Count > 1)
-            {
-                var rest = new List<string>();
-                for (int i = 1; i < lan.HostCandidates.Count; i++)
-                    rest.Add(lan.HostCandidates[i]);
-                centerNote += "（" + string.Join("、", rest.ToArray()) + "）";
-            }
+            centerNote = "房间号 " + lan.LanRoomCode
+                + " · 发给朋友加入";
         }
         else if (lan.State == "idle") centerNote = "创建房间或在附近房间加入";
         else if (lan.State == "connecting") centerNote = "正在连接…";
@@ -1257,21 +1282,38 @@ public partial class Main : IGuandanNetGame
         return "没找到这个房间，可能已解散，确认房间号";
     }
 
-    // ------------------------------------------------------------ 在线入口页
-    // 与附近房间发现页同风格：左创建房间卡，右输房间号加入卡，
-    // 底部昵称（与局域网共用）。创建走房间设置页确认后建在线房。
+    // ------------------------------------------------------------ 联机入口页（V1.7 统一骨架）
+    // 在线/局域网同一坐标骨架（定版图 online-lan-lobby-unified-
+    // mockup-v2）：左栏昵称胶囊+创建区+立即开房+复制邀请链接，
+    // 右栏列表标题/状态点/刷新（图标搜索时旋转）+可滚动房间
+    // 列表（标题与底部行固定）+底部 6 位房间号/加入/粘贴邀请。
+    // 按钮全部走设置双主题 Btn：国风朱红主/玉绿次金边圆角 10，
+    // 电竞蓝紫斜切主/霓虹描边次；所有「加入」同主按钮色。
     private void BuildOnlineEntryPage()
     {
+        BuildLobbyEntryPage(true);
+    }
+
+    private void BuildLanDiscoveryPage()
+    {
+        lan.StartDiscovery();
+        BuildLobbyEntryPage(false);
+    }
+
+    private void BuildLobbyEntryPage(bool online)
+    {
+        bool esport = btnStyle == "esport";
+        Color accent = esport ? Neon : Gold;
         Color ink = new Color(0.14f, 0.11f, 0.02f);
         Color subBlue = new Color(0.73f, 0.79f, 0.89f);
-        Color goldBtn = new Color(0.83f, 0.68f, 0.22f);
+        Color inputBg = new Color(0.04f, 0.09f, 0.20f, 0.92f);
 
         GradPanel(overlayLayer, W / 2f, H / 2f, W, H,
             new Color(0.03f, 0.07f, 0.16f), new Color(0.05f, 0.13f, 0.28f),
             0f);
-        LanEllipse(150f, 45f, 260f, 260f, WithA(goldBtn, 0.10f));
-        LanEllipse(875f, 400f, 340f, 340f, WithA(goldBtn, 0.08f));
-        LanEllipse(800f, 40f, 180f, 180f, WithA(goldBtn, 0.07f));
+        LanEllipse(150f, 45f, 260f, 260f, WithA(accent, 0.10f));
+        LanEllipse(875f, 400f, 340f, 340f, WithA(accent, 0.08f));
+        LanEllipse(800f, 40f, 180f, 180f, WithA(accent, 0.07f));
         var starRng = new System.Random(7);
         for (int i = 0; i < 70; i++)
         {
@@ -1283,213 +1325,277 @@ public partial class Main : IGuandanNetGame
                     0.15f + (float)starRng.NextDouble() * 0.35f));
         }
 
-        // 安全区：灵动岛侧 safeM 最大 59，设计边距 55 不够时
-        // 左右内容各内缩 sOff（无刘海/网页 safeM=0 不变）
+        // 骨架坐标（956×440 基准，两页完全一致；sOff 为灵动岛
+        // 安全区内缩，无刘海/网页 safeM=0 时为 0）
         float sOff = Mathf.Max(0f, safeM - 43f);
-        float botY = SafeH - 23f; // 底行避开 Home 条
-        LabelLeft(overlayLayer, "在线联机", 36, Color.white,
-            55f + sOff, 52f);
-        LabelLeft(overlayLayer, "不用同一 WiFi · 输房间号就能同桌", 17,
-            subBlue, 56f + sOff, 86f);
-        Panel(overlayLayer, 56f + sOff + 74f, 103f, 148f, 3f,
-            goldBtn, false);
+        float leftX = 55f + sOff, leftCx = 215f + sOff;
+        float listLeft = 415f, listRight = 901f - sOff;
+        float listW = listRight - listLeft;
+        float listCx = (listLeft + listRight) / 2f;
+        float botCy = SafeH - 42f;       // 底部行中心
+        float noteCy = (308f + botCy) / 2f; // 两主按钮之间小字行
+
+        // 标题/副标题/主题线 + 右上返回（左箭头图标+文字，次按钮）
+        LabelLeft(overlayLayer, online ? "在线联机" : "局域网联机",
+            36, Color.white, leftX, 52f);
+        LabelLeft(overlayLayer,
+            online ? "不用同一 WiFi · 输房间号就能同桌"
+                   : "同一 WiFi · 点一下就能同桌",
+            17, subBlue, leftX + 1f, 86f);
+        Panel(overlayLayer, leftX + 75f, 103f, 148f, 3f, accent, false);
+        var backBtn = Btn(overlayLayer, "", 845f - sOff, 54f,
+            112f, 38f, false, 18f, LanCloseLobby);
+        Color fg = StyleFg();
+        IconBar(backBtn.transform, -36f, 0f, -19f, 0f, 2.8f, fg);
+        IconBar(backBtn.transform, -36f, 0f, -27f, -7.5f, 2.8f, fg);
+        IconBar(backBtn.transform, -36f, 0f, -27f, 7.5f, 2.8f, fg);
+        LabelIn(backBtn.transform, "返回", 18f, fg, 14f, 0f, 60f, 30f);
+
+        // 左栏顶部昵称胶囊：圆点+「昵称」标签+输入+「修改」
+        // （整条可点输入，修改区点击同样聚焦；与粘贴邀请分列
+        // 左右两栏，不再重叠）
+        lanNickInput = LanMakeInput(leftCx, 128f, 320f, 36f,
+            "输入昵称", lanNickText, 24, 16f, true,
+            v => lanNickText = v, 84f, 56f, 18f, accent, inputBg);
+        LanEllipse(leftX + 20f, 128f, 18f, 18f, accent);
+        LabelLeft(overlayLayer, "昵称", 14, subBlue, leftX + 36f, 128f);
+        Label(overlayLayer, "修改", 14, accent, leftCx + 128f, 128f,
+            44, 22);
+        LanTextBtn(leftCx + 128f, 128f, 54f, 36f, () =>
+        {
+            if (lanNickInput != null)
+                lanNickInput.ActivateInputField();
+        });
+
+        // 左栏创建区：+ 圆标/创建房间/说明/立即开房/小字/复制邀请
+        LanEllipse(leftCx, 190f, 62f, 62f, accent);
+        Label(overlayLayer, "＋", 36, ink, leftCx, 192f, 52, 46);
+        Label(overlayLayer, "创建房间", 30, Color.white, leftCx, 240f,
+            220, 40);
+        Label(overlayLayer,
+            online ? "开房生成房间号，发给朋友"
+                   : "开房后，附近朋友会自动看到",
+            16, subBlue, leftCx, 266f, 320, 24);
+        Btn(overlayLayer, "立即开房", leftCx, 308f, 300f, 46f,
+            true, 20f, () => LanActivate("lan_open_settings"));
+        // 小字行：错误/状态优先，其次邀请预检提示/自测入口/提示
         if (lan.ErrorText != "")
-            LabelLeft(overlayLayer, lan.ErrorText, 13,
-                new Color(1.0f, 0.62f, 0.52f), 56f + sOff, 118f)
-                .horizontalOverflow = HorizontalWrapMode.Overflow;
-        else if (lan.StatusText != "")
-            LabelLeft(overlayLayer, lan.StatusText, 13,
-                WithA(subBlue, 0.9f), 56f + sOff, 118f)
-                .horizontalOverflow = HorizontalWrapMode.Overflow;
+        {
+            if (lan.ErrorText != lanLastErrorShown)
+            {
+                lanLastErrorShown = lan.ErrorText;
+                ShowToast(lan.ErrorText);
+            }
+            Label(overlayLayer,
+                TruncateToWidth(lan.ErrorText, 13f, 316f), 13,
+                new Color(1.0f, 0.62f, 0.52f), leftCx, noteCy,
+                320, 20);
+        }
+        else
+        {
+            lanLastErrorShown = "";
+            string inviteNote = online ? LanInviteNote() : "";
+            if (inviteNote != "")
+                Label(overlayLayer, inviteNote, 13,
+                    new Color(1.0f, 0.80f, 0.45f), leftCx, noteCy,
+                    320, 20);
+            else if (!online && !lan.SelftestRunning)
+            {
+                string selfLabel = lan.SelftestLines.Count > 0
+                    ? lan.SelftestLines[lan.SelftestLines.Count - 1]
+                    : "联机自测";
+                float selfW = Mathf.Min(300f,
+                    MeasureText(selfLabel, 12.5f) + 16f);
+                LanTextBtn(leftCx, noteCy, selfW, 26f,
+                    () => LanActivate("lan_selftest"));
+                Label(overlayLayer, selfLabel, 12.5f,
+                    WithA(subBlue, 0.65f), leftCx, noteCy, selfW, 18)
+                    .horizontalOverflow =
+                        HorizontalWrapMode.Overflow;
+            }
+            else
+                Label(overlayLayer,
+                    lan.StatusText != "" ? lan.StatusText
+                        : "空座位可添加 AI · 满 4 座开始",
+                    12.5f, WithA(subBlue, 0.7f), leftCx, noteCy,
+                    320, 18);
+        }
+        Btn(overlayLayer, "复制邀请链接", leftCx, botCy, 300f, 46f,
+            false, 18f, LanEntryCopyInvite);
 
-        LanPillBtn(845f - sOff, 54f, 112f, 38f, "‹ 返回", Color.white,
-            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 18,
-            LanCloseLobby, true);
-
-        // 左：创建房间卡（点开房间设置，确认后生成房间号）
-        float cardCx = 215f + sOff, cardCy = 260f, cardW = 320f, cardH = 270f;
-        Panel(overlayLayer, cardCx, cardCy, cardW, cardH,
-            new Color(0.07f, 0.15f, 0.30f, 0.92f), true, false, 22f);
-        LanStrokeRRect(cardCx, cardCy, cardW, cardH, 22f, 1.2f,
-            WithA(Color.white, 0.28f));
-        LanTextBtn(cardCx, cardCy, cardW, cardH,
-            () => LanActivate("lan_open_settings"));
-        LanEllipse(cardCx, 192f, 86f, 86f, goldBtn);
-        LanArc(cardCx, 192f, 43f, 0f, 360f, 2f,
-            new Color(1f, 0.92f, 0.70f), 48);
-        Label(overlayLayer, "＋", 44, ink, cardCx, 194f, 60, 54);
-        Label(overlayLayer, "创建房间", 32, Color.white, cardCx, 267f,
-            220, 42);
-        Panel(overlayLayer, cardCx, 294f, 70f, 3.5f, goldBtn, false);
-        Label(overlayLayer, "开房生成房间号，发给朋友", 18, subBlue,
-            cardCx, 320f, 300, 26);
-        LanPillBtn(cardCx, 369f, 240f, 48f, "立即开房", ink, goldBtn,
-            goldBtn, 21, () => LanActivate("lan_open_settings"), true);
-
-        // 右：在线房间（开放式布局，与局域网附近房间页一致：
-        // 无大卡片，标题+状态点+刷新胶囊，列表开放排布）
-        lan.RefreshOnlineRooms();
-        float joinCx = 658f;
-        var orooms = lan.OnlineRooms;
-        LabelLeft(overlayLayer, "在线房间", 27, Color.white, 415f, 139f);
-        bool roomsErr = lan.OnlineRoomsError != "";
-        var dot = LanEllipse(566f, 141f, 16f, 16f, roomsErr
+        // 右栏：列表标题 + 状态点/状态字 + 刷新（图标旋转，次按钮）
+        if (online) lan.RefreshOnlineRooms();
+        int roomCount = online ? lan.OnlineRooms.Count
+            : lan.NearbyRooms.Count;
+        bool roomsErr = online && lan.OnlineRoomsError != "";
+        LabelLeft(overlayLayer, online ? "在线房间" : "附近房间",
+            27, Color.white, listLeft, 128f);
+        var dot = LanEllipse(listLeft + 124f, 128f, 14f, 14f, roomsErr
             ? new Color(0.94f, 0.45f, 0.38f)
             : new Color(0.29f, 0.87f, 0.50f));
         lanSearchDot = dot.transform;
-        LabelLeft(overlayLayer, roomsErr ? lan.OnlineRoomsError
-            : !lan.OnlineRoomsLoaded ? "正在连接"
-            : orooms.Count > 0 ? orooms.Count + " 个房间" : "已连接",
-            17, roomsErr ? new Color(1.0f, 0.62f, 0.52f) : subBlue,
-            582f, 141f);
-        LanPillBtn(856f - sOff, 137f, 92f, 38f, "", Color.white,
-            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 17,
-            () => { LanCaptureInputs(); LanClick();
+        string status = roomsErr ? lan.OnlineRoomsError
+            : online
+                ? !lan.OnlineRoomsLoaded ? "正在连接"
+                    : roomCount > 0 ? roomCount + " 个房间" : "已连接"
+                : roomCount > 0 ? roomCount + " 个房间 · 正在搜索"
+                    : "正在搜索";
+        LabelLeft(overlayLayer,
+            TruncateToWidth(status, 15f, listRight - 92f
+                - (listLeft + 138f)),
+            15, roomsErr ? new Color(1.0f, 0.62f, 0.52f) : subBlue,
+            listLeft + 138f, 128f);
+        var refreshBtn = Btn(overlayLayer, "", listRight - 46f, 128f,
+            92f, 38f, false, 17f, () =>
+            {
+                LanCaptureInputs();
+                LanClick();
                 lanRefreshBoost = 1f;
-                lan.RefreshOnlineRooms(true); }, true);
-        lanRefreshIcon = LanRefreshIcon(834f - sOff, 137f);
-        LabelLeft(overlayLayer, "刷新", 17, Color.white,
-            850f - sOff, 137f);
-        if (orooms.Count == 0)
+                if (online) lan.RefreshOnlineRooms(true);
+                else lan.RefreshDiscovery();
+            });
+        lanRefreshIcon = LanRefreshIconIn(refreshBtn.transform,
+            -24f, 0f, fg);
+        LabelIn(refreshBtn.transform, "刷新", 17f, fg, 13f, 0f,
+            52f, 28f);
+
+        // 右栏房间列表：真滚动（标题/底部行固定，列表上提）
+        float viewTop = 156f, viewBot = botCy - 32f;
+        float viewH = viewBot - viewTop;
+        const float rowH = 56f, pitch = 64f;
+        float contentH = Mathf.Max(viewH, roomCount * pitch + 8f);
+        Transform content = MakeScrollView(overlayLayer, listCx,
+            viewTop + viewH / 2f, listW, viewH, contentH);
+        var contentRt = content.GetComponent<RectTransform>();
+        float maxScroll = Mathf.Max(0f, contentH - viewH);
+        float saved = Mathf.Clamp(
+            online ? lanOnlineScrollY : lanNearbyScrollY,
+            0f, maxScroll);
+        contentRt.anchoredPosition = new Vector2(0f, saved);
+        var scroll = content.parent.GetComponent<ScrollRect>();
+        scroll.onValueChanged.AddListener(v =>
         {
-            Label(overlayLayer, "暂无在线房间", 20,
-                WithA(subBlue, 0.95f), joinCx, 248f, 400, 30);
-            Label(overlayLayer, "让朋友先创建房间，或在下面输房间号加入",
-                14, WithA(subBlue, 0.7f), joinCx, 280f, 460, 22);
+            if (online) lanOnlineScrollY = contentRt.anchoredPosition.y;
+            else lanNearbyScrollY = contentRt.anchoredPosition.y;
+        });
+        lanListContentRt = contentRt;
+        lanListViewTop = viewTop;
+        lanListViewH = viewH;
+        lanListContentH = contentH;
+        // 内容虚拟坐标：屏幕 y -> 虚拟 y（照 MakeScrollView 约定）
+        System.Func<float, float> vy = screenY =>
+            screenY - viewTop - contentH / 2f + H / 2f;
+        if (roomCount == 0)
+        {
+            Label(content, online ? "暂无在线房间" : "暂无附近房间",
+                20, WithA(subBlue, 0.95f), listCx,
+                vy(viewTop + viewH / 2f - 18f), 400, 30);
+            string emptyHint = online
+                ? "让朋友先创建房间，或在下面输房间号加入"
+#if UNITY_ANDROID
+                : "让朋友先创建房间；确保与朋友连同一 WiFi";
+#else
+                : "让朋友先创建房间；第一次联机记得允许「本地网络」权限";
+#endif
+            Label(content, emptyHint, 14, WithA(subBlue, 0.7f), listCx,
+                vy(viewTop + viewH / 2f + 14f), 460, 22);
         }
-        // 分页显示全部房间（每页 2 行照现有行高，活跃序已
-        // 在 Lan.cs 排好）；页码越界自动钳回
-        const int onlinePageSize = 2;
-        int onlinePages = Mathf.Max(1,
-            (orooms.Count + onlinePageSize - 1) / onlinePageSize);
-        if (lanOnlineRoomsPage >= onlinePages)
-            lanOnlineRoomsPage = onlinePages - 1;
-        if (lanOnlineRoomsPage < 0) lanOnlineRoomsPage = 0;
-        int oStart = lanOnlineRoomsPage * onlinePageSize;
-        int oshown = Mathf.Min(onlinePageSize,
-            orooms.Count - oStart);
-        for (int i = 0; i < oshown; i++)
+        for (int i = 0; i < roomCount; i++)
         {
-            string code = orooms[oStart + i].Code;
-            int peers = orooms[oStart + i].Players;
-            string roomName = orooms[oStart + i].Name;
-            bool locked = orooms[oStart + i].Locked;
-            string roomState = orooms[oStart + i].Started
-                ? " · 对局中"
-                : orooms[oStart + i].Seats >= 4 ? " · 已满" : "";
-            float ry = 196f + i * 68f;
-            Panel(overlayLayer, joinCx - sOff / 2f, ry,
-                486f - sOff, 64f,
-                WithA(Color.white, 0.09f), true, false, 18f);
-            LanStrokeRRect(joinCx - sOff / 2f, ry, 486f - sOff,
-                64f, 18f, 1.2f, WithA(goldBtn, 0.75f));
-            LanEllipse(458f, ry, 40f, 40f,
-                LanRoomAvatarColor(roomName != "" ? roomName : code));
-            Label(overlayLayer,
-                SafeFirstChar(roomName, "房"),
-                18, Color.white, 458f, ry + 1f, 38, 26);
-            LabelLeft(overlayLayer,
-                TruncateToWidth(roomName != ""
-                    ? roomName + "的房间" : "房间 " + code,
-                    21f, 274f - sOff),
-                21, Color.white, 495f, ry - 13f);
-            LabelLeft(overlayLayer,
-                peers + " 人在线 · 房间号 " + code + roomState,
-                15, subBlue, 495f, ry + 16f);
-            if (locked)
-                EmojiLabel(overlayLayer, "🔒",
-                    507f + MeasureText(peers + " 人在线 · 房间号 "
-                        + code + roomState, 15f), ry + 16f, 16f);
-            LanPillBtn(830f - sOff, ry, 98f, 34f, "加入", ink, goldBtn,
-                goldBtn, 19, () =>
-                {
-                    LanCaptureInputs();
-                    lan.Nickname = (lanNickText ?? "").Trim();
-                    LanClick();
-                    if (locked)
+            float rowCy = vy(viewTop + 4f + rowH / 2f + i * pitch);
+            if (online)
+            {
+                var r = lan.OnlineRooms[i];
+                string code = r.Code, nick = r.Name;
+                bool locked = r.Locked;
+                LanEntryRoomRow(content, rowCy, listCx, listW,
+                    code, nick != "" ? nick : "房主",
+                    r.Seats > 0 ? r.Seats : Mathf.Min(4, r.Players),
+                    r.Started, locked, true, "加入", () =>
                     {
-                        lanPwdPromptCode = code;
-                        lanPwdText = "";
-                        BuildLanLobby();
-                    }
-                    else lan.JoinOnlineRoom(code);
-                }, true);
+                        LanCaptureInputs();
+                        lan.Nickname = (lanNickText ?? "").Trim();
+                        LanClick();
+                        if (locked)
+                        {
+                            lanPwdPromptCode = code;
+                            lanPwdText = "";
+                            BuildLanLobby();
+                        }
+                        else lan.JoinOnlineRoom(code);
+                    });
+            }
+            else
+            {
+                var r = lan.NearbyRooms[i];
+                bool canSpectate = r.Spectate != "off";
+                bool joinable = (!r.Full && !r.Started)
+                    || canSpectate;
+                bool spectateOnly = joinable && (r.Full || r.Started);
+                string host = r.Host, code = r.Code;
+                int port = r.Port;
+                LanEntryRoomRow(content, rowCy, listCx, listW,
+                    code != "" ? code : "无房间号", r.Name,
+                    r.Players, r.Started, false, joinable,
+                    spectateOnly ? "观战" : "加入",
+                    () => LanJoinNearby(host, port, code));
+            }
         }
-        if (orooms.Count > onlinePageSize)
+        // 滚动条（内容超出视口才画，位置随滚动在 LanUpdate 更新）
+        lanScrollThumb = null;
+        if (maxScroll > 1f)
         {
-            LanPillBtn(joinCx - sOff / 2f - 150f, 322f, 92f, 30f, "‹ 上一页",
-                Color.white, WithA(Color.white, 0.10f),
-                WithA(Color.white, 0.35f), 15, () =>
-                {
-                    LanCaptureInputs();
-                    LanClick();
-                    if (lanOnlineRoomsPage > 0)
-                        lanOnlineRoomsPage--;
-                    BuildLanLobby();
-                }, lanOnlineRoomsPage > 0);
-            Label(overlayLayer,
-                "第 " + (lanOnlineRoomsPage + 1) + "/"
-                    + onlinePages + " 页 · 共 " + orooms.Count
-                    + " 个房间",
-                13, WithA(subBlue, 0.85f), joinCx - sOff / 2f,
-                322f, 200, 20);
-            LanPillBtn(joinCx - sOff / 2f + 150f, 322f, 92f, 30f,
-                "下一页 ›",
-                Color.white, WithA(Color.white, 0.10f),
-                WithA(Color.white, 0.35f), 15, () =>
-                {
-                    LanCaptureInputs();
-                    LanClick();
-                    if (lanOnlineRoomsPage < onlinePages - 1)
-                        lanOnlineRoomsPage++;
-                    BuildLanLobby();
-                }, lanOnlineRoomsPage < onlinePages - 1);
+            Panel(overlayLayer, listRight - 3f, viewTop + viewH / 2f,
+                4f, viewH - 8f, WithA(Color.white, 0.08f),
+                true, false, 2f);
+            lanListThumbH = Mathf.Max(28f,
+                viewH * viewH / contentH);
+            lanListThumbX = listRight - 3f;
+            var thumb = Panel(overlayLayer, lanListThumbX, viewTop,
+                4f, lanListThumbH, WithA(accent, 0.75f),
+                true, false, 2f);
+            lanScrollThumb = thumb.transform;
+            LanPlaceScrollThumb();
         }
-        lanCodeInput = LanMakeInput(590f, 362f, 280f, 46f,
-            "6 位房间号", lanCodeText, 6, 21f, true,
-            v => lanCodeText = v);
-        LanPillBtn(800f - sOff, 362f, 120f, 46f, "加入", ink, goldBtn,
-            goldBtn, 20, () => LanActivate("online_join"), true);
 
-        // 底部：昵称（与局域网共用）+ 粘贴邀请 + 提示
-        lanNickInput = LanMakeInput(205f + sOff, botY, 300f, 36f,
-            "昵称（房间名）", lanNickText, 24, 15f, true,
-            v => lanNickText = v);
-        LanPillBtn(800f - sOff, botY, 120f, 36f, "粘贴邀请", Color.white,
-            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 16,
-            LanPasteInvite, true);
-        string inviteNote = LanInviteNote();
-        Label(overlayLayer,
-            inviteNote != "" ? inviteNote
-                : "空座位可添加 AI · 满 4 座开始", 14,
-            inviteNote != ""
-                ? new Color(1.0f, 0.80f, 0.45f)
-                : WithA(subBlue, 0.7f),
-            575f - sOff / 2f, botY, 320, 22);
+        // 右栏底部行：6 位房间号 + 加入（主）+ 粘贴邀请（次）
+        float pasteW = 140f, joinW = 104f, gap = 8f;
+        float pasteCx = listRight - pasteW / 2f;
+        float joinCx = pasteCx - pasteW / 2f - gap - joinW / 2f;
+        float inputRight = joinCx - joinW / 2f - gap;
+        float inputW = inputRight - listLeft;
+        lanCodeInput = LanMakeInput(listLeft + inputW / 2f, botCy,
+            inputW, 46f, "6 位房间号", lanCodeText, 6, 20f, true,
+            v => lanCodeText = v, 16f, 12f, 12f, accent, inputBg);
+        Btn(overlayLayer, "加入", joinCx, botCy, joinW, 46f,
+            true, 20f,
+            () => LanActivate(online ? "online_join" : "lan_join"));
+        Btn(overlayLayer, "粘贴邀请", pasteCx, botCy, pasteW, 46f,
+            false, 17f, LanPasteInvite);
 
-        if (lanPwdPromptCode != "")
+        // 在线密码房输密码弹窗（加入同主按钮色，取消次按钮）
+        if (online && lanPwdPromptCode != "")
         {
             Panel(overlayLayer, W / 2f, H / 2f, W, H,
                 new Color(0f, 0f, 0f, 0.55f), false, true);
             Panel(overlayLayer, W / 2f, H / 2f, 420f, 210f,
                 new Color(0.07f, 0.15f, 0.30f, 0.98f), true, true, 22f);
             LanStrokeRRect(W / 2f, H / 2f, 420f, 210f, 22f, 1.2f,
-                WithA(goldBtn, 0.75f));
+                WithA(accent, 0.75f));
             Label(overlayLayer, "输入房间密码", 26, Color.white,
                 W / 2f, H / 2f - 70f, 360, 36);
             lanPwdInput = LanMakeInput(W / 2f, H / 2f - 18f, 300f, 46f,
                 "房间密码", lanPwdText, 16, 20f, true,
-                v => lanPwdText = v);
-            LanPillBtn(W / 2f - 95f, H / 2f + 58f, 160f, 44f, "取消",
-                Color.white, WithA(Color.white, 0.10f),
-                WithA(Color.white, 0.35f), 19, () =>
+                v => lanPwdText = v, 16f, 12f, 12f, accent, inputBg);
+            Btn(overlayLayer, "取消", W / 2f - 95f, H / 2f + 58f,
+                160f, 44f, false, 19f, () =>
                 {
                     LanClick();
                     lanPwdPromptCode = "";
                     BuildLanLobby();
-                }, true);
-            LanPillBtn(W / 2f + 95f, H / 2f + 58f, 160f, 44f, "加入",
-                ink, goldBtn, goldBtn, 19, () =>
+                });
+            Btn(overlayLayer, "加入", W / 2f + 95f, H / 2f + 58f,
+                160f, 44f, true, 19f, () =>
                 {
                     LanCaptureInputs();
                     lan.Nickname = (lanNickText ?? "").Trim();
@@ -1497,159 +1603,147 @@ public partial class Main : IGuandanNetGame
                     string c = lanPwdPromptCode;
                     lanPwdPromptCode = "";
                     lan.JoinOnlineRoom(c, lanPwdText ?? "");
-                }, true);
+                });
         }
     }
 
-
-    // ------------------------------------------------------------ 附近房间发现页
-    // 定版 UI（预览图 1912×880，坐标除以 2 落到 956×440 基准）：
-    // 深蓝渐变 + 金色光晕/星点，左上标题无图标，右上返回胶囊；
-    // 左创建房间卡居中排版，右附近房间列表（头像首字/人数/加入
-    // 胶囊，满员置灰），刷新图标搜索时旋转；底部昵称输入 +
-    // 手动 IP 入口。昵称/自测/状态为功能必需的小字，不抢版面。
-    private void BuildLanDiscoveryPage()
+    // 房间列表一行（定版图）：房间号大字+房主昵称小字（不拼
+    // 房间名标注），座位点+n/4，状态点+等待中/游戏中/已满，
+    // 加入/观战主按钮（不可加入置灰）。坐标为滚动内容虚拟坐标。
+    private void LanEntryRoomRow(Transform content, float cy,
+        float listCx, float listW, string code, string nick,
+        int seats, bool started, bool locked, bool joinable,
+        string joinLabel, Action onJoin)
     {
-        lan.StartDiscovery();
-        Color ink = new Color(0.14f, 0.11f, 0.02f);
+        bool esport = btnStyle == "esport";
+        Color accent = esport ? Neon : Gold;
         Color subBlue = new Color(0.73f, 0.79f, 0.89f);
-        Color goldBtn = new Color(0.83f, 0.68f, 0.22f);
-
-        // 背景：深蓝渐变 + 金色光晕圆 + 星点（固定种子，不闪烁）
-        GradPanel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0.03f, 0.07f, 0.16f), new Color(0.05f, 0.13f, 0.28f),
-            0f);
-        LanEllipse(150f, 45f, 260f, 260f, WithA(goldBtn, 0.10f));
-        LanEllipse(875f, 400f, 340f, 340f, WithA(goldBtn, 0.08f));
-        LanEllipse(800f, 40f, 180f, 180f, WithA(goldBtn, 0.07f));
-        var starRng = new System.Random(7);
-        for (int i = 0; i < 70; i++)
+        float left = listCx - listW / 2f, right = listCx + listW / 2f;
+        Panel(content, listCx, cy, listW, 56f,
+            WithA(Color.white, joinable ? 0.07f : 0.04f),
+            true, false, 14f);
+        var ring = Panel(content, listCx, cy, listW, 56f,
+            WithA(accent, joinable ? 0.45f : 0.18f),
+            true, false, 14f);
+        ring.sprite = RoundedRingSprite(14f, 1.2f);
+        ring.type = Image.Type.Sliced;
+        LabelLeft(content, code, 21,
+            joinable ? Color.white : WithA(Color.white, 0.55f),
+            left + 16f, cy - 11f);
+        string nickText = TruncateToWidth(nick ?? "", 13f, 130f);
+        LabelLeft(content, nickText, 13,
+            WithA(subBlue, joinable ? 1f : 0.6f),
+            left + 16f, cy + 15f);
+        if (locked)
         {
-            float sx = (float)starRng.NextDouble() * W;
-            float sy = (float)starRng.NextDouble() * H;
-            float sr = 1f + (float)starRng.NextDouble() * 2f;
-            LanEllipse(sx, sy, sr, sr,
-                WithA(new Color(1f, 0.86f, 0.59f),
-                    0.15f + (float)starRng.NextDouble() * 0.35f));
+            var lockTex = EmojiTex("🔒");
+            if (lockTex != null)
+                TexImage(content, lockTex,
+                    left + 22f + MeasureText(nickText, 13f),
+                    cy + 15f, 15f, 15f);
         }
-
-        // 左上标题（无图标）+ 副标题 + 金线
-        LabelLeft(overlayLayer, "局域网联机", 36, Color.white, 55f, 52f);
-        LabelLeft(overlayLayer, "同一 WiFi · 点一下就能同桌", 17, subBlue,
-            56f, 86f);
-        Panel(overlayLayer, 56f + 74f, 103f, 148f, 3f, goldBtn, false);
-        if (lan.ErrorText != "")
-            LabelLeft(overlayLayer, lan.ErrorText, 13,
-                new Color(1.0f, 0.62f, 0.52f), 56f, 118f)
-                .horizontalOverflow = HorizontalWrapMode.Overflow;
-        else if (lan.StatusText != "")
-            LabelLeft(overlayLayer, lan.StatusText, 13, WithA(subBlue, 0.9f),
-                56f, 118f)
-                .horizontalOverflow = HorizontalWrapMode.Overflow;
-
-        // 右上返回胶囊
-        LanPillBtn(845f, 54f, 112f, 38f, "‹ 返回", Color.white,
-            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 18,
-            LanCloseLobby, true);
-
-        // 左：创建房间卡（居中排版）
-        float cardCx = 215f, cardCy = 260f, cardW = 320f, cardH = 270f;
-        Panel(overlayLayer, cardCx, cardCy, cardW, cardH,
-            new Color(0.07f, 0.15f, 0.30f, 0.92f), true, false, 22f);
-        LanStrokeRRect(cardCx, cardCy, cardW, cardH, 22f, 1.2f,
-            WithA(Color.white, 0.28f));
-        LanTextBtn(cardCx, cardCy, cardW, cardH,
-            () => LanActivate("lan_open_settings"));
-        LanEllipse(cardCx, 192f, 86f, 86f, goldBtn);
-        LanArc(cardCx, 192f, 43f, 0f, 360f, 2f,
-            new Color(1f, 0.92f, 0.70f), 48);
-        Label(overlayLayer, "＋", 44, ink, cardCx, 194f, 60, 54);
-        Label(overlayLayer, "创建房间", 32, Color.white, cardCx, 267f,
-            220, 42);
-        Panel(overlayLayer, cardCx, 294f, 70f, 3.5f, goldBtn, false);
-        Label(overlayLayer, "开房后，附近朋友会自动看到", 18, subBlue,
-            cardCx, 320f, 300, 26);
-        LanPillBtn(cardCx, 369f, 240f, 48f, "立即开房", ink, goldBtn,
-            goldBtn, 21, () => LanActivate("lan_open_settings"), true);
-
-        // 右：附近房间标题 + 搜索状态 + 刷新胶囊
-        LabelLeft(overlayLayer, "附近房间", 27, Color.white, 415f, 139f);
-        var dot = LanEllipse(566f, 141f, 16f, 16f,
-            new Color(0.29f, 0.87f, 0.50f));
-        lanSearchDot = dot.transform;
-        LabelLeft(overlayLayer, "正在搜索", 17, subBlue, 582f, 141f);
-        LanPillBtn(856f, 137f, 92f, 38f, "", Color.white,
-            WithA(Color.white, 0.10f), WithA(Color.white, 0.35f), 17,
-            () =>
-            {
-                LanCaptureInputs();
-                LanClick();
-                lanRefreshBoost = 1f;
-                lan.RefreshDiscovery();
-            }, true);
-        lanRefreshIcon = LanRefreshIcon(834f, 137f);
-        LabelLeft(overlayLayer, "刷新", 17, Color.white, 850f, 137f);
-
-        // 房间列表（最多 3 行，超出提示个数）
-        var rooms = lan.NearbyRooms;
-        if (rooms.Count == 0)
+        seats = Mathf.Clamp(seats, 0, 4);
+        for (int i = 0; i < 4; i++)
         {
-            Label(overlayLayer, "暂无附近房间", 20, WithA(subBlue, 0.95f),
-                658f, 248f, 400, 30);
-            Label(overlayLayer,
-                #if UNITY_ANDROID
-                "让朋友先创建房间；确保与朋友连同一 WiFi",
-#else
-                "让朋友先创建房间；第一次联机记得允许「本地网络」权限",
-#endif
-                14, WithA(subBlue, 0.7f), 658f, 280f, 460, 22);
+            var dotImg = Panel(content, right - 276f + i * 17f, cy,
+                10f, 10f,
+                i < seats ? accent : WithA(Color.white, 0.22f),
+                true, false, 5f);
+            dotImg.sprite = circleSprite;
+            dotImg.type = Image.Type.Simple;
         }
-        int shown = Mathf.Min(3, rooms.Count);
-        for (int i = 0; i < shown; i++)
-            LanRoomRow(rooms[i], 204f + i * 75f, ink, subBlue, goldBtn);
-        if (rooms.Count > shown)
-            Label(overlayLayer, "还有 " + (rooms.Count - shown) + " 个房间",
-                13, WithA(subBlue, 0.75f), 658f, 392f, 300, 20);
+        Label(content, seats + "/4", 16, Color.white,
+            right - 196f, cy, 44, 22);
+        string stateText = started ? "游戏中"
+            : seats >= 4 ? "已满" : "等待中";
+        Color stateColor = started || seats >= 4
+            ? new Color(0.98f, 0.72f, 0.25f)
+            : new Color(0.29f, 0.87f, 0.50f);
+        var stateDot = Panel(content, right - 162f, cy, 9f, 9f,
+            stateColor, true, false, 4.5f);
+        stateDot.sprite = circleSprite;
+        stateDot.type = Image.Type.Simple;
+        LabelLeft(content, stateText, 14, subBlue, right - 152f, cy);
+        Btn(content, joinLabel, right - 50f, cy, 84f, 36f,
+            true, 17f, onJoin, joinable, null, !joinable);
+    }
 
-        // 底部：昵称输入（左）+ 自测小字（中）+ 手动 IP（右）
-        lanNickInput = LanMakeInput(205f, 417f, 300f, 36f,
-            "昵称（房间名）", lanNickText, 24, 15f, true,
-            v => lanNickText = v);
-        if (!lan.SelftestRunning)
+    // 滚动条滑块位置（随内容滚动偏移更新）
+    private void LanPlaceScrollThumb()
+    {
+        if (lanScrollThumb == null || lanListContentRt == null)
+            return;
+        float maxScroll = Mathf.Max(1f,
+            lanListContentH - lanListViewH);
+        float frac = Mathf.Clamp01(
+            lanListContentRt.anchoredPosition.y / maxScroll);
+        float y = lanListViewTop + 4f + lanListThumbH / 2f
+            + frac * (lanListViewH - 8f - lanListThumbH);
+        lanScrollThumb.GetComponent<RectTransform>().anchoredPosition =
+            new Vector2(lanListThumbX - W / 2f, H / 2f - y);
+    }
+
+    // 入口页「复制邀请链接」：还没开房时先走开房流程，房间
+    // 建好（在线连上/局域网 hosting）后自动复制邀请链接
+    private void LanEntryCopyInvite()
+    {
+        LanCaptureInputs();
+        if ((lanNickText ?? "").Trim() == "")
         {
-            string selfLabel = lan.SelftestLines.Count > 0
-                ? lan.SelftestLines[lan.SelftestLines.Count - 1]
-                : "联机自测";
-            float selfW = Mathf.Min(300f,
-                MeasureText(selfLabel, 13f) + 16f);
-            LanTextBtn(478f, 417f, selfW, 30f,
-                () => LanActivate("lan_selftest"));
-            Label(overlayLayer, selfLabel, 13, WithA(subBlue, 0.65f),
-                478f, 417f, selfW, 20)
-                .horizontalOverflow = HorizontalWrapMode.Overflow;
+            LanClick();
+            ShowToast("先填个昵称，再开房复制邀请");
+            return;
         }
-        if (lanManualOpen)
+        lanCopyInvitePending = true;
+        LanActivate("lan_open_settings");
+        if (!lanSettingsOpen) lanCopyInvitePending = false;
+    }
+
+    // 复制邀请链接（在线带房间号网页链接；局域网带房间号+
+    // 房主地址，朋友在局域网页粘贴加入；均不带房间密码）
+    private void LanCopyInviteLink()
+    {
+        string invite, code;
+        if (lan.OnlineMode)
         {
-            lanIpInput = LanMakeInput(716f, 417f, 228f, 36f,
-                "主机 IP:端口", lanIpText, 32, 15f, true,
-                v => lanIpText = v);
-            LanPillBtn(868f, 417f, 66f, 36f, "加入", ink, goldBtn,
-                goldBtn, 16, () => LanActivate("lan_join"), true);
+            if (lan.State != "guest" || lan.OnlineRoomCode == "")
+                return;
+            code = lan.OnlineRoomCode;
+            invite = GuandanLan.BuildInviteText(code);
         }
         else
         {
-            string manual = "找不到房间？手动输入 IP 加入  ›";
-            float manualW = MeasureText(manual, 17f) + 12f;
-            LanTextBtn(901f - manualW / 2f, 417f, manualW, 34f, () =>
+            if (lan.State != "hosting") return;
+            code = lan.LanRoomCode;
+            string addr = lan.HostCandidates.Count > 0
+                ? lan.HostCandidates[0] : lan.HostAddress;
+            int colon = addr.LastIndexOf(':');
+            int port;
+            if (colon <= 0 || !int.TryParse(
+                    addr.Substring(colon + 1), out port))
             {
-                LanCaptureInputs();
-                LanClick();
-                lanManualOpen = true;
-                BuildLanLobby();
-            });
-            Label(overlayLayer, manual, 17, goldBtn,
-                901f - manualW / 2f, 417f, manualW, 26);
+                ShowToast("邀请链接生成失败，房间号 " + code
+                    + " 请手动发给朋友");
+                return;
+            }
+            invite = GuandanLan.BuildLanInviteText(code,
+                addr.Substring(0, colon), port);
         }
+        LanClick();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // jslib 复制无成功回调：不谎报已复制，提示带房间号
+        YiQiLaiGuanDanCopyText(invite);
+        ShowToast("房间号 " + code + "，邀请文案已生成，粘贴发给朋友");
+#else
+        GUIUtility.systemCopyBuffer = invite;
+        if (GUIUtility.systemCopyBuffer == invite)
+            ShowToast(lan.OnlineMode
+                ? "邀请已复制，发给朋友点链接进房"
+                : "邀请已复制，连同一 WiFi 的朋友粘贴就能进房");
+        else
+            ShowToast("复制失败，房间号 " + code
+                + " 请手动发给朋友");
+#endif
     }
 
 
@@ -1689,6 +1783,7 @@ public partial class Main : IGuandanNetGame
                 LanCaptureInputs();
                 LanClick();
                 lanSettingsOpen = false;
+                lanCopyInvitePending = false;
                 BuildLanLobby();
             }, true);
         if (lan.ErrorText != "")
@@ -1842,72 +1937,16 @@ public partial class Main : IGuandanNetGame
         }
     }
 
-    // 附近房间一行：头像首字圆 + 房间名/人数 + 加入胶囊（满员置灰）
-    private void LanRoomRow(LanRoomInfo room, float cy, Color ink,
-        Color subBlue, Color goldBtn)
-    {
-        bool canSpectate = room.Spectate != "off";
-        bool joinable = (!room.Full && !room.Started) || canSpectate;
-        bool spectateOnly = joinable && (room.Full || room.Started);
-        float cx = 658f, w = 486f, h = 64f;
-        Panel(overlayLayer, cx, cy, w, h,
-            WithA(Color.white, joinable ? 0.09f : 0.06f),
-            true, false, 18f);
-        LanStrokeRRect(cx, cy, w, h, 18f, 1.2f,
-            joinable ? WithA(goldBtn, 0.75f)
-                     : WithA(Color.white, 0.20f));
-        Color avatarColor = joinable
-            ? LanRoomAvatarColor(room.Name)
-            : new Color(0.39f, 0.45f, 0.55f);
-        LanEllipse(458f, cy, 40f, 40f, avatarColor);
-        string initial = SafeFirstChar(room.Name, "玩");
-        Label(overlayLayer, initial, 20, Color.white, 458f, cy + 1f,
-            40, 28);
-        LabelLeft(overlayLayer,
-            TruncateToWidth(room.Name + "的房间", 22f, 274f), 22,
-            joinable ? Color.white : WithA(Color.white, 0.55f),
-            495f, cy - 13f)
-            .horizontalOverflow = HorizontalWrapMode.Overflow;
-        string sub = room.Started
-            ? room.Players + "/4 人 · 对局中"
-                + (canSpectate ? " · 可观战" : "")
-            : room.Full
-                ? "4/4 人 · 已满" + (canSpectate ? " · 可观战" : "")
-                : room.Players + "/4 人 · 同一 WiFi";
-        LabelLeft(overlayLayer, sub, 16, WithA(subBlue, joinable ? 1f : 0.6f),
-            495f, cy + 16f);
-        string host = room.Host;
-        int port = room.Port;
-        LanPillBtn(830f, cy, 98f, 34f,
-            spectateOnly ? "观战" : "加入",
-            joinable ? ink : WithA(Color.white, 0.55f),
-            joinable ? goldBtn : WithA(Color.white, 0.14f),
-            joinable ? goldBtn : WithA(Color.white, 0.10f),
-            19, () => LanJoinNearby(host, port), joinable);
-    }
-
-    private static Color LanRoomAvatarColor(string name)
-    {
-        Color[] palette =
-        {
-            new Color(0.23f, 0.51f, 0.96f), new Color(0.93f, 0.28f, 0.60f),
-            new Color(0.06f, 0.72f, 0.51f), new Color(0.96f, 0.62f, 0.04f),
-            new Color(0.55f, 0.36f, 0.96f), new Color(0.02f, 0.71f, 0.83f),
-        };
-        int h = 0;
-        foreach (char ch in name ?? "") h = h * 31 + ch;
-        return palette[(h & int.MaxValue) % palette.Length];
-    }
-
-    private void LanJoinNearby(string host, int port)
+    private void LanJoinNearby(string host, int port, string code)
     {
         LanCaptureInputs();
         lan.Nickname = (lanNickText ?? "").Trim();
         LanClick();
+        lan.LanRoomCode = code ?? "";
         lan.JoinHostPort(host, port);
     }
 
-    // 胶囊按钮（发现页专用：实心/半透明底 + 描边 + 深/白字）
+    // 胶囊按钮（房间设置页用：实心/半透明底 + 描边 + 深/白字）
     private Button LanPillBtn(float cx, float cy, float w, float h,
         string label, Color fg, Color bg, Color stroke, float fontSize,
         Action onClick, bool enabled)
@@ -1952,12 +1991,13 @@ public partial class Main : IGuandanNetGame
     }
 
     // 刷新图标：弧线段 + 箭头，整体由 LanUpdate 旋转（搜索中动态）
-    private Transform LanRefreshIcon(float cx, float cy)
+    private Transform LanRefreshIconIn(Transform parent, float dx,
+        float dy, Color color)
     {
         var holder = new GameObject("LanRefreshIcon",
             typeof(RectTransform));
-        holder.transform.SetParent(overlayLayer, false);
-        Place(holder, cx, cy, 24f, 24f);
+        holder.transform.SetParent(parent, false);
+        PlaceIn(holder, dx, dy, 24f, 24f);
         float r = 8f;
         for (int i = 0; i < 11; i++)
         {
@@ -1965,12 +2005,12 @@ public partial class Main : IGuandanNetGame
             float rad = deg * Mathf.Deg2Rad;
             var seg = PanelIn(holder.transform,
                 Mathf.Cos(rad) * r, Mathf.Sin(rad) * r,
-                5.5f, 2.6f, Color.white, true, 1.3f);
+                5.5f, 2.6f, color, true, 1.3f);
             seg.transform.localRotation = Quaternion.Euler(0f, 0f,
                 -deg - 90f);
         }
         var head = PanelIn(holder.transform, r * 0.72f, -r * 0.95f,
-            6f, 6f, Color.white, false);
+            6f, 6f, color, false);
         head.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
         holder.transform.localRotation =
             Quaternion.Euler(0f, 0f, lanRefreshAngle);
@@ -2397,19 +2437,26 @@ public partial class Main : IGuandanNetGame
 
     // 代码建 InputField（照 Godot LineEdit 覆盖层样式 _make_lan_inputs：
     // 底黑0.35、金边0.5宽1、半径10、左右边距12、奶白字、
-    // 占位奶白0.45不斜体；昵称16/IP15 由调用方传 fontSize）
+    // 占位奶白0.45不斜体；入口页昵称胶囊/房间号框传主题边色、
+    // 半径与左右内边距，标签区不与输入文字重叠）
     private InputField LanMakeInput(float cx, float cy, float w, float h,
         string placeholder, string text, int maxLength, float fontSize,
-        bool interactable, Action<string> onChanged)
+        bool interactable, Action<string> onChanged,
+        float leftInset = 12f, float rightInset = 12f,
+        float radius = 10f, Color? stroke = null, Color? bgColor = null)
     {
         var bg = Panel(overlayLayer, cx, cy, w, h,
-            new Color(0f, 0f, 0f, 0.35f), true, true, 10f);
-        LanStrokeRRect(cx, cy, w, h, 10f, 1f, WithA(Gold, 0.5f));
+            bgColor ?? new Color(0f, 0f, 0f, 0.35f), true, true, radius);
+        LanStrokeRRect(cx, cy, w, h, radius, 1.2f,
+            stroke.HasValue ? WithA(stroke.Value, 0.85f)
+                : WithA(Gold, 0.5f));
+        float textDx = (leftInset - rightInset) / 2f;
+        float textW = Mathf.Max(20f, w - leftInset - rightInset);
 
         var textGo = new GameObject("LanInputText", typeof(RectTransform),
             typeof(Text));
         textGo.transform.SetParent(bg.transform, false);
-        PlaceIn(textGo, 0, 0, w - 24f, h - 8f);
+        PlaceIn(textGo, textDx, 0, textW, h - 8f);
         var textComp = StyleText(textGo.GetComponent<Text>(), text ?? "",
             fontSize, Cream, TextAnchor.MiddleLeft, false);
         textComp.horizontalOverflow = HorizontalWrapMode.Overflow;
@@ -2417,7 +2464,7 @@ public partial class Main : IGuandanNetGame
         var phGo = new GameObject("LanInputPlaceholder",
             typeof(RectTransform), typeof(Text));
         phGo.transform.SetParent(bg.transform, false);
-        PlaceIn(phGo, 0, 0, w - 24f, h - 8f);
+        PlaceIn(phGo, textDx, 0, textW, h - 8f);
         var phComp = StyleText(phGo.GetComponent<Text>(), placeholder,
             fontSize, WithA(Cream, 0.45f), TextAnchor.MiddleLeft, false);
         phComp.fontStyle = FontStyle.Normal;
@@ -2528,7 +2575,7 @@ public partial class Main : IGuandanNetGame
                 break;
             }
             case "lan_join":
-                lan.JoinManual(lanIpText ?? "");
+                lan.JoinNearbyByCode(lanCodeText ?? "");
                 break;
             case "online_join":
             {
@@ -2555,8 +2602,7 @@ public partial class Main : IGuandanNetGame
                     overlay = "";
                     Clear(overlayLayer);
                     lanNickInput = null;
-                    lanIpInput = null;
-                }
+                            }
                 lan.HostStartGame(); // 座位未满只提示，不开局
                 if (lan.OnlineMode && overlay == "lan")
                     BuildLanLobby();
@@ -2626,7 +2672,6 @@ public partial class Main : IGuandanNetGame
     private bool LanAnyInputFocused()
     {
         return (lanNickInput != null && lanNickInput.isFocused)
-            || (lanIpInput != null && lanIpInput.isFocused)
             || (lanCodeInput != null && lanCodeInput.isFocused)
             || (lanPwdInput != null && lanPwdInput.isFocused)
             || (lanRoomPwdInput != null
@@ -2665,7 +2710,7 @@ public partial class Main : IGuandanNetGame
             }
         }
         // 入口页（附近房间/在线/设置）刷新重建时，用户正输
-        // 昵称/IP/房间号/密码/自定义数字就暂缓重建（重建会
+        // 昵称/房间号/密码/自定义数字就暂缓重建（重建会
         // 丢输入焦点与光标），失焦后 LanUpdate 补建；数据
         // 本身已更新，不影响加入
         if (lan != null && lan.State == "idle"
@@ -2763,7 +2808,6 @@ public partial class Main : IGuandanNetGame
         overlay = "";
         Clear(overlayLayer);
         lanNickInput = null;
-        lanIpInput = null;
         ShowTable();
         StartRound(true); // LanOnStartRound 广播 dealing 快照
     }
@@ -4377,8 +4421,7 @@ public partial class Main : IGuandanNetGame
             overlay = "";
             Clear(overlayLayer);
             lanNickInput = null;
-            lanIpInput = null;
-        }
+            }
         // 新局快照自动关结算弹窗：newDeal 分支已把
         // lanSettlementShown 清掉，不能只靠它判断，
         // 否则弹窗关不掉、下一局按钮点了没反应
@@ -4703,7 +4746,10 @@ public partial class Main : IGuandanNetGame
             && lan != null && lan.State == "idle"
             && !LanAnyInputFocused())
             BuildLanLobby();
-        // 附近房间页：刷新图标搜索时旋转（点刷新加速），绿点呼吸
+        // 入口列表滚动条滑块跟随滚动位置
+        if (overlay == "lan" && lanScrollThumb != null)
+            LanPlaceScrollThumb();
+        // 入口页：刷新图标搜索/连接时旋转（点刷新加速），绿点呼吸
         if (overlay == "lan" && lan != null
             && (lan.DiscoveryActive || lanOnlineMode))
         {

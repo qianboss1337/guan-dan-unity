@@ -179,14 +179,16 @@ public partial class Main
     private static void OpenExternalUrl(string url)
     {
         if (string.IsNullOrEmpty(url)) return;
-        // 只开 https（唯一例外服务器 IP 的 http）：防下发数据
-        // 混入 javascript:/file: 等 scheme 被系统/浏览器执行
+        // 只开 https（唯一例外当前服务器 IP:端口的 http，
+        // 地址走 ServerConfig 远程配置）：防下发数据混入
+        // javascript:/file: 等 scheme 被系统/浏览器执行
         Uri uri;
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri)
             || !string.IsNullOrEmpty(uri.UserInfo)
             || (uri.Scheme != "https"
                 && !(uri.Scheme == "http"
-                    && uri.Host == "42.194.194.77")))
+                    && uri.Host == ServerConfig.Host
+                    && uri.Port == ServerConfig.Port)))
             return;
         url = uri.AbsoluteUri;
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -803,6 +805,10 @@ public partial class Main
             + (showWifiIcon ? 13f + 3f : 0f) + netW;
         if (showBatt)
             w += 7f + (battTxt == "" ? 0f : battW + 3f) + 24f + 1f + 2f;
+        // 延迟显示（V1.7 心跳 pong 往返）：在线房间（含
+        // 只有自己+AI，客人连接在）与已连接的局域网对局
+        // 显示；本地单机 State=idle 不显示；局域网房主
+        // 独自+AI 无客人连接、LatencyMs=-1 也不显示
         bool showLatency = lan != null && lan.State != "idle"
             && lan.LatencyMs >= 0;
         string latencyTxt = showLatency ? lan.LatencyMs + "ms" : "";
@@ -1031,13 +1037,14 @@ public partial class Main
     // 允许头（Access-Control-Allow-Origin: *）。网页版仍不
     // 检测/不弹窗（刷新即最新），只静默上报一次版本+型号
     // 到后台（UpdateWebPingRoutine）。
-    // 源序即优先级：IP 源第一（域名国内直连被拦、开代理才通，
-    // IP 直连不依赖 DNS/备案拦截），域名源第二（同一后端），
-    // 其后才是 GitHub 镜像源。同版本取源序靠前者。
-    private static readonly string[] UpdateSources =
+    // 源序即优先级：服务器两源（IP/域名，同一后端，地址走
+    // ServerConfig 远程配置）在前，其后 GitHub 镜像源。
+    // IP 仍在打包明文例外名单内时 IP 源第一（域名国内直连
+    // 被拦、开代理才通，IP 直连不依赖 DNS/备案拦截）；
+    // 远程换新 IP 后域名源第一、IP 源第二（新 IP http 会被
+    // 系统明文例外拦，排前面只会白等）。同版本取源序靠前者。
+    private static readonly string[] UpdateMirrorSources =
     {
-        "http://42.194.194.77:8989/api/version",
-        "https://qian.baqian.space/api/version",
         "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
         "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
         "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
@@ -1045,21 +1052,52 @@ public partial class Main
         "https://ghfast.top/https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
         "https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
     };
+    private static string[] BuildUpdateSources()
+    {
+        string ip = ServerConfig.HttpIpBase() + "/api/version";
+        string dom = ServerConfig.HttpsDomainBase()
+            + "/api/version";
+        var list = new List<string>();
+        if (ServerConfig.IpCleartextAllowed)
+        {
+            list.Add(ip);
+            list.Add(dom);
+        }
+        else
+        {
+            list.Add(dom);
+            list.Add(ip);
+        }
+        list.AddRange(UpdateMirrorSources);
+        return list.ToArray();
+    }
+    // 源组（服务器地址多源确认用）：服务器两源同一后端算
+    // 一组，jsDelivr 三节点算一组，其余镜像各一组。同一
+    // 地址拿到 ≥2 组才算确认，单个镜像被篡改改不动地址。
+    private static string UpdateSourceGroup(int sourceIdx)
+    {
+        if (sourceIdx < UpdateServerSourceCount) return "server";
+        if (sourceIdx <= 4) return "jsdelivr";
+        if (sourceIdx == 5) return "statically";
+        if (sourceIdx == 6) return "ghfast";
+        return "raw";
+    }
     // 下载/手动下载域名白名单（更新源下发的 apk/ipa/url 字段
     // 逐个校验，不在名单内一律丢弃退回拼装地址，防版本文件
     // 被篡改后把用户引到任意站点下包）：
-    //   qian.baqian.space / 42.194.194.77  Hayden 服务器
+    //   当前服务器域名/IP  ServerConfig 远程配置动态扩展
+    //     （换机后新地址自动进白名单，旧地址自动退出；
+    //     地址本身须多源确认才生效，见 ServerConfig）
     //   github.com / raw.githubusercontent.com /
     //   objects.githubusercontent.com /
     //   release-assets.githubusercontent.com  GitHub 系
     //   cdn/fastly/gcore.jsdelivr.net、cdn.statically.io、
     //   ghfast.top  现有镜像源域名
-    // 协议只认 https；唯一例外 42.194.194.77 可 http（IP 直连
-    // 无证书，安卓安装有签名校验兜底）。
+    // 协议只认 https；唯一例外当前服务器 IP 可 http（IP 直连
+    // 无证书，安卓安装有签名校验兜底）。白名单动态扩展不
+    // 放松包校验：apk/ipa 的 sha256 仍强制，缺失/不符拒下。
     private static readonly string[] UpdateHostWhitelist =
     {
-        "qian.baqian.space",
-        "42.194.194.77",
         "github.com",
         "raw.githubusercontent.com",
         "objects.githubusercontent.com",
@@ -1122,6 +1160,13 @@ public partial class Main
     private readonly List<UnityWebRequest> updateActiveReqs =
         new List<UnityWebRequest>();
     private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
+    // 本轮各源下发的服务器地址候选（host|port|domain ->
+    // 源组集合 + 最高版本 tag），判定后多源确认再应用
+    private readonly Dictionary<string, HashSet<string>>
+        updateServerGroups =
+            new Dictionary<string, HashSet<string>>();
+    private readonly Dictionary<string, string> updateServerTags =
+        new Dictionary<string, string>();
     private int updateBestSourceIdx = int.MaxValue; // 同版本取源序靠前
     private string updateStatus = ""; // checking / latest / failed / newer
     private double updateLastStart;   // Time.realtimeSinceStartup
@@ -1147,6 +1192,17 @@ public partial class Main
         public string tag_name; // 兼容 GitHub API 格式字段（仅解析，不请求）
         public string body;
         public string html_url;
+        // 服务器地址远程下发（V1.7，可选）：旧文件无此字段
+        // 时为 null，用 ServerConfig 默认/上次生效值
+        public UpdateServerField server;
+    }
+
+    [Serializable]
+    public class UpdateServerField
+    {
+        public string host;   // 公网 IPv4 字面量
+        public int port;      // 80/443/1024-65535
+        public string domain; // https/wss 域名
     }
 
     private static int[] VersionParts(string v)
@@ -1293,7 +1349,10 @@ public partial class Main
         int gen = updateGen;
         updateBestData = null;
         updateBestSourceIdx = int.MaxValue;
-        updatePendingSources = UpdateSources.Length;
+        updateServerGroups.Clear();
+        updateServerTags.Clear();
+        string[] sources = BuildUpdateSources();
+        updatePendingSources = sources.Length;
         updateRespondedSources = 0;
         updateRoundStart = Time.realtimeSinceStartup;
         updateFirstValidAt = -1f;
@@ -1302,12 +1361,12 @@ public partial class Main
         StartCoroutine(UpdateRoundWatchdog(gen));
         string stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             .ToString();
-        for (int i = 0; i < UpdateSources.Length; i++)
+        for (int i = 0; i < sources.Length; i++)
         {
             // 加时间戳防 CDN/中间缓存返回旧版本（jsDelivr 分支
             // 缓存忽略参数，靠多源取最高兜底）
             StartCoroutine(UpdateRequestRoutine(gen, i,
-                UpdateSources[i] + "?t=" + stamp));
+                sources[i] + "?t=" + stamp));
         }
     }
 
@@ -1365,8 +1424,76 @@ public partial class Main
         if (gen != updateGen || !updateInflight) return;
         UpdateVersionData best = updateBestData;
         AbortUpdateRound();
+        ApplyServerCandidates();
         if (best != null) HandleUpdateData(best);
         else UpdateRoundFailed();
+    }
+
+    // 服务器地址候选定案：取源组数最多的地址（同组数取
+    // 版本 tag 高者，再同则优先与当前生效一致者，避免
+    // 镜像缓存新旧混杂时来回横跳）；≥2 组算确认，单组
+    // 交 ServerConfig 两轮确认。校验在记录时已做。
+    private void ApplyServerCandidates()
+    {
+        if (updateServerGroups.Count == 0) return;
+        string bestKey = null;
+        int bestGroups = -1;
+        string bestTag = "";
+        string currentKey = ServerConfig.Host + "|"
+            + ServerConfig.Port + "|" + ServerConfig.Domain;
+        foreach (var kv in updateServerGroups)
+        {
+            string tag;
+            updateServerTags.TryGetValue(kv.Key, out tag);
+            tag = tag ?? "";
+            bool better = kv.Value.Count > bestGroups
+                || (kv.Value.Count == bestGroups
+                    && (CompareVersions(tag, bestTag) > 0
+                        || (CompareVersions(tag, bestTag) == 0
+                            && kv.Key == currentKey
+                            && bestKey != currentKey)));
+            if (better)
+            {
+                bestKey = kv.Key;
+                bestGroups = kv.Value.Count;
+                bestTag = tag;
+            }
+        }
+        updateServerGroups.Clear();
+        updateServerTags.Clear();
+        if (bestKey == null) return;
+        string[] parts = bestKey.Split('|');
+        int port;
+        if (parts.Length != 3
+            || !int.TryParse(parts[1], out port)) return;
+        ServerConfig.ApplyCandidate(parts[0], port, parts[2],
+            bestGroups >= 2);
+    }
+
+    // 记录一个源下发的服务器地址候选（格式校验不过整份
+    // 丢弃，不影响该源的版本判定）
+    private void NoteServerCandidate(UpdateVersionData data,
+        int sourceIdx)
+    {
+        if (data == null || data.server == null) return;
+        string host = (data.server.host ?? "").Trim();
+        string domain = (data.server.domain ?? "").Trim()
+            .ToLowerInvariant();
+        int port = data.server.port;
+        if (!ServerConfig.IsValid(host, port, domain)) return;
+        string key = host + "|" + port + "|" + domain;
+        HashSet<string> groups;
+        if (!updateServerGroups.TryGetValue(key, out groups))
+        {
+            groups = new HashSet<string>();
+            updateServerGroups[key] = groups;
+        }
+        groups.Add(UpdateSourceGroup(sourceIdx));
+        string tag = ParseUpdateTag(data);
+        string oldTag;
+        if (!updateServerTags.TryGetValue(key, out oldTag)
+            || CompareVersions(tag, oldTag ?? "") > 0)
+            updateServerTags[key] = tag;
     }
 
     // 更新检测匿名设备标识：独立生成并存 PlayerPrefs，
@@ -1530,15 +1657,16 @@ public partial class Main
     private static bool IsHaydenServerUrl(string url)
     {
         // 必须解析主机名精确比对：前缀匹配会被
-        // 42.194.194.77.evil.com 这类域名冒充，把设备标识
-        // 头发给第三方
+        // <服务器IP>.evil.com 这类域名冒充，把设备标识
+        // 头发给第三方。只认 ServerConfig 当前生效地址，
+        // 换机后旧 IP（可能被回收转给别人）不再收到设备头
         Uri uri;
         if (string.IsNullOrEmpty(url)
             || !Uri.TryCreate(url, UriKind.Absolute, out uri))
             return false;
         string host = uri.Host.ToLowerInvariant();
-        return host == "42.194.194.77"
-            || host == "qian.baqian.space";
+        return host == ServerConfig.Host
+            || host == ServerConfig.Domain;
     }
 
     // 网页版静默上报：进首页后向服务器 /api/version 发一次
@@ -1553,10 +1681,13 @@ public partial class Main
     {
         string page = Application.absoluteURL ?? "";
         Uri pageUri;
+        // IP 页面（http 直连）走 IP 源，域名/Pages 页面走
+        // 域名源；地址走 ServerConfig 远程配置
         bool ipPage = Uri.TryCreate(page, UriKind.Absolute,
                 out pageUri)
-            && pageUri.Host == "42.194.194.77";
-        string url = ipPage ? UpdateSources[0] : UpdateSources[1];
+            && ServerConfig.IsPublicIpv4(pageUri.Host);
+        string url = (ipPage ? ServerConfig.HttpIpBase()
+            : ServerConfig.HttpsDomainBase()) + "/api/version";
         url += "?t=" + DateTimeOffset.UtcNow
             .ToUnixTimeSeconds().ToString();
         var req = UnityWebRequest.Get(url);
@@ -1576,6 +1707,25 @@ public partial class Main
         float wait = Time.realtimeSinceStartup + 1f;
         while (!op.isDone && Time.realtimeSinceStartup < wait)
             yield return null;
+        // 网页版不查更新，但顺带读服务器地址下发：响应来自
+        // 服务器本身（域名源有 TLS；IP 页面本身就是 http
+        // 明文页，配置可信度不低于页面），校验通过直接
+        // 生效，邀请链接/房间列表下次用新地址
+        if (op.isDone
+            && req.result == UnityWebRequest.Result.Success
+            && req.responseCode == 200
+            && req.downloadedBytes <= (ulong)UpdateJsonMaxBytes)
+        {
+            try
+            {
+                var data = JsonUtility.FromJson<UpdateVersionData>(
+                    req.downloadHandler.text);
+                if (data != null && data.server != null)
+                    ServerConfig.ApplyCandidate(data.server.host,
+                        data.server.port, data.server.domain, true);
+            }
+            catch (Exception) { }
+        }
         req.Dispose();
     }
 
@@ -1630,6 +1780,7 @@ public partial class Main
         // 不计入判定）；不先到先得，全部源回来后取最高版
         if (data != null && IsValidUpdateTag(ParseUpdateTag(data)))
         {
+            NoteServerCandidate(data, sourceIdx);
             if (sourceIdx < UpdateServerSourceCount
                 && updateServerValidAt < 0f)
                 updateServerValidAt = Time.realtimeSinceStartup;
@@ -1715,9 +1866,9 @@ public partial class Main
             return "";
         if (url.StartsWith("//")) url = "https:" + url;
         else if (url.StartsWith("/"))
-            url = "https://qian.baqian.space" + url;
+            url = ServerConfig.HttpsDomainBase() + url;
         else if (!url.Contains("://"))
-            url = "https://qian.baqian.space/"
+            url = ServerConfig.HttpsDomainBase() + "/"
                 + url.TrimStart('/');
         Uri uri;
         if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return "";
@@ -1726,18 +1877,22 @@ public partial class Main
         if (!string.IsNullOrEmpty(uri.UserInfo)) return "";
         string host = uri.Host.ToLowerInvariant();
         if (host.EndsWith(".")) return "";
-        bool hostOk = false;
-        foreach (string h in UpdateHostWhitelist)
-            if (host == h) { hostOk = true; break; }
+        bool hostOk = host == ServerConfig.Host
+            || host == ServerConfig.Domain;
+        if (!hostOk)
+            foreach (string h in UpdateHostWhitelist)
+                if (host == h) { hostOk = true; break; }
         if (!hostOk) return "";
         bool portOk = uri.IsDefaultPort
-            || (host == "42.194.194.77" && uri.Port == 8989);
+            || (host == ServerConfig.Host
+                && uri.Port == ServerConfig.Port);
         if (!portOk) return "";
         // 路径也收窄到各源的合法前缀：下发字段被篡改时不能
         // 把用户引到同域名下的任意路径（如后台/其他文件）
         string path = uri.AbsolutePath;
         bool pathOk;
-        if (host == "qian.baqian.space" || host == "42.194.194.77")
+        if (host == ServerConfig.Domain
+            || host == ServerConfig.Host)
             pathOk = path.StartsWith("/download/");
         else if (host == "github.com")
             pathOk = path.StartsWith(
@@ -1758,8 +1913,8 @@ public partial class Main
             pathOk = true;
         if (!pathOk) return "";
         if (uri.Scheme == "https") return uri.AbsoluteUri;
-        // 唯一 http 例外：服务器 IP 直连（无证书）
-        if (uri.Scheme == "http" && host == "42.194.194.77")
+        // 唯一 http 例外：当前服务器 IP 直连（无证书）
+        if (uri.Scheme == "http" && host == ServerConfig.Host)
             return uri.AbsoluteUri;
         return "";
     }
@@ -2351,13 +2506,26 @@ public partial class Main
             string ext = Application.platform ==
                 RuntimePlatform.Android ? ".apk" : ".ipa";
             var sourceList = new List<string>();
-            string ipUrl = "http://42.194.194.77:8989/download/"
+            string ipUrl = ServerConfig.HttpIpBase() + "/download/"
                 + updateTag + "/YiQiLaiGuanDan" + ext;
-            string serverUrl = "https://qian.baqian.space/download/"
-                + updateTag + "/YiQiLaiGuanDan" + ext;
-            sourceList.Add(ipUrl);
-            if (!sourceList.Contains(serverUrl))
+            string serverUrl = ServerConfig.HttpsDomainBase()
+                + "/download/" + updateTag
+                + "/YiQiLaiGuanDan" + ext;
+            // IP 在明文例外名单内时 IP 第一；远程换新 IP 后
+            // 域名第一（新 IP http 原生端会被系统拦，探针
+            // 并行测速虽不阻塞，兜底序也别把死源排前面）
+            if (ServerConfig.IpCleartextAllowed)
+            {
+                sourceList.Add(ipUrl);
+                if (!sourceList.Contains(serverUrl))
+                    sourceList.Add(serverUrl);
+            }
+            else
+            {
                 sourceList.Add(serverUrl);
+                if (!sourceList.Contains(ipUrl))
+                    sourceList.Add(ipUrl);
+            }
             if (!string.IsNullOrEmpty(primary)
                 && !sourceList.Contains(primary))
                 sourceList.Add(primary);

@@ -3,7 +3,8 @@
 // 端口 39127 起顺延 50 个），Unity 版可与正式版/Godot 版同房混打：
 //  · 房主权威、客人发意图、按收件人快照、5 秒心跳 20 秒判死、
 //    token 重连；附近房间自动发现（UDP 39177：加入页子网单播扫描
-//   + 广播，房主应答房间名/人数，点加入直连），手动输 IP 保留。
+//   + 广播，房主应答房间号/昵称/人数，点加入或输 6 位房间号
+//   按号匹配发现结果直连；邀请链接带房主地址，粘贴可加入）。
 //  · 建房后 4 个空座（房主占 0 号座），不自动 AI 补位：每座旁手动
 //    「+ AI」添加/移除，座位满才能开始；真人可点准备（房主不强制
 //    全员准备）。联机固定完整对局（升级打 A），mode 恒 "full"。
@@ -15,7 +16,7 @@
 //   var lan = gameObject.AddComponent<GuandanLan>();
 //   lan.Setup(this); // this 实现 IGuandanNetGame
 //   lan.Nickname = "小明"; lan.CreateRoom(); lan.HostAddAi(1); ...
-//   lan.JoinManual("192.168.1.5:39127"); lan.ToggleReady();
+//   lan.JoinNearbyByCode("343767"); lan.ToggleReady();
 //   lan.GuestSendPlay(ids); lan.GuestSendPass(); lan.LeaveRoom();
 // 在线联机为服务器权威：连 /ws/game/<房间号>，所有人走 guest
 // 流程，房主管理动作发上行（start/addAi/kick/settings 等），
@@ -133,7 +134,8 @@ public class LanRoomInfo
 {
     public string Host = "";      // 房主 IP（以 UDP 来源地址为准）
     public int Port;
-    public string Name = "";      // 房主昵称，房间名 = Name + "的房间"
+    public string Name = "";      // 房主昵称（列表小字显示，不拼房间名）
+    public string Code = "";      // 6 位房间号（旧版房主无此字段为空）
     public int Players;           // 已占座位 0-4（含 AI）
     public bool Started;          // 对局已开始
     public string Spectate = "allow"; // off/allow/first
@@ -470,6 +472,253 @@ public static class GuandanJson
     {
         object v;
         return d != null && d.TryGetValue(key, out v) && v is bool ? (bool)v : def;
+    }
+}
+
+/// <summary>在线服务器地址（V1.7 远程下发）。
+/// version-unity.json 与服务器 /api/version 带可选字段
+///   "server": {"host": "1.2.3.4", "port": 8989,
+///              "domain": "example.com"}
+/// App 查更新时读到并校验通过后生效、存 PlayerPrefs，
+/// 冷启动先用上次生效值；旧文件无此字段/读不到时用包里
+/// 写死的默认常量。以后换服务器只改版本文件（与新机后端
+/// 环境变量），已装的 V1.7+ 自动跟过去，不用发新版救人。
+///
+/// 明文放行方案（打包时系统例外只放行默认 IP，远程新 IP
+/// 的 http/ws 在 iOS ATS/安卓上会被系统拦）：
+///  · 域名通道 https/wss 不受明文例外限制，任何新域名
+///    配好证书即可用，是换机后的主通道；
+///  · IP 通道 http/ws 只在 host 仍是默认 IP（例外名单内）
+///    时排第一（国内直连域名被拦时靠它）；host 已换新时
+///    域名排第一、IP 退为兜底（网页版浏览器无 ATS 限制
+///    照常可用；原生端若系统拦下，连接阶段快速失败后
+///    自动回退域名，不干等超时）。V1.7 打包时若决定放宽
+///    明文例外（Editor 后处理文件，不在本文件），IP 兜底
+///    在原生端也能真正通，代码不用再改。
+///  · 邀请链接是发给朋友浏览器打开的，不受 App 明文
+///    例外限制，始终用远程 host:port 的 http 网页地址。
+///  · 下载白名单随远程 host/domain 动态扩展，但包的
+///    sha256 强制校验不变（Main.Extras）。
+///
+/// 防投毒：字段严格校验（host 只认公网 IPv4 字面量，
+/// 拒绝内网/回环/保留段，防把 App 引去打局域网设备或
+/// 把设备标识头发给内网服务；domain 只认合法主机名，
+/// 拒绝镜像/GitHub 等第三方域名冒充服务器；port 只认
+/// 80/443/1024-65535）。且新地址须多源确认才生效：
+/// 同一轮查更新里至少两个独立源组（服务器/jsDelivr/
+/// statically/ghfast/raw）给出同一地址，或与上一轮待
+/// 确认值一致（两轮确认），单个镜像被篡改改不动地址。
+/// </summary>
+public static class ServerConfig
+{
+    // 包里写死的默认地址：远程配置缺失/非法/未确认时用它。
+    // 明文例外（iOS ATS/安卓 networkSecurityConfig）打包时
+    // 只放行 DefaultHost，改这里必须同步改 Editor 后处理。
+    public const string DefaultHost = "42.194.194.77";
+    public const int DefaultPort = 8989;
+    public const string DefaultDomain = "qian.baqian.space";
+
+    const string PrefHost = "server_host";
+    const string PrefPort = "server_port";
+    const string PrefDomain = "server_domain";
+    const string PrefPendingHost = "server_pending_host";
+    const string PrefPendingPort = "server_pending_port";
+    const string PrefPendingDomain = "server_pending_domain";
+
+    static bool _loaded;
+    static string _host = DefaultHost;
+    static int _port = DefaultPort;
+    static string _domain = DefaultDomain;
+
+    static void EnsureLoaded()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        // 上次生效的远程配置（存前已校验，读回再校验一遍，
+        // PlayerPrefs 被改坏也不认）
+        string h = PlayerPrefs.GetString(PrefHost, "");
+        int p = PlayerPrefs.GetInt(PrefPort, 0);
+        string d = PlayerPrefs.GetString(PrefDomain, "");
+        if (IsValid(h, p, d))
+        {
+            _host = h.Trim();
+            _port = p;
+            _domain = d.Trim().ToLowerInvariant();
+        }
+    }
+
+    public static string Host
+    {
+        get { EnsureLoaded(); return _host; }
+    }
+    public static int Port
+    {
+        get { EnsureLoaded(); return _port; }
+    }
+    public static string Domain
+    {
+        get { EnsureLoaded(); return _domain; }
+    }
+    // IP 通道是否仍在打包明文例外名单内（决定 IP/域名排序）
+    public static bool IpCleartextAllowed
+    {
+        get { return Host == DefaultHost; }
+    }
+
+    public static string HttpIpBase()
+    {
+        return "http://" + Host + ":" + Port;
+    }
+    public static string HttpsDomainBase()
+    {
+        return "https://" + Domain;
+    }
+    public static string WsIpBase()
+    {
+        return "ws://" + Host + ":" + Port + "/ws/game/";
+    }
+    public static string WssDomainBase()
+    {
+        return "wss://" + Domain + "/ws/game/";
+    }
+    // 邀请链接基址：朋友浏览器打开，不受 App 明文例外限制
+    public static string InvitePlayUrl()
+    {
+        return HttpIpBase() + "/play/?room=";
+    }
+
+    // 字段校验（下发值与 PlayerPrefs 读回共用）
+    public static bool IsValid(string host, int port, string domain)
+    {
+        return IsPublicIpv4(host) && IsValidPort(port)
+            && IsValidDomain(domain);
+    }
+
+    public static bool IsValidPort(int port)
+    {
+        return port == 80 || port == 443
+            || (port >= 1024 && port <= 65535);
+    }
+
+    // 只认公网 IPv4 字面量：四段十进制、无前导零（防八进制
+    // 解析差异）、拒绝内网/回环/链路本地/组播/保留段
+    public static bool IsPublicIpv4(string host)
+    {
+        if (string.IsNullOrEmpty(host)) return false;
+        string[] parts = host.Trim().Split('.');
+        if (parts.Length != 4) return false;
+        int[] o = new int[4];
+        for (int i = 0; i < 4; i++)
+        {
+            string s = parts[i];
+            if (s.Length == 0 || s.Length > 3) return false;
+            if (s.Length > 1 && s[0] == '0') return false;
+            foreach (char c in s)
+                if (c < '0' || c > '9') return false;
+            if (!int.TryParse(s, out o[i]) || o[i] > 255)
+                return false;
+        }
+        if (o[0] == 0 || o[0] == 10 || o[0] == 127) return false;
+        if (o[0] == 172 && o[1] >= 16 && o[1] <= 31) return false;
+        if (o[0] == 192 && o[1] == 168) return false;
+        if (o[0] == 169 && o[1] == 254) return false;
+        if (o[0] == 100 && o[1] >= 64 && o[1] <= 127) return false;
+        if (o[0] >= 224) return false; // 组播/保留/广播
+        if (o[0] == 192 && o[1] == 0) return false; // 192.0.0/24 等
+        if (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+            return false; // 基准测试段
+        return true;
+    }
+
+    // 只认合法主机名：小写字母/数字/连字符标签、至少一个
+    // 点、末段纯字母≥2；拒绝 IP 字面量、尾点、以及更新
+    // 镜像/GitHub 等第三方域名冒充服务器（设备标识头与
+    // 房间流量不能被引去第三方）
+    static readonly string[] DomainDenylist =
+    {
+        "github.com", "raw.githubusercontent.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "cdn.jsdelivr.net", "fastly.jsdelivr.net",
+        "gcore.jsdelivr.net", "cdn.statically.io", "ghfast.top",
+    };
+    public static bool IsValidDomain(string domain)
+    {
+        if (string.IsNullOrEmpty(domain)) return false;
+        string d = domain.Trim().ToLowerInvariant();
+        if (d.Length < 4 || d.Length > 253) return false;
+        if (d.StartsWith(".") || d.EndsWith(".")) return false;
+        if (!d.Contains(".")) return false;
+        if (IsPublicIpv4(d)) return false;
+        string[] labels = d.Split('.');
+        foreach (string label in labels)
+        {
+            if (label.Length == 0 || label.Length > 63)
+                return false;
+            if (label[0] == '-' || label[label.Length - 1] == '-')
+                return false;
+            foreach (char c in label)
+                if (!((c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '-'))
+                    return false;
+        }
+        string tld = labels[labels.Length - 1];
+        if (tld.Length < 2) return false;
+        foreach (char c in tld)
+            if (c < 'a' || c > 'z') return false;
+        foreach (string bad in DomainDenylist)
+            if (d == bad || d.EndsWith("." + bad)) return false;
+        return true;
+    }
+
+    // 应用一个候选地址。confirmed=true 表示已多源确认
+    // （Main.Extras 统计源组后传入）；未确认的新地址只存
+    // 待确认，与上一轮待确认一致时按两轮确认生效。
+    // 返回 true 表示当前生效地址发生了变化。
+    public static bool ApplyCandidate(string host, int port,
+        string domain, bool confirmed)
+    {
+        EnsureLoaded();
+        if (!IsValid(host, port, domain)) return false;
+        host = host.Trim();
+        domain = domain.Trim().ToLowerInvariant();
+        if (host == _host && port == _port && domain == _domain)
+        {
+            ClearPending();
+            return false;
+        }
+        if (!confirmed)
+        {
+            string ph = PlayerPrefs.GetString(PrefPendingHost, "");
+            int pp = PlayerPrefs.GetInt(PrefPendingPort, 0);
+            string pd = PlayerPrefs.GetString(PrefPendingDomain, "");
+            if (!(ph == host && pp == port && pd == domain))
+            {
+                PlayerPrefs.SetString(PrefPendingHost, host);
+                PlayerPrefs.SetInt(PrefPendingPort, port);
+                PlayerPrefs.SetString(PrefPendingDomain, domain);
+                PlayerPrefs.Save();
+                return false; // 第一轮先记下，下一轮再确认
+            }
+            // 与上一轮待确认一致：两轮确认通过
+        }
+        _host = host;
+        _port = port;
+        _domain = domain;
+        PlayerPrefs.SetString(PrefHost, host);
+        PlayerPrefs.SetInt(PrefPort, port);
+        PlayerPrefs.SetString(PrefDomain, domain);
+        ClearPending();
+        PlayerPrefs.Save();
+        return true;
+    }
+
+    static void ClearPending()
+    {
+        PlayerPrefs.DeleteKey(PrefPendingHost);
+        PlayerPrefs.DeleteKey(PrefPendingPort);
+        PlayerPrefs.DeleteKey(PrefPendingDomain);
+        PlayerPrefs.Save();
     }
 }
 
@@ -827,7 +1076,7 @@ public class GuandanLan : MonoBehaviour
 
 
     // ---------- 在线服务器连接（WebSocket，服务器权威） ----------
-    // 服务器 ws://42.194.194.77:8989/ws/game/<房间号>：牌局在
+    // 服务器 ws(s)://<ServerConfig 地址>/ws/game/<房间号>：牌局在
     // 服务器上算，所有人（包括建房者）都是 guest，裸 JSON 消息
     // 直发直收（无信封）。后台线程收消息入队，主线程 Update 里
     // DispatchOnline 分发；发送走信号量串行化，避免并发 SendAsync。
@@ -1175,8 +1424,9 @@ public class GuandanLan : MonoBehaviour
     public string StatusText = "";
     public int LatencyMs = -1; // 最近一次 ping 往返毫秒，-1 未测
     public string ErrorText = "";
-    public string HostAddress = "";
+    public string HostAddress = ""; // 房主地址 host:port（仅邀请链接内部用，不再界面展示）
     public List<string> HostCandidates = new List<string>();
+    public string LanRoomCode = ""; // 局域网 6 位房间号（房主建房生成/客人加入时记下）
     public List<NetSeatInfo> Seats = new List<NetSeatInfo>(); // 主机坐标，恒 4 张
     public bool SelftestRunning;
     public RoomSettings Settings = new RoomSettings();
@@ -1236,8 +1486,9 @@ public class GuandanLan : MonoBehaviour
             return sb.ToString();
         }
     }
-    // 主通道 wss（qian.baqian.space 已有 https/wss 反代）；
-    // 原生端 IP 直连优先、wss 回退（OnlineRelay 内）。
+    // 主通道 wss（服务器域名已有 https/wss 反代）；原生端
+    // IP 直连优先、wss 回退（OnlineRelay 内），地址一律
+    // 走 ServerConfig（远程下发，默认常量兜底）。
     // 网页版按页面协议选址：http IP 页面走明文 ws 直连 IP
     // （域名国内直连被拦时 IP 页面才能玩），https 页面
     // （Pages/域名）走 wss——https 页面浏览器禁连明文 ws，
@@ -1253,17 +1504,28 @@ public class GuandanLan : MonoBehaviour
             StringComparison.OrdinalIgnoreCase);
     }
 #endif
-    // 在线 HTTP 基址（房间列表/延迟 ping）：原生 IP 直连；
-    // 网页 http 页面 IP、https 页面域名，与 WS 选址一致
+    // 在线 HTTP 基址（房间列表）：原生 IP 直连；网页 http
+    // 页面 IP、https 页面域名，与 WS 选址一致
     string OnlineHttpBase()
     {
 #if UNITY_WEBGL
         return WebPageIsHttp()
-            ? "http://42.194.194.77:8989"
-            : "https://qian.baqian.space";
+            ? ServerConfig.HttpIpBase()
+            : ServerConfig.HttpsDomainBase();
 #else
-        return "http://42.194.194.77:8989";
+        return ServerConfig.HttpIpBase();
 #endif
+    }
+    // 原生端 HTTP 候选序：IP 仍在明文例外名单内时 IP 第一
+    // （国内直连域名被拦靠它）；远程换了新 IP 时域名第一、
+    // IP 兜底（新 IP http 会被系统明文例外拦，排前面只会
+    // 白等超时）。网页版按页面协议单选，不走这里。
+    string[] OnlineHttpCandidates(string path)
+    {
+        string ip = ServerConfig.HttpIpBase() + path;
+        string dom = ServerConfig.HttpsDomainBase() + path;
+        return ServerConfig.IpCleartextAllowed
+            ? new[] { ip, dom } : new[] { dom, ip };
     }
     string OnlineUrl(bool host, bool fallback = false)
     {
@@ -1279,10 +1541,16 @@ public class GuandanLan : MonoBehaviour
         return string.IsNullOrEmpty(OnlinePassword)
             ? "" : Sha256Hex(OnlinePassword);
     }
-    public const string OnlineServerWs =
-        "wss://qian.baqian.space/ws/game/";
-    public const string OnlineServerWsFallback =
-        "ws://42.194.194.77:8989/ws/game/";
+    // WS 基址走 ServerConfig（远程下发）；保留旧名字作
+    // 属性，外部引用不用改
+    public static string OnlineServerWs
+    {
+        get { return ServerConfig.WssDomainBase(); }
+    }
+    public static string OnlineServerWsFallback
+    {
+        get { return ServerConfig.WsIpBase(); }
+    }
     // 手动输已锁房号密码不对：UI 据此弹密码框重试（#19）
     public string BadPasswordCode = "";
     public int BadPasswordSeq;
@@ -1566,8 +1834,12 @@ public class GuandanLan : MonoBehaviour
     }
 
     // ---------- 一键邀请（V1.6） ----------
-    public const string InvitePlayUrl =
-        "http://42.194.194.77:8989/play/?room=";
+    // 邀请链接基址走 ServerConfig 远程地址（朋友浏览器
+    // 打开，不受 App 明文例外限制）；保留旧名字作属性
+    public static string InvitePlayUrl
+    {
+        get { return ServerConfig.InvitePlayUrl(); }
+    }
 
     /// <summary>邀请文案：含房间号和网页链接，不带房间密码。</summary>
     public static string BuildInviteText(string roomCode)
@@ -1589,6 +1861,66 @@ public class GuandanLan : MonoBehaviour
         string byParam = ExtractAfterKeyword(text, "room=");
         if (byParam != "") return byParam;
         return ExtractAfterKeyword(text, "房间号");
+    }
+
+    // ---------- 局域网邀请（V1.7） ----------
+    // 链接形态：.../play/?lan=1&room=343767&host=192.168.1.5&port=39127
+    // 网页版点开不处理 lan 参数（局域网只能 App 内粘贴加入），
+    // 房间号仍可被 ExtractRoomCode 读出。host/port 只在邀请
+    // 链接内部传递，界面不再提供手动输 IP 入口。
+    public static string BuildLanInviteText(string roomCode,
+        string host, int port)
+    {
+        return "一起来掼蛋开房啦！局域网房间号 " + roomCode
+            + "，连同一 WiFi 后打开 App 的局域网联机，点「粘贴邀请」"
+            + "就能进房：" + InvitePlayUrl + roomCode
+            + "&lan=1&host=" + host + "&port=" + port;
+    }
+
+    /// <summary>从局域网邀请文案/链接提取房主地址。
+    /// 认 host=/port= 参数形态；host 须为 IPv4 字面量、
+    /// port 1-65535，否则返回 false（不拿任意文本当地址）。</summary>
+    public static bool ExtractLanInvite(string text,
+        out string host, out int port, out string roomCode)
+    {
+        host = ""; port = 0;
+        roomCode = ExtractRoomCode(text ?? "");
+        if (string.IsNullOrEmpty(text)) return false;
+        string h = ExtractParamValue(text, "host=");
+        string p = ExtractParamValue(text, "port=");
+        int pv;
+        if (!IsIpv4Literal(h) || !int.TryParse(p, out pv)
+            || pv <= 0 || pv > 65535) return false;
+        host = h; port = pv;
+        return true;
+    }
+
+    // 参数值：关键字后取到 & / 空白 / 标点为止
+    static string ExtractParamValue(string text, string keyword)
+    {
+        int at = text.IndexOf(keyword,
+            StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return "";
+        int i = at + keyword.Length, start = i;
+        while (i < text.Length
+            && ((text[i] >= '0' && text[i] <= '9')
+                || text[i] == '.')) i++;
+        return text.Substring(start, i - start);
+    }
+
+    static bool IsIpv4Literal(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var parts = text.Split('.');
+        if (parts.Length != 4) return false;
+        foreach (var part in parts)
+        {
+            int v;
+            if (part.Length == 0 || part.Length > 3
+                || !int.TryParse(part, out v)
+                || v < 0 || v > 255) return false;
+        }
+        return true;
     }
 
     // 关键字后跳过分隔符（空格/冒号等）取恰好 6 位数字；
@@ -1710,6 +2042,7 @@ public class GuandanLan : MonoBehaviour
         if (settings != null) { Settings = settings.Clone(); Settings.Sanitize(); }
         if (State != "idle") return false;
         Mode = "full"; // 联机固定完整对局
+        OnlineMode = false;
         ErrorText = "";
         string name = Nickname.Trim();
         if (name.Length == 0)
@@ -1743,6 +2076,8 @@ public class GuandanLan : MonoBehaviour
         }
         State = "hosting";
         LatencyMs = -1;
+        LanRoomCode = UnityEngine.Random.Range(100000, 1000000)
+            .ToString();
         MySeat = 0;
         InGame = false;
         _seatTokens.Clear(); _seatTokens[0] = _token;
@@ -2155,6 +2490,7 @@ public class GuandanLan : MonoBehaviour
         if (_relay != null) { _relay.Close(); _relay = null; }
         OnlineMode = false;
         OnlineRoomCode = "";
+        LanRoomCode = "";
         _onlineCreate = false;
         if (_server != null)
         {
@@ -2181,6 +2517,7 @@ public class GuandanLan : MonoBehaviour
         InGame = false;
         HostAddress = "";
         HostCandidates = new List<string>();
+        LanRoomCode = "";
         RefreshSeatsPreview();
         LobbyChanged();
     }
@@ -2346,17 +2683,8 @@ public class GuandanLan : MonoBehaviour
                 });
                 break;
             case "pong":
-            {
-                long t = GuandanJson.GetLong(msg, "t", 0);
-                if (t > 0 && !OnlineMode)
-                {
-                    int rtt = (int)(Conn.NowMs() - t);
-                    if (rtt < 0 || rtt > 10000) break;
-                    LatencyMs = LatencyMs < 0 ? rtt
-                        : (LatencyMs * 2 + rtt) / 3;
-                }
+                NotePong(GuandanJson.GetLong(msg, "t", 0));
                 break;
-            }
         }
     }
 
@@ -2560,17 +2888,46 @@ public class GuandanLan : MonoBehaviour
 
     // ---------- 加入房间（客人） ----------
 
-    public bool JoinManual(string text)
+    // 粘贴局域网邀请加入：链接带房主地址，解析后直连；
+    // 解析不出地址（只有房间号）时按号匹配附近发现结果
+    public bool JoinLanInvite(string text)
     {
-        var parts = (text ?? "").Trim().Split(':');
+        string host, code;
         int port;
-        if (parts.Length != 2 || !int.TryParse(parts[1].Trim(), out port))
+        if (ExtractLanInvite(text, out host, out port, out code))
         {
-            ErrorText = "格式不对，填主机显示的 IP:端口，如 192.168.1.5:" + BasePort;
+            LanRoomCode = code;
+            return JoinHostPort(host, port);
+        }
+        code = ExtractRoomCode(text ?? "");
+        if (code != "") return JoinNearbyByCode(code);
+        ErrorText = "剪贴板里没找到局域网邀请，请重新复制再粘贴";
+        LobbyChanged();
+        return false;
+    }
+
+    // 输 6 位房间号加入：按号匹配附近发现到的房间直连；
+    // 没发现（不在同一 WiFi/房主旧版无房间号）明确提示，
+    // 不冒充已加入。发现列表由加入页 StartDiscovery 维护。
+    public bool JoinNearbyByCode(string roomCode)
+    {
+        string code = (roomCode ?? "").Trim();
+        if (!IsRoomCode(code))
+        {
+            ErrorText = "房间号是 6 位数字";
             LobbyChanged();
             return false;
         }
-        return JoinHostPort(parts[0].Trim(), port);
+        foreach (var r in NearbyRooms)
+            if (r.Code == code)
+            {
+                LanRoomCode = code;
+                return JoinHostPort(r.Host, r.Port);
+            }
+        ErrorText = "没找到房间 " + code
+            + "，确认与房主连同一 WiFi，再点刷新试试";
+        LobbyChanged();
+        return false;
     }
 
     public bool JoinHostPort(string host, int port)
@@ -2590,12 +2947,13 @@ public class GuandanLan : MonoBehaviour
         }
         if (string.IsNullOrEmpty(host) || port <= 0 || port > 65535)
         {
-            ErrorText = "格式不对，填主机显示的 IP:端口，如 192.168.1.5:" + BasePort;
+            ErrorText = "邀请链接不对，重新复制再粘贴";
             LobbyChanged();
             return false;
         }
         Nickname = name;
         SaveIdentity();
+        OnlineMode = false;
         StopDiscovery();
         _guestHost = host;
         _guestPort = port;
@@ -2662,10 +3020,17 @@ public class GuandanLan : MonoBehaviour
         // https 页面 wss 域名（浏览器混合内容限制）
         _relay = new OnlineRelay(OnlineUrl(create, WebPageIsHttp()));
 #else
-        // 原生端 IP 直连优先：域名国内直连被拦时不用先等
-        // wss 超时，IP 失败再回退域名 wss
-        _relay = new OnlineRelay(OnlineUrl(create, true),
-            OnlineUrl(create));
+        // 原生端排序同 OnlineHttpCandidates：IP 在明文例外
+        // 名单内时 IP 直连优先（域名国内直连被拦时不用先等
+        // wss 超时），失败回退域名 wss；远程换新 IP 后域名
+        // 主通道、IP 兜底（新 IP ws 会被系统拦，连接阶段
+        // 快速失败再回退，不干等）
+        if (ServerConfig.IpCleartextAllowed)
+            _relay = new OnlineRelay(OnlineUrl(create, true),
+                OnlineUrl(create));
+        else
+            _relay = new OnlineRelay(OnlineUrl(create),
+                OnlineUrl(create, true));
 #endif
         _guestConn = new Conn(_relay);
         // 新进房先清掉上一房间的 hostSeat，等 welcome 下发；
@@ -3278,17 +3643,8 @@ public class GuandanLan : MonoBehaviour
                     });
                 break;
             case "pong":
-            {
-                long t = GuandanJson.GetLong(msg, "t", 0);
-                if (t > 0 && !OnlineMode)
-                {
-                    int rtt = (int)(Conn.NowMs() - t);
-                    if (rtt < 0 || rtt > 10000) break;
-                    LatencyMs = LatencyMs < 0 ? rtt
-                        : (LatencyMs * 2 + rtt) / 3;
-                }
+                NotePong(GuandanJson.GetLong(msg, "t", 0));
                 break;
-            }
         }
     }
 
@@ -3366,6 +3722,7 @@ public class GuandanLan : MonoBehaviour
             if (_relay != null) { _relay.Close(); _relay = null; }
             OnlineMode = false;
             OnlineRoomCode = "";
+            LanRoomCode = "";
             RefreshSeatsPreview();
             LobbyChanged();
         }
@@ -3385,6 +3742,7 @@ public class GuandanLan : MonoBehaviour
         if (_relay != null) { _relay.Close(); _relay = null; }
         OnlineMode = false;
         OnlineRoomCode = "";
+        LanRoomCode = "";
         _onlineCreate = false;
         _onlineJoinDeadlineMs = 0;
         State = "idle";
@@ -3494,11 +3852,7 @@ public class GuandanLan : MonoBehaviour
 #if UNITY_WEBGL
         string[] urls = { OnlineHttpBase() + "/api/rooms" };
 #else
-        string[] urls =
-        {
-            OnlineHttpBase() + "/api/rooms",
-            "https://qian.baqian.space/api/rooms",
-        };
+        string[] urls = OnlineHttpCandidates("/api/rooms");
 #endif
         Dictionary<string, object> parsed = null;
         foreach (string url in urls)
@@ -3604,57 +3958,26 @@ public class GuandanLan : MonoBehaviour
         }
     }
 
-    long _serverPingAtMs;
-    bool _serverPingBusy;
-    // 在线延迟统一测服务器 HTTP 往返（不测对方手机）
-    System.Collections.IEnumerator ServerPingRoutine()
+    // 延迟（V1.7）：走已有连接心跳 ping/pong 往返，不再
+    // 每 2 秒 HTTP 查房间列表测速（旧法测的是 HTTP 建连+
+    // 列表生成，5G 下虚高到 226ms，还白打服务器接口）。
+    // 心跳每 1 秒发 ping 带本机时间戳 t，对端原样回 pong：
+    // 在线客人↔服务器、局域网客人↔房主、局域网房主↔客人
+    // 三条路共用 NotePong。在线房间哪怕只有自己+AI，客人
+    // 连接也在，照常有延迟；本地单机 State=idle 不显示
+    // （Main.Extras 状态栏判定）；局域网房主独自一人+AI
+    // 时没有客人连接、无 pong 可测，LatencyMs 保持 -1
+    // 不显示，不拿 0ms 造假。
+    long _lastPongAtMs;
+    void NotePong(long t)
     {
-        _serverPingBusy = true;
-        try { yield return ServerPingInner(); }
-        finally { _serverPingBusy = false; }
-    }
-    System.Collections.IEnumerator ServerPingInner()
-    {
-        // 与 WS/房间列表同选址：原生 IP，网页按页面协议
-        // IP 优先、域名兜底（与房间列表一致）：任一通
-        // 就有延迟显示，不因单源被拦恒 -1。
-        // 只测 /api/rooms 轻量端点且不带设备头：打
-        // /api/version 每 2 秒一次会污染后台更新请求记录
-#if UNITY_WEBGL
-        string[] pingUrls = { OnlineHttpBase() + "/api/rooms" };
-#else
-        string[] pingUrls =
-        {
-            OnlineHttpBase() + "/api/rooms",
-            "https://qian.baqian.space/api/rooms",
-        };
-#endif
-        bool pingOk = false;
-        foreach (string pingUrl in pingUrls)
-        {
-            long pt0 = Conn.NowMs();
-            using (var req = UnityWebRequest.Get(pingUrl))
-            {
-                req.timeout = 5;
-                yield return req.SendWebRequest();
-                if (req.result == UnityWebRequest.Result.Success
-                    && OnlineMode && State != "idle")
-                {
-                    int rtt = (int)(Conn.NowMs() - pt0);
-                    if (rtt >= 0 && rtt <= 10000)
-                    {
-                        LatencyMs = LatencyMs < 0 ? rtt
-                            : (LatencyMs * 2 + rtt) / 3;
-                        pingOk = true;
-                    }
-                    break;
-                }
-            }
-            if (!OnlineMode || State == "idle") break;
-        }
-        // 全部失败：延迟清零，不拿旧数值假活
-        if (!pingOk && OnlineMode && State != "idle")
-            LatencyMs = -1;
+        if (t <= 0 || State == "idle") return;
+        long now = Conn.NowMs();
+        int rtt = (int)(now - t);
+        if (rtt < 0 || rtt > 10000) return;
+        _lastPongAtMs = now;
+        LatencyMs = LatencyMs < 0 ? rtt
+            : (LatencyMs * 2 + rtt) / 3;
     }
 
     void Update()
@@ -3662,12 +3985,11 @@ public class GuandanLan : MonoBehaviour
         long now = Conn.NowMs();
         if (OnlineMode && State == "guest")
             RefreshResumeSavedAt();
-        if (OnlineMode && State != "idle" && !_serverPingBusy
-            && now >= _serverPingAtMs)
-        {
-            _serverPingAtMs = now + 2000;
-            StartCoroutine(ServerPingRoutine());
-        }
+        // pong 超过 6 秒没回来（心跳 1 秒一 ping）：连接
+        // 已僵，延迟清零不拿旧数值假活；20 秒判死逻辑不变
+        if (State != "idle" && LatencyMs >= 0
+            && now - _lastPongAtMs > 6000)
+            LatencyMs = -1;
         PollDiscovery(now);
         DispatchOnline();
         // 在线客人 join 超时：房间不存在/房主不在线时不无限等待
@@ -3970,7 +4292,7 @@ public class GuandanLan : MonoBehaviour
         }
         catch (Exception)
         {
-            // 锁获取/释放失败不影响单播扫描与手动输 IP
+            // 锁获取/释放失败不影响子网单播扫描
             if (_multicastLock != null)
             {
                 try { _multicastLock.Dispose(); } catch (Exception) { }
@@ -3986,6 +4308,7 @@ public class GuandanLan : MonoBehaviour
         {
             { "type", "guandan_room" }, { "v", 1 },
             { "name", Nickname }, { "port", _port },
+            { "code", LanRoomCode },
             { "players", OccupiedCount() }, { "started", InGame },
             { "spectate", Settings.Spectate },
             { "roomId", _roomId },
@@ -4180,6 +4503,9 @@ public class GuandanLan : MonoBehaviour
                 bool started = GuandanJson.GetBool(msg, "started", false);
                 string spectate = GuandanJson.GetString(
                     msg, "spectate", "allow");
+                string code = GuandanJson.GetString(
+                    msg, "code", "").Trim();
+                if (!IsRoomCode(code)) code = ""; // 旧版房主无号
                 LanRoomInfo room = null;
                 foreach (var r in NearbyRooms)
                     if (r.Host == host && r.Port == port) room = r;
@@ -4190,8 +4516,10 @@ public class GuandanLan : MonoBehaviour
                 }
                 if (room.Name != name || room.Players != players
                     || room.Started != started
-                    || room.Spectate != spectate) changed = true;
+                    || room.Spectate != spectate
+                    || room.Code != code) changed = true;
                 room.Name = name;
+                room.Code = code;
                 room.Players = players;
                 room.Started = started;
                 room.Spectate = spectate;
@@ -4223,7 +4551,8 @@ public class GuandanLan : MonoBehaviour
             });
             var sb = new StringBuilder();
             foreach (var r in NearbyRooms)
-                sb.Append(r.Key).Append('|').Append(r.Name).Append('|')
+                sb.Append(r.Key).Append('|').Append(r.Code).Append('|')
+                    .Append(r.Name).Append('|')
                     .Append(r.Players).Append('|').Append(r.Started)
                     .Append('|').Append(r.Spectate)
                     .Append(';');

@@ -226,6 +226,22 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private ulong handSig;
     private bool handSigValid;
     private int handChildCount = -1;
+    // 手牌增量选中更新（滑动保 120 帧）：结构签名（不含选中）
+    // 没变时只换选中状态变了的那几张牌，不整层销毁重建。
+    private ulong handStructSig;
+    private bool handStructSigValid;
+    private class HandView
+    {
+        public Card Card;
+        public GameObject Go;
+        public float Cx;
+        public float CyBase; // 未抬升中心 y
+        public float Lift;
+        public bool Sel;
+        public bool Dim;
+    }
+    private readonly List<HandView> handViews = new List<HandView>();
+    private readonly List<Card> selectedScratch = new List<Card>();
     private ulong actionSig;
     private bool actionSigValid;
     private int actionChildCount = -1;
@@ -3212,7 +3228,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // 选中/理牌列结构与标签/托管与无牌可管（变暗+大字）/
     // 级牌（配·级角标）/安全区（布局）。任一变化才重建；
     // AI 回合间手牌没变时整层跳过（原每回合销毁重建 27 张）。
-    private ulong HandSignature()
+    private ulong HandSignature(bool withSel = true)
     {
         ulong h = 14695981039346656037UL;
         h = SigMix(h, state == "table" ? 1 : 0);
@@ -3222,6 +3238,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                phase == "settling") ? 1 : 2);
         h = SigMix(h, Mathf.RoundToInt(safeM * 1024f));
         h = SigMix(h, Mathf.RoundToInt(safeB * 1024f));
+        h = SigMix(h, Mathf.RoundToInt(CardW() * 1024f));
         h = SigMix(h, roundLevel);
         bool viewing = ViewingPartner();
         h = SigMix(h, viewing ? 1 : 0);
@@ -3237,12 +3254,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             for (int i = 0; i < groupedGroups.Count; i++)
             {
                 h = SigMixStr(h, groupedGroups[i].Label);
-                h = SigMixCards(h, groupedGroups[i].Cards, true);
+                h = SigMixCards(h, groupedGroups[i].Cards, withSel);
             }
         }
         else
         {
-            h = SigMixCards(h, Hand, true);
+            h = SigMixCards(h, Hand, withSel);
         }
         return h;
     }
@@ -3258,14 +3275,62 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (handSigValid && sig == handSig &&
             handLayer.childCount == handChildCount)
             return; // 输入没变：不销毁重建
+        ulong structSig = HandSignature(false);
+        // 只有选中变了（滑动选牌每跨一张）：只换变化的牌，
+        // 其余 20 多张不动，免整层回收/重挂/重批卡帧
+        if (handStructSigValid && structSig == handStructSig &&
+            handLayer.childCount == handChildCount &&
+            TryRefreshHandSelection())
+        {
+            handSig = sig;
+            handSigValid = true;
+            handChildCount = handLayer.childCount;
+            return;
+        }
         RefreshHandBuild();
         handSig = sig;
         handSigValid = true;
+        handStructSig = structSig;
+        handStructSigValid = true;
         handChildCount = handLayer.childCount;
+    }
+
+    // 增量选中刷新：结构不变时逐张比对选中态，变了的牌
+    // 回收旧视图、从池里取新选中态视图原位换上（同层级
+    // 顺序，像素与整层重建一致）。视图对不上返回 false
+    // 交回整层重建。
+    private bool TryRefreshHandSelection()
+    {
+        if (handViews.Count == 0) return false;
+        float cw = CardW();
+        for (int i = 0; i < handViews.Count; i++)
+        {
+            var v = handViews[i];
+            if (v.Go == null || v.Go.transform.parent != handLayer)
+                return false;
+        }
+        for (int i = 0; i < handViews.Count; i++)
+        {
+            var v = handViews[i];
+            bool sel = v.Card.Id.HasValue &&
+                selectedIds.Contains(v.Card.Id.Value);
+            if (sel == v.Sel) continue;
+            int sibling = v.Go.transform.GetSiblingIndex();
+            v.Go.SetActive(false);
+            if (!RecycleCard(v.Go)) Destroy(v.Go);
+            var go = CardView(handLayer, v.Card, v.Cx,
+                v.CyBase - (sel ? v.Lift : 0f), cw, sel, v.Dim, null);
+            go.transform.SetSiblingIndex(sibling);
+            v.Go = go;
+            v.Sel = sel;
+        }
+        if (peek) ApplyPeekAlpha(); // 新换上的牌也要透明
+        return true;
     }
 
     private void RefreshHandBuild()
     {
+        handViews.Clear();
         Clear(handLayer);
         if (state != "table" || phase == "dealing") return;
         float cw = CardW();
@@ -3322,11 +3387,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     bool sel = card.Id.HasValue &&
                         selectedIds.Contains(card.Id.Value);
                     float lift = sel ? 8f : 0f;
-                    Card captured = card;
-                    int capturedCol = col;
-                    CardView(handLayer, card, gx,
+                    var go = CardView(handLayer, card, gx,
                         bottom - ch / 2f - row * stepY - lift, cw, sel, dim,
                         null);
+                    handViews.Add(new HandView
+                    {
+                        Card = card, Go = go, Cx = gx,
+                        CyBase = bottom - ch / 2f - row * stepY,
+                        Lift = 8f, Sel = sel, Dim = dim,
+                    });
                 }
                 string tag = grp.Label ?? "";
                 if (tag != "")
@@ -3358,10 +3427,16 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 bool sel = card.Id.HasValue &&
                     selectedIds.Contains(card.Id.Value);
                 float lift = sel ? 12f : 0f;
-                Card captured = card;
-                CardView(handLayer, card, x0 + i * step + cw / 2f,
+                float cx = x0 + i * step + cw / 2f;
+                var go = CardView(handLayer, card, cx,
                     bottom - ch / 2f - lift, cw, sel, dim,
                     null);
+                handViews.Add(new HandView
+                {
+                    Card = card, Go = go, Cx = cx,
+                    CyBase = bottom - ch / 2f,
+                    Lift = 12f, Sel = sel, Dim = dim,
+                });
             }
         }
 
@@ -3428,7 +3503,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private bool CanPlaySelected()
     {
         if (!IsMyTurn) return false;
-        var cards = SelectedCards();
+        // 复用缓冲：滑动选牌每跨一张都判定，免每次 new List
+        selectedScratch.Clear();
+        foreach (var c in Hand)
+            if (c.Id.HasValue && selectedIds.Contains(c.Id.Value))
+                selectedScratch.Add(c);
+        var cards = selectedScratch;
         if (cards.Count == 0) return false;
         if (!GuandanEngine.Classify(cards, roundLevel).Valid) return false;
         if (lastPlaySeat >= 0 && lastPlaySeat != 0)

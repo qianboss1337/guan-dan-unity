@@ -32,7 +32,10 @@ public partial class Main
     // 按压开始时的理牌列签名（每列牌 id 集合）。长按/滑动/
     // 释放前复核：期间快照重组/手牌变化导致列对不上就取消
     // 本次按压，不按旧列号误选。
-    private string pressGroupedSig = "";
+    private ulong pressGroupedSig;
+    private bool pressGroupedSigValid;
+    private readonly List<Vector2> centersScratch = new List<Vector2>();
+    private readonly HashSet<int> narrowScratch = new HashSet<int>();
     // 第二指拦截：按压进行中后落下的手指登记在此，守卫射线
     // 器对这些 pointerId 不返回任何命中，按钮点不响、漂浮牌
     // 拖不动；手指抬起且从触摸列表消失后才解除（保证抬起
@@ -64,17 +67,18 @@ public partial class Main
         }
     }
 
-    private string GroupedSig()
+    // 理牌列哈希签名：滑动中每帧复核，免 StringBuilder+字符串分配
+    private ulong GroupedSig()
     {
-        if (!grouped) return "";
-        var sb = new System.Text.StringBuilder();
+        ulong h = 14695981039346656037UL;
+        if (!grouped) return h;
         foreach (var g in groupedGroups)
         {
+            h = SigMix(h, g.Cards.Count);
             foreach (var c in g.Cards)
-                sb.Append(c.Id.HasValue ? c.Id.Value : -1).Append(',');
-            sb.Append(';');
+                h = SigMix(h, c.Id.HasValue ? c.Id.Value : -1);
         }
-        return sb.ToString();
+        return h;
     }
 
     // 按压状态复核：状态/浮层/阶段/托管/理牌列任一已变，
@@ -87,7 +91,7 @@ public partial class Main
         if (needGrouped)
         {
             if (!grouped) return false;
-            if (pressGroupedSig != "" && GroupedSig() != pressGroupedSig)
+            if (pressGroupedSigValid && GroupedSig() != pressGroupedSig)
                 return false;
             if (pressGroupCol < 0
                 || pressGroupCol >= groupedGroups.Count)
@@ -148,7 +152,8 @@ public partial class Main
         if (col < 0 || col >= groupedGroups.Count) return;
         var cards = groupedGroups[col].Cards;
         if (cards.Count <= 1) return;
-        var sel = new HashSet<int>();
+        var sel = narrowScratch;
+        sel.Clear();
         foreach (var c in cards)
         {
             if (!c.Id.HasValue) return;
@@ -178,11 +183,14 @@ public partial class Main
         return true;
     }
 
-    // 手牌矩形（与 RefreshHand 同公式），返回每张中心
+    // 手牌矩形（与 RefreshHand 同公式），返回每张中心。
+    // 复用缓冲：滑动中每帧调用，免每次 new List；调用方
+    // 只即时读取不保存。
     private List<Vector2> HandCenters(out float cw, out float ch)
     {
         cw = CardW(); ch = cw * 1.42f;
-        var centers = new List<Vector2>();
+        var centers = centersScratch;
+        centers.Clear();
         float bottom = HandTop() + HandH() - 6f;
         var hand = Hand;
         if (!grouped)
@@ -542,7 +550,7 @@ public partial class Main
         pressCardId = -1; pressGroupDragged = false;
         pressNarrowing = false;
         pressGroupVisited.Clear();
-        pressGroupedSig = "";
+        pressGroupedSigValid = false;
         pressKind = "blank";
         if (state != "table" || overlay != "" || phase == "dealing" ||
             phase == "settling" || phase == "settlement" || phase == "idle")
@@ -576,6 +584,7 @@ public partial class Main
             {
                 pressKind = "group";
                 pressGroupedSig = GroupedSig();
+                pressGroupedSigValid = true;
                 pressCardIdx = idx;
                 // 列号由点中的牌反推，保证与 pressCardIdx 同列
                 pressGroupCol = ColOfIndex(idx);
@@ -627,12 +636,21 @@ public partial class Main
             int idx = HandIndexAt(pos);
             if (idx >= 0 && slideLast >= 0 && idx != slideLast)
             {
+                bool changed = false;
                 for (int i = Mathf.Min(slideLast, idx);
                      i <= Mathf.Max(slideLast, idx); i++)
+                {
+                    if (i >= Hand.Count || !Hand[i].Id.HasValue ||
+                        IsSel(i) == swipeMode) continue;
                     SetSel(i, swipeMode);
+                    changed = true;
+                }
                 slideLast = idx;
-                hintStep = 0;
-                RefreshHand(); RefreshAction();
+                if (changed)
+                {
+                    hintStep = 0;
+                    RefreshHand(); RefreshAction();
+                }
             }
         }
         else if (pressKind == "group" && !pressLongDone)

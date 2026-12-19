@@ -13,6 +13,7 @@ public static class BuildAndroid
 {
     public static void Build()
     {
+        PlayerSettings.gcIncremental = true; // 增量 GC 摊多帧（WebGL 不支持自动忽略）
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS/WebGL 一致
         // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：
         // Unity 默认拦截明文请求且无按主机放行的选项，只能

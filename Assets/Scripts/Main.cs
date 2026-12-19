@@ -373,11 +373,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         QualitySettings.vSyncCount = 0;
         Application.targetFrameRate =
             Application.platform == RuntimePlatform.WebGLPlayer ? 60 : 120;
-        // 增量 GC：把回收摊到多帧，消掉整批重建后的一次
-        // 性 GC 卡顿（王者类大作同款做法）；不支持的平台
-        // 赋值自动忽略，行为不变。
+        // 增量 GC：Mode 枚举只有 Enabled/Manual/Disabled，
+        // 没有 Incremental（增量靠 PlayerSettings.gcIncremental
+        // 在打包脚本里开，启动时生效）；这里只保证 GC 处于
+        // Enabled，不被别处关掉。
         UnityEngine.Scripting.GarbageCollector.GCMode =
-            UnityEngine.Scripting.GarbageCollector.Mode.Incremental;
+            UnityEngine.Scripting.GarbageCollector.Mode.Enabled;
         if (FindObjectOfType<AudioListener>() == null)
             gameObject.AddComponent<AudioListener>();
 

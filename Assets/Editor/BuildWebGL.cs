@@ -8,6 +8,7 @@ public static class BuildWebGL
 {
     public static void Build()
     {
+        PlayerSettings.gcIncremental = true; // 增量 GC 摊多帧（WebGL 不支持自动忽略）
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS 版一致
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "一起来掼蛋";

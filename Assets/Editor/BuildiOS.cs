@@ -9,6 +9,7 @@ public static class BuildiOS
 {
     public static void Build()
     {
+        PlayerSettings.gcIncremental = true; // 增量 GC 摊多帧（WebGL 不支持自动忽略）
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 Godot sRGB 直出一致，防 Linear 提亮发灰
         PlayerSettings.companyName = "qianboss1337";
         PlayerSettings.productName = "YiQiLaiGuanDan";

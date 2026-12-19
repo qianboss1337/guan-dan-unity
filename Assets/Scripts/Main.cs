@@ -165,7 +165,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     // Toast / FPS
     private GameObject toastRoot;
-    private Text toastText;
     private CanvasGroup toastGroup;
     private float toastUntil = -1f;
     private float toastShownAt = -10f;
@@ -197,7 +196,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private int firstMarkSeat = -1;
     private float dealT;
     private int dealCountShown = -1;
-    private bool dealHandShown;
     private float tributeT = -1f;
     private float settleDelay = -1f;
     private float countdown = TurnSeconds;
@@ -299,7 +297,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly List<bool> dealMyPlateau = new List<bool>();
     private Image dealRingImg;
     private readonly List<bool> dealPileDone = new List<bool>();
-    private GameObject firstMarkRoot;
     private GameObject firstMarkObj;
     private RectTransform firstMarkInner;
     private CanvasGroup firstMarkGroup;
@@ -1007,6 +1004,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             if (w + cw + ellW > maxW) break;
             w += cw;
         }
+        if (i == 0) return SafeFirstChar(text, "") + "…";
+        if (char.IsHighSurrogate(text[i - 1])) i--;
         return text.Substring(0, i) + "…";
     }
 
@@ -2013,20 +2012,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return raw;
     }
 
-    // 容器内图片：dx/dy 相对容器中心（滚动内容等），勿用 TexImage
-    // 的全屏坐标，否则二次偏移飞到屏外（更新日志表情曾因此不显示）
-    private RawImage TexImageIn(Transform parent, Texture2D tex,
-        float dx, float dy, float w, float h)
-    {
-        var go = new GameObject("Tex", typeof(RectTransform),
-            typeof(RawImage));
-        go.transform.SetParent(parent, false);
-        PlaceIn(go, dx, dy, w, h);
-        var raw = go.GetComponent<RawImage>();
-        raw.texture = tex;
-        raw.raycastTarget = false;
-        return raw;
-    }
 
     // 圆形头像：金环 + Mask 圆裁
     private void Avatar(Transform parent, string key, float cx, float cy,
@@ -2152,7 +2137,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var dot = PanelIn(toastRoot.transform, dotX, 0, 8f, 8f,
             esport ? Neon : GoldLight, false);
         dot.sprite = circleSprite;
-        toastText = LabelIn(toastRoot.transform, shown, 15f,
+        LabelIn(toastRoot.transform, shown, 15f,
             esport ? new Color(0.87f, 0.96f, 1.0f) : GoldLight,
             8f, 0, w - 44f, h - 6f);
         toastRoot.transform.localScale = new Vector3(0.96f, 0.96f, 1f);
@@ -2591,7 +2576,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     false, null, false);
                 go.GetComponent<Image>().raycastTarget = true;
                 var drag = go.AddComponent<FloatCardDrag>();
-                drag.Main = this;
                 go.transform.localRotation = Quaternion.Euler(0f, 0f, rotZ);
                 floatCards.Add(go.GetComponent<RectTransform>());
             }
@@ -3783,14 +3767,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         public string Kind = "";
         public RectTransform Rt;
         public Image Img;
-        public Text Txt;
         public int Index;
         public float Delay;
         public Color BaseColor;
         public Vector2 BasePos; // pt 坐标（y 向下）
         public Vector2 Pos;
         public Vector2 Vel;
-        public float Radius;
         public readonly List<RectTransform> Segs =
             new List<RectTransform>();
     }
@@ -3803,7 +3785,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             Kind = kind,
             Rt = go.GetComponent<RectTransform>(),
             Img = go.GetComponent<Image>(),
-            Txt = go.GetComponent<Text>(),
             Index = index,
             BaseColor = color,
             BasePos = basePos,
@@ -4012,7 +3993,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 fxOrigin);
             part.Vel = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) *
                 dist / 0.55f;
-            part.Radius = r;
         }
 
         // 大字（字号照 Godot，影 +2/+2）
@@ -4345,7 +4325,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             Destroy(firstMarkObj);
             firstMarkObj = null;
-            firstMarkRoot = null;
         }
         BuildHome();
         if (wasQuick && quickNote != "")
@@ -4410,7 +4389,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         firstMarkSeat = leader;
         dealT = 0f;
         dealCountShown = -1;
-        dealHandShown = false;
         phase = "dealing";
         fxT = -1f;
         fxRoot = null; fxGroup = null;
@@ -4421,7 +4399,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 tableRt = tableLayer.GetComponent<RectTransform>();
             tableRt.anchoredPosition = Vector2.zero;
         broadcast = "发牌中…";
-        dealPrevT = 0f;
         BuildDealLayer();
         RefreshTable();
         LanOnStartRound();
@@ -4471,20 +4448,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
     }
 
-    private static float Kf(float t, float[] values, float[] times)
-    {
-        if (t <= times[0]) return values[0];
-        for (int i = 1; i < times.Length; i++)
-        {
-            if (t <= times[i])
-            {
-                float span = times[i] - times[i - 1];
-                float k = span <= 0f ? 1f : (t - times[i - 1]) / span;
-                return Mathf.Lerp(values[i - 1], values[i], k);
-            }
-        }
-        return values[values.Length - 1];
-    }
 
     // Kf 无分配版：发牌每帧百余张牌调用，数组版每 call 分配
     // 两个 float[]，WebGL 下 GC 压力大；标量版数学完全一致。
@@ -4772,7 +4735,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             firstMarkObj.SetActive(false);
             Destroy(firstMarkObj);
             firstMarkObj = null;
-            firstMarkRoot = null;
             firstMarkInner = null;
             firstMarkGroup = null;
             firstMarkGlow = null;
@@ -4796,7 +4758,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         Place(inner, W - safeM - 64f, 92f, 98f, 46f);
         firstMarkInner = inner.GetComponent<RectTransform>();
         firstMarkGroup = inner.GetComponent<CanvasGroup>();
-        firstMarkRoot = inner;
         var t = inner.transform;
         firstMarkGlow = PanelIn(t, 0, 0, 104f, 52f,
             WithA(firstMarkAccent, 0.14f), true, 18f);
@@ -7123,34 +7084,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (dealT >= DealTotal) FinishDeal();
     }
 
-    private void UpdateFloatCards(float dt)
-    {
-        for (int i = 0; i < floatCards.Count; i++)
-        {
-            var rt = floatCards[i];
-            if (rt == null) continue;
-            var drag = rt.GetComponent<FloatCardDrag>();
-            if (drag != null && drag.Dragging) continue;
-            Vector2 pos = rt.anchoredPosition + floatVel[i] * dt;
-            Vector2 vel = floatVel[i];
-            float maxX = W / 2f - 44f;
-            float maxY = H / 2f - 52f;
-            if (pos.x < -maxX || pos.x > maxX)
-            {
-                vel.x = -vel.x;
-                pos.x = Mathf.Clamp(pos.x, -maxX, maxX);
-            }
-            if (pos.y < -maxY || pos.y > maxY)
-            {
-                vel.y = -vel.y;
-                pos.y = Mathf.Clamp(pos.y, -maxY, maxY);
-            }
-            floatVel[i] = vel;
-            rt.anchoredPosition = pos;
-            rt.localRotation = Quaternion.Euler(0f, 0f,
-                rt.localEulerAngles.z + vel.x * dt * 0.06f);
-        }
-    }
 }
 
 // 面板非滚动区拖动转发到 ScrollRect（设置页标题/关闭区滚动）
@@ -7200,7 +7133,6 @@ public class PressScale : MonoBehaviour, IPointerDownHandler,
 public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
     IEndDragHandler, IPointerDownHandler, IPointerUpHandler
 {
-    public Main Main;
     public bool Dragging { get; private set; }
     // 静止按住也算抓住（高亮微弹、暂停漂移），松开恢复
     public bool Pressed { get; private set; }

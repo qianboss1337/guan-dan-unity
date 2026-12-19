@@ -172,7 +172,6 @@ public partial class Main : IGuandanNetGame
     private int lanRoundsPlayed;
     private float lanMatchStartAt = -1f;
     private readonly int[] lanFlipFails = { 0, 0 };
-    private string lanMatchEndNote = "";
     private RoomSettings RoomCfg
     {
         get
@@ -220,7 +219,6 @@ public partial class Main : IGuandanNetGame
         lanMatchStartAt = Time.realtimeSinceStartup;
         lanFlipFails[0] = 0;
         lanFlipFails[1] = 0;
-        lanMatchEndNote = "";
     }
 
     // ------------------------------------------------------------ 初始化/声音
@@ -792,7 +790,6 @@ public partial class Main : IGuandanNetGame
             note = cfg.Rounds + "局打满，"
                 + (winner == 0 ? "我方" : "对方")
                 + "级别更高，赢下整场。";
-            lanMatchEndNote = note;
             return true;
         }
         if (cfg.RuleMode == "time")
@@ -806,7 +803,6 @@ public partial class Main : IGuandanNetGame
             note = cfg.Minutes + "分钟到时，"
                 + (winner == 0 ? "我方" : "对方")
                 + "级别更高，赢下整场。";
-            lanMatchEndNote = note;
             return true;
         }
         int targetIdx = cfg.PassTarget == "8" ? 6
@@ -817,7 +813,6 @@ public partial class Main : IGuandanNetGame
             note = cfg.PassTarget == "flip"
                 ? "翻山成功，全场结束。"
                 : "过" + cfg.PassTarget + "成功，全场结束。";
-            lanMatchEndNote = note;
             return true;
         }
         if (cfg.PassTarget == "flip" && prevIdx[win] >= 12
@@ -3616,7 +3611,6 @@ public partial class Main : IGuandanNetGame
             counts[seat] = seat < hands.Count ? hands[seat].Count : 0;
         Clear(dealLayer);
         dealBacks.Clear();
-        firstMarkRoot = null;
         phase = "ai";
         lanGuestDealWait = true;
         broadcast = "等待房主开始…";
@@ -4433,7 +4427,6 @@ public partial class Main : IGuandanNetGame
             LanClearVoiceQueue(); // 跨局清上一局排队语音
             dealT = 0f;
             dealCountShown = -1;
-            dealHandShown = false;
             guestDealStartedAt = Time.realtimeSinceStartup;
             hintStep = 0;
             fxT = -1f;
@@ -4580,8 +4573,7 @@ public partial class Main : IGuandanNetGame
         {
             Clear(dealLayer);
             dealBacks.Clear();
-            firstMarkRoot = null;
-        }
+            }
         if (prevPhase == "tribute" && snapPhase == "playing")
             Clear(fxLayer);
 

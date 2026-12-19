@@ -249,7 +249,7 @@ public partial class Main
     // 昵称/房名首字安全截取：emoji 代理对整取（Substring(0,1)
     // 会截出孤立代理字符显示豆腐块）、带变体选择符/肤色/ZWJ
     // 组合的整串取完；空串或首字孤立代理返回 fallback。
-    // 头像首字调用点（Main.LanUi.cs 两处 Substring(0,1)）应改用本方法。
+    // TruncateToWidth 截断时用本方法保首字完整。
     private static string SafeFirstChar(string text, string fallback)
     {
         if (string.IsNullOrEmpty(text)) return fallback;
@@ -351,18 +351,6 @@ public partial class Main
                 WithA(Gold, 0.45f), 1f, radius - 6f);
     }
 
-    private void CornerDiamonds(Transform parent, float px, float py,
-        float pw, float ph)
-    {
-        foreach (var c in new[]
-        {
-            new Vector2(px + 14f, py + 14f),
-            new Vector2(px + pw - 14f, py + 14f),
-            new Vector2(px + 14f, py + ph - 14f),
-            new Vector2(px + pw - 14f, py + ph - 14f),
-        })
-            Label(parent, "◆", 13, GoldLight, c.x, c.y, 22, 20);
-    }
 
     // ------------------------------------------------------------ 透明玻璃框
     // V1.8 更新弹窗 + 更新日志页共用（定版图
@@ -674,8 +662,6 @@ public partial class Main
     private Text launchSub;
     private Text launchVersion;
 
-    public bool LaunchDone { get { return launchDone; } }
-    public bool LaunchActive { get { return extrasInited && !launchDone; } }
 
     private void BuildLaunch()
     {
@@ -1264,8 +1250,6 @@ public partial class Main
     private Image updateDim;
     private CanvasGroup updatePromptGroup;
 
-    public string UpdateCheckStatus { get { return updateStatus; } }
-    public string UpdateCheckTag { get { return updateTag; } }
 
     [Serializable]
     public class UpdateVersionData

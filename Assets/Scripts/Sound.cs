@@ -801,7 +801,6 @@ public class GuandanSound : MonoBehaviour
         _voiceState = 1; // 下一帧起分帧解析，不占当前帧（Update 推进）
     }
 
-    public bool VoiceReady() { return _voiceState == 2; }
 
     /// <summary>播一句人物语音。seat 为座位 0..3，key 为 VoiceData 键
     /// （如 "buchu"、"zha6"、"tonghuashun"）。说话人在入队时按当前

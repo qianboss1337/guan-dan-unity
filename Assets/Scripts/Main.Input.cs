@@ -101,7 +101,6 @@ public partial class Main
         return true;
     }
     private RectTransform canvasRt;
-    private float dealPrevT;
 
     private void SndClick() { LanSyncSound(); if (lanSound != null) lanSound.Click(); }
     private void SndError() { LanSyncSound(); if (lanSound != null) lanSound.Error(); }

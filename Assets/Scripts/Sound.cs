@@ -14,7 +14,9 @@
 //    懒加载 + 分帧解析（切 16 小块每帧一块，失败回退整表解析，
 //    同 sound.gd）；单条按需解码：base64 落临时文件后用
 //    UnityWebRequestMultimedia 解 MP3（Unity 无内存 MP3 解码 API），
-//    缓存上限 256 条 FIFO 淘汰；串行队列上限 24 条超限丢最旧，
+//    缓存上限 256 条 LRU 淘汰；解析完空闲时按优先级预解码
+//    常用句（不出/单张/对子/三张/常见牌型，4 组共 224 条）
+//    入缓存，首播不再现解码；串行队列上限 24 条超限丢最旧，
 //    一条播完才播下一条，另有 ms+1.5s 看门狗防卡死。
 //  · 震动：安卓走 Vibrator 按毫秒震；iOS 走原生插件 Haptic.mm 的
 //    UIImpactFeedbackGenerator 按时长分档轻震（25ms light、60ms
@@ -79,6 +81,21 @@ public class GuandanSound : MonoBehaviour
     // false，第三版拿它当硬门槛导致恢复路径全被挡死、直接无声。
     [DllImport("__Internal")]
     static extern int YiQiLaiGuanDanIsHidden();
+    // AudioContext 状态：1=running，0=suspended/interrupted，
+    // -1=拿不到上下文（未知，不拦截旧路径）。
+    [DllImport("__Internal")]
+    static extern int YiQiLaiGuanDanAudioRunning();
+
+    // 上下文没 running 时绝不能对 AudioSource 做 Stop/Play/Pause：
+    // Unity WebGL 会把这些操作排进 soundsPendingContextResume，
+    // 恢复时旧的 stop 条目会把刚恢复的 BGM 杀掉，C# 侧却以为
+    // 还在播（isPlaying=true），看门狗永不再救——切主屏幕回来
+    // 彻底无声就是这么来的。未知状态（-1）不拦截，避免误杀。
+    static bool WebglAudioRunning()
+    {
+        return YiQiLaiGuanDanAudioRunning() != 0;
+    }
+    int _webglSfxPending; // 等上下文恢复的音效协程数，防堆积爆发
 #endif
 
     readonly Dictionary<string, AudioClip> _clipCache = new Dictionary<string, AudioClip>();
@@ -99,7 +116,12 @@ public class GuandanSound : MonoBehaviour
     string _voiceText = "";                 // 解析完成前保留原文，供失败时整表回退
     readonly Dictionary<string, AudioClip> _voiceClipCache =
         new Dictionary<string, AudioClip>();
-    readonly Queue<string> _voiceCacheOrder = new Queue<string>();
+    // LRU 顺序（旧→新）：命中移到尾，预解的常用句不会被
+    // 后续生僻句挤掉；上限 VoiceCacheMax。
+    readonly List<string> _voiceCacheOrder = new List<string>();
+    // 在途解码去重：预解与首播撞同一句时等同一份，不重复解
+    readonly HashSet<string> _voiceDecoding = new HashSet<string>();
+    bool _voicePredecodeStarted;
 
     void Awake()
     {
@@ -201,6 +223,20 @@ public class GuandanSound : MonoBehaviour
         // BGM 关着也要救音效/语音：上下文 interrupted 时顺手 resume
         // （JS 侧 state=running 直接跳过，每秒调用无副作用）。
         YiQiLaiGuanDanResumeAudio();
+        if (!WebglAudioRunning())
+        {
+            // 上下文还没恢复（iOS interrupted 常要等下一次手势）：
+            // 只 resume、保留待恢复标记，绝不在此时 Stop/Play，
+            // 否则毒化 Unity 待恢复队列（见 WebglAudioRunning）。
+            if (BgmOn && _gestureUnlocked) _webglBgmNeedsResume = true;
+            return;
+        }
+        // 用户关了 BGM/音效时，Unity 待恢复队列可能在上下文恢复
+        // 瞬间把后台前在播的 BGM/语音自动续上，这里当场停掉。
+        if (!BgmOn && _bgmPlayer != null && _bgmPlayer.isPlaying)
+            _bgmPlayer.Stop();
+        if (!SfxOn && _voicePlayer != null && _voicePlayer.isPlaying)
+            _voicePlayer.Stop();
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null) return;
         EnsurePlayers();
         if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
@@ -231,6 +267,13 @@ public class GuandanSound : MonoBehaviour
         _appInBackground = false;
         if (AudioListener.pause) AudioListener.pause = false;
         YiQiLaiGuanDanResumeAudio();
+        if (!WebglAudioRunning())
+        {
+            // resume 是异步的，手势内也可能还没 running：保留标记
+            // 等看门狗在 running 后重播，此时 Stop/Play 会毒化队列。
+            _webglBgmNeedsResume = BgmOn;
+            return;
+        }
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null)
         {
             _webglBgmNeedsResume = BgmOn; // clip 还没加载完，看门狗补
@@ -255,7 +298,14 @@ public class GuandanSound : MonoBehaviour
             if (_appInBackground) return;
             _appInBackground = true;
             _bgmWasPlayingBeforeFocusLoss = _bgmPlayer != null && _bgmPlayer.isPlaying;
+#if UNITY_WEBGL && !UNITY_EDITOR
+            // 上下文已 interrupted 时 Unity 已自动暂停各通道，
+            // 再 Pause 只会污染待恢复队列，跳过。
+            if (_bgmWasPlayingBeforeFocusLoss && WebglAudioRunning())
+                _bgmPlayer.Pause();
+#else
             if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.Pause();
+#endif
 #if UNITY_WEBGL && !UNITY_EDITOR
             // 不管切后台前 isPlaying 是真是假（浏览器可能先把
             // 上下文 interrupted 再回调，此时 isPlaying 已 false），
@@ -302,7 +352,14 @@ public class GuandanSound : MonoBehaviour
         {
             _bgmWasPlayingBeforeFocusLoss = false;
             _webglBgmNeedsResume = false; // 用户关了，看门狗别再补播
+#if UNITY_WEBGL && !UNITY_EDITOR
+            // 上下文未 running 时不 Pause（防毒化队列）；若恢复时
+            // 被 Unity 自动续播，看门狗会因 BgmOn=false 当场 Stop。
+            if (_bgmPlayer.isPlaying && WebglAudioRunning())
+                _bgmPlayer.Pause();
+#else
             if (_bgmPlayer.isPlaying) _bgmPlayer.Pause();
+#endif
         }
     }
 
@@ -333,6 +390,16 @@ public class GuandanSound : MonoBehaviour
     void MaybeStartBgm()
     {
         if (!BgmOn || !_gestureUnlocked || _bgmPlayer == null) return;
+#if UNITY_WEBGL && !UNITY_EDITOR
+        if (!WebglAudioRunning())
+        {
+            // 首次手势/回前台时上下文常还没 running，此时 Play
+            // 会进待恢复队列并被旧 stop 杀掉；等看门狗补播。
+            YiQiLaiGuanDanResumeAudio();
+            _webglBgmNeedsResume = true;
+            return;
+        }
+#endif
         if (_appInBackground) return; // 后台不偷播，回前台由 Focus 恢复
         if (_bgmClip == null) return; // 等 LoadBgm 完成再开播
         if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
@@ -499,7 +566,38 @@ public class GuandanSound : MonoBehaviour
             YiQiLaiGuanDanResumeAudio();
             MaybeStartBgm();
         }
+        if (!WebglAudioRunning())
+        {
+            // 上下文未恢复时直接 Play 会进待恢复队列，恢复时按
+            // 错误时钟算偏移、短音效直接被跳过。等 running 后
+            // 再播（最多等 1.5 秒、最多排 4 个，防恢复瞬间爆发）。
+            if (_webglSfxPending < 4)
+            {
+                _webglSfxPending++;
+                StartCoroutine(PlaySfxWhenRunning(clipName));
+            }
+            return;
+        }
 #endif
+        PlayNow(clipName);
+    }
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+    System.Collections.IEnumerator PlaySfxWhenRunning(string clipName)
+    {
+        float deadline = Time.realtimeSinceStartup + 1.5f;
+        while (!WebglAudioRunning()
+               && Time.realtimeSinceStartup < deadline)
+            yield return null;
+        _webglSfxPending--;
+        if (SfxOn && WebglAudioRunning()
+            && YiQiLaiGuanDanIsHidden() == 0)
+            PlayNow(clipName);
+    }
+#endif
+
+    void PlayNow(string clipName)
+    {
         var clip = ClipFor(clipName);
         if (clip == null) return;
         AudioSource[] pool;
@@ -756,6 +854,28 @@ public class GuandanSound : MonoBehaviour
             PumpVoice();
             yield break;
         }
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 上下文未恢复时 Play 会毒化待恢复队列且这句被跳过：
+        // 等 running 再播，最多等 3 秒，超时跳过本句续下一条。
+        if (!WebglAudioRunning())
+        {
+            YiQiLaiGuanDanResumeAudio();
+            float waitDeadline = Time.realtimeSinceStartup + 3f;
+            while (!WebglAudioRunning()
+                   && Time.realtimeSinceStartup < waitDeadline)
+            {
+                if (gen != _voiceGen) yield break;
+                yield return null;
+            }
+            if (gen != _voiceGen) yield break;
+            if (!WebglAudioRunning() || !SfxOn)
+            {
+                _voicePlaying = false;
+                PumpVoice();
+                yield break;
+            }
+        }
+#endif
         _voicePlayer.clip = clip;
         _voicePlayer.Play();
         // 看门狗：按标注时长+1.5s 跳过续播（解码异常/信号丢失时）
@@ -792,7 +912,43 @@ public class GuandanSound : MonoBehaviour
     {
         string cacheKey = speaker + ":" + key;
         AudioClip cached;
-        if (_voiceClipCache.TryGetValue(cacheKey, out cached)) { done(cached); yield break; }
+        if (_voiceClipCache.TryGetValue(cacheKey, out cached))
+        {
+            TouchVoiceCache(cacheKey);
+            done(cached);
+            yield break;
+        }
+        // 同一句正在解（预解/首播撞车）：等它入缓存后直接用
+        while (_voiceDecoding.Contains(cacheKey))
+        {
+            yield return null;
+            if (_voiceClipCache.TryGetValue(cacheKey, out cached))
+            {
+                TouchVoiceCache(cacheKey);
+                done(cached);
+                yield break;
+            }
+        }
+        _voiceDecoding.Add(cacheKey);
+        try
+        {
+            yield return LoadVoiceClipInner(speaker, key, done);
+        }
+        finally
+        {
+            _voiceDecoding.Remove(cacheKey);
+        }
+    }
+
+    void TouchVoiceCache(string cacheKey)
+    {
+        _voiceCacheOrder.Remove(cacheKey);
+        _voiceCacheOrder.Add(cacheKey);
+    }
+
+    IEnumerator LoadVoiceClipInner(int speaker, string key, Action<AudioClip> done)
+    {
+        string cacheKey = speaker + ":" + key;
         string b64 = null;
         if (_voiceData != null && speaker >= 0 && speaker < _voiceData.Count)
         {
@@ -855,10 +1011,28 @@ public class GuandanSound : MonoBehaviour
             if (clip == null) { done(null); yield break; }
             clip.name = cacheKey;
             _voiceClipCache[cacheKey] = clip;
-            _voiceCacheOrder.Enqueue(cacheKey);
+            TouchVoiceCache(cacheKey);
             while (_voiceCacheOrder.Count > VoiceCacheMax)
             {
-                string old = _voiceCacheOrder.Dequeue();
+                // 淘汰最久未用；正在播的那条跳过（Destroy 会掐声）
+                int victim = -1;
+                for (int i = 0; i < _voiceCacheOrder.Count; i++)
+                {
+                    string cand = _voiceCacheOrder[i];
+                    AudioClip candClip;
+                    if (!_voiceClipCache.TryGetValue(cand, out candClip)
+                        || candClip == null)
+                    { victim = i; break; } // 失效条目直接清
+                    if (candClip == clip) continue; // 刚入缓存这条不淘汰
+                    if (_voicePlayer != null && _voicePlayer.isPlaying
+                        && _voicePlayer.clip == candClip)
+                        continue;
+                    victim = i;
+                    break;
+                }
+                if (victim < 0) break;
+                string old = _voiceCacheOrder[victim];
+                _voiceCacheOrder.RemoveAt(victim);
                 AudioClip oldClip;
                 if (_voiceClipCache.TryGetValue(old, out oldClip))
                 {
@@ -867,6 +1041,55 @@ public class GuandanSound : MonoBehaviour
                 }
             }
             done(clip);
+        }
+    }
+
+    // 语音预解缓存：数据解析完后空闲时逐条预解码常用句入
+    // 缓存（每帧最多一条、语音播放/排队/后台/关音效时让路），
+    // 首播直接命中，不再 base64+落文件+MP3 解码现等。
+    // 优先级：不出类 > 单张/对子/三张点数 > 常见牌型播报；
+    // 56 条×4 组=224 条 < 缓存上限 256，解码后约 19MB
+    // （22050 单声道）。生僻台词仍按需解码、LRU 淘汰。
+    void StartVoicePredecode()
+    {
+        if (_voicePredecodeStarted || _voiceState != 2) return;
+        _voicePredecodeStarted = true;
+        StartCoroutine(PredecodeVoiceCache());
+    }
+
+    IEnumerator PredecodeVoiceCache()
+    {
+        var keys = new List<string>
+        {
+            "buchu", "yaobuqi", "guanbushang", "guanshang",
+        };
+        string[] ranks =
+            { "3", "4", "5", "6", "7", "8", "9", "10",
+              "J", "Q", "K", "A", "2" };
+        foreach (string r in ranks) keys.Add("s" + r);
+        keys.Add("sXW");
+        keys.Add("sDW");
+        foreach (string r in ranks) keys.Add("p" + r);
+        foreach (string r in ranks) keys.Add("t" + r);
+        keys.AddRange(new[]
+        {
+            "shunzi", "liandui", "gangban", "sandaier",
+            "tonghuashun", "tianwangzha",
+            "zha4", "zha5", "zha6", "zha7", "zha8",
+        });
+        foreach (string key in keys)
+        {
+            for (int speaker = 0; speaker < 4; speaker++)
+            {
+                if (_voiceClipCache.ContainsKey(speaker + ":" + key))
+                    continue;
+                // 让路：有语音在播/排队、切后台、关音效时暂停预解
+                while (_voicePlaying || _voiceQueue.Count > 0
+                    || _appInBackground || !SfxOn)
+                    yield return null;
+                yield return LoadVoiceClip(speaker, key, c => { });
+                yield return null; // 每帧最多解一条，不抢帧
+            }
         }
     }
 
@@ -917,6 +1140,7 @@ public class GuandanSound : MonoBehaviour
             _voiceText = "";
             _voiceState = 2;
             PumpVoice(); // 加载期间排队的语音现在开始播
+            StartVoicePredecode();
         }
     }
 
@@ -933,6 +1157,7 @@ public class GuandanSound : MonoBehaviour
                                ?? new Dictionary<string, object>());
             _voiceState = 2;
             PumpVoice();
+            StartVoicePredecode();
         }
         else
         {

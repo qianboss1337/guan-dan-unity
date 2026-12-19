@@ -1,4 +1,7 @@
+using System;
+using System.IO;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEngine;
 
 // 一起来掼蛋 Unity 版 iOS 打包入口（CI 调用 BuildiOS.Build）
@@ -21,6 +24,17 @@ public static class BuildiOS
         // 放行 42.194.194.77，代码里禁止新增其他 http 地址
         PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
 
+        // 裁剪：显式锁定当前默认（ProjectSettings.asset 不进仓库，
+        // 靠 CI 新工程默认值不可靠）。引擎代码裁剪开（默认开）；
+        // 托管裁剪保持 Minimal（IL2CPP 默认），不升 Medium/High：
+        // 本项目有 JsonUtility 反射解析、jslib/插件 SendMessage
+        // 按名回调、ClientWebSocket/Tcp/Udp 等反射敏感路径，
+        // 升档须先加 link.xml/[Preserve] 并真机回归在线/局域网/
+        // 更新检测，收益不值得盲升
+        PlayerSettings.stripEngineCode = true;
+        PlayerSettings.SetManagedStrippingLevel(
+            NamedBuildTarget.iOS, ManagedStrippingLevel.Minimal);
+
         PlayerSettings.iOS.buildNumber = "180";
         PlayerSettings.iOS.targetOSVersionString = "16.0";
 
@@ -38,11 +52,14 @@ public static class BuildiOS
         // 启动背景深蓝（对齐 Godot boot_splash/bg_color=Color(0.05, 0.11, 0.23, 1)）
         PlayerSettings.SplashScreen.backgroundColor = new Color(0.05f, 0.11f, 0.23f, 1f);
 
-        // 应用图标（素材照搬自 Godot 版）；加载失败直接构建失败，禁止无图标包流出
-        var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Resources/icon_1024.png");
+        // 应用图标（素材照搬自 Godot 版）；加载失败直接构建失败，禁止无图标包流出。
+        // 图标不在 Resources：Resources 全部进包，运行时从不加载
+        // icon（只在打包时 SetIcons），放 Resources 会在包里多
+        // 一份 1024 纹理
+        var icon = LoadAppIcon();
         if (icon == null)
         {
-            Debug.LogError("BUILD_FAILED 应用图标加载失败：Assets/Resources/icon_1024.png 不存在或未导入");
+            Debug.LogError("BUILD_FAILED 应用图标加载失败：Assets/AppIcon/icon_1024.png 不存在或未导入");
             EditorApplication.Exit(1);
             return;
         }
@@ -59,5 +76,21 @@ public static class BuildiOS
         Debug.Log("BUILD_RESULT " + report.summary.result);
         if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
             EditorApplication.Exit(1);
+    }
+
+    // 仓库里二进制以 .b64 存，CI 只解 Assets/Resources/*.b64，
+    // AppIcon 不在其中：png 不存在时自己解同目录 .b64 再导入，
+    // 不依赖改 workflow（.b64 不在 Resources，不进包）
+    private static Texture2D LoadAppIcon()
+    {
+        const string path = "Assets/AppIcon/icon_1024.png";
+        if (!File.Exists(path) && File.Exists(path + ".b64"))
+        {
+            File.WriteAllBytes(path, Convert.FromBase64String(
+                File.ReadAllText(path + ".b64")));
+            AssetDatabase.ImportAsset(path,
+                ImportAssetOptions.ForceUpdate);
+        }
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
     }
 }

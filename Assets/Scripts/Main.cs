@@ -97,6 +97,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly System.Random rng = new System.Random();
 
     private Transform homeLayer;
+    private Transform homeFloatLayer; // 首页漂浮牌独立子画布（BuildHome 重建）
     private Transform tableLayer;
     private Transform tableBgLayer;
     private Transform tableStaticLayer; // 级牌框/播报/徽章/出牌区/底栏
@@ -109,7 +110,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform fxLayer;
     private Transform panelLayer; // 表情/观战面板：盖手牌，不盖 overlay 弹窗
     private Transform overlayLayer;
+    private Transform noticeLayer; // 断线横幅/浮层倒计时：盖浮层、不盖 Toast
     private Transform toastLayer;
+    private GameObject overlayClockRoot;
+    private Image overlayClockBg;
+    private Text overlayClockText;
+    private string overlayClockSig = "";
+    private bool sleepNeverApplied;
+    private bool sleepStateInit;
+    // 破坏性操作统一确认窗（解散/离开/踢出/重开/回首页/
+    // 返回房间共用同一套面板与按钮，见 ShowDestructiveConfirm）
+    private string confirmTitle = "";
+    private string confirmBody = "";
+    private string confirmOkLabel = "确定";
+    private Action confirmAction;
+    private string confirmReturnOverlay = "";
     private float badgeAnimAccum; // 徽章呼吸 30Hz 节流累积
     private bool badgeTickFrame;
     private int lastClockSec = -999;
@@ -218,6 +233,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private int actionChildCount = -1;
     private ulong firstMarkSig;
     private bool firstMarkSigValid;
+    // 静态层（级牌框/播报/右上钮/徽章/出牌区/底栏/表情面板）
+    // 增量刷新签名：输入没变不整层销毁重建，见 RefreshStatic。
+    private ulong staticSig;
+    private bool staticSigValid;
+    private int staticChildCount = -1;
+    private int staticBadgeChildCount = -1;
+    private int staticPanelChildCount = -1;
     // 底栏四花色同花顺可用性缓存（手牌+级牌没变不重算，
     // 原每回合 RefreshStatic 算四遍全枚举）
     private ulong suitHasSig;
@@ -391,20 +413,20 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // 不连带整张牌桌 Canvas（FPS 优化，层级顺序不变）
         clockLayer.gameObject.AddComponent<Canvas>();
         dealLayer = MakeLayer(tableLayer, "Deal");
-#if UNITY_WEBGL && !UNITY_EDITOR
-        // 网页版发牌层独立子画布：飞牌每帧动只重建发牌层，
-        // 不再连带整张牌桌 Canvas 重建（standalone 发牌卡顿）。
-        // 子画布继承排序、层级顺序不变；带 GraphicRaycaster
-        // 保证发牌拦截层照常吞点按。原生版不加，行为不变。
+        // 发牌层独立子画布（全平台）：飞牌每帧动只重建发牌层，
+        // 不再连带整张牌桌 Canvas 重建（原仅网页版，原生发牌
+        // 同样每帧连带静态/手牌层重排）。子画布继承排序、
+        // 层级顺序不变；带 GraphicRaycaster 保证发牌拦截层
+        // 照常吞点按（与网页版已验证路径同一套）。
         dealLayer.gameObject.AddComponent<Canvas>();
         dealLayer.gameObject.AddComponent<GraphicRaycaster>();
-#endif
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
         bubbleLayer.gameObject.AddComponent<Canvas>(); // 纯装饰，无可点图形
         fxLayer = MakeLayer(tableLayer, "Fx");
         fxLayer.gameObject.AddComponent<Canvas>();
         panelLayer = MakeLayer(tableLayer, "Panel");
         overlayLayer = MakeLayer(canvasGo.transform, "Overlay");
+        noticeLayer = MakeLayer(canvasGo.transform, "Notice");
         toastLayer = MakeLayer(canvasGo.transform, "Toast");
         tableLayer.gameObject.SetActive(false);
 
@@ -627,14 +649,18 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             "avatar_male1", "avatar_male2", "avatar_male3",
             "avatar_male4", "avatar_female1", "avatar_female2",
             "avatar_female3", "avatar_female4",
-            "HomeBg1", "HomeBg2", "HomeBg4",
         };
         foreach (var n in texNames) { Tex(n); yield return null; }
-        for (int i = 1; i <= 8; i++)
-        {
-            Tex("TableBgOval" + i);
-            yield return null;
-        }
+        // 背景常驻管理：11 张背景各 1917×884，只常驻本次首页
+        // 背景 + 当前牌桌背景两张；其余不预解码（原全预加载
+        // 11 张常驻显存/内存）。设置页缩略图按需加载全部 8 张，
+        // 关设置/进牌桌时 ReleaseUnusedBgTextures 释放非当前张，
+        // 画质与显示不变（用到时 Tex 同步加载，单张解码一帧内）。
+        string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
+        Tex(homeBgs[Mathf.Clamp(homeBgIdx, 0, 2)]);
+        yield return null;
+        Tex("TableBgOval" + (setBg + 1));
+        yield return null;
         float[] radii = { 4f, 6f, 8f, 10f, 14f, 15.5f, 21f, 24f };
         foreach (var r in radii) { RoundedSprite(r); yield return null; }
         string[] glyphs =
@@ -668,6 +694,35 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             texCache[name] = t;
         }
         return t;
+    }
+
+    // 背景常驻管理：只保留本次首页背景与当前牌桌背景常驻，
+    // 其余背景纹理（设置页缩略图加载的 8 张等）卸载释放。
+    // 调用时机须保证非当前背景已无在屏引用：设置浮层关闭后、
+    // 进牌桌刷新背景时（设置打开期间缩略图在屏，不调用）。
+    // 头像/王牌/emoji 等小图不释放（常驻复用、体积小）。
+    private void ReleaseUnusedBgTextures()
+    {
+        string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
+        string keepHome = homeBgs[Mathf.Clamp(homeBgIdx, 0, 2)];
+        string keepTable = "TableBgOval" + (setBg + 1);
+        List<string> drop = null;
+        foreach (var kv in texCache)
+        {
+            string n = kv.Key;
+            bool isBg = n.StartsWith("HomeBg") ||
+                n.StartsWith("TableBgOval");
+            if (!isBg || n == keepHome || n == keepTable) continue;
+            if (drop == null) drop = new List<string>();
+            drop.Add(n);
+        }
+        if (drop == null) return;
+        foreach (string n in drop)
+        {
+            Texture2D t = texCache[n];
+            texCache.Remove(n);
+            if (t != null) Resources.UnloadAsset(t);
+        }
     }
 
     // 按半径分档的圆角 9-slice（Godot 各处半径不同：按钮10/信息框14/
@@ -2104,7 +2159,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (toastGroup != null) toastGroup.alpha = 0f;
         toastRoot.SetActive(true);
         toastShownAt = time;
-        toastUntil = time + 1.5f;
+        // 时长按字数/行数：短提示不拖、长错误读得完。
+        // 约每字 0.055 秒 + 每多一行 0.5 秒，夹在 1.8–4.5 秒
+        float toastDur = Mathf.Clamp(
+            1.55f + shown.Length * 0.055f
+                + Mathf.Max(0, toastLines.Count - 1) * 0.5f,
+            1.8f, 4.5f);
+        toastUntil = time + toastDur;
     }
 
     // ------------------------------------------------------------ 牌面
@@ -2482,6 +2543,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
         // 9 张漂浮牌（按钮之后创建=最上层可拖；统一宽，固定相对坐标
         // 避人脸/按钮区，照 Godot _init_float_cards；只初始化一次）
+        // 独立子画布：漂浮/拖动每帧动只重建本层，不连带首页
+        // 标题/按钮/背景整层重排。带 GraphicRaycaster 保拖动
+        // 命中；层序仍在按钮之上、右上角按钮与金粒子层由
+        // Extras 按本层 sibling 定位（粒子在牌下、按钮在牌上）。
+        homeFloatLayer = MakeLayer(homeLayer, "HomeFloat");
+        homeFloatLayer.gameObject.AddComponent<Canvas>();
+        homeFloatLayer.gameObject.AddComponent<GraphicRaycaster>();
         {
             float cw = Mathf.Min(64f, Mathf.Max(42f, SafeW * 0.075f));
             string[] ranks = { "大王", "A", "K", "小王", "Q", "J", "10", "9", "8" };
@@ -2519,8 +2587,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     rotZ = -rots[i]; // Godot 顺时针为正，Unity z 反号
                 }
                 var card = new Card(ranks[i], suits[i]);
-                var go = CardView(homeLayer, card, cx, cy, cw, false, false,
-                    null, false);
+                var go = CardView(homeFloatLayer, card, cx, cy, cw, false,
+                    false, null, false);
                 go.GetComponent<Image>().raycastTarget = true;
                 var drag = go.AddComponent<FloatCardDrag>();
                 drag.Main = this;
@@ -2595,6 +2663,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void RefreshTableBg()
     {
+        // 背景常驻管理：进牌桌/换背景后释放非当前背景；
+        // 设置浮层打开时缩略图在屏引用全部 8 张，不释放
+        // （关设置时 FinishCloseOverlay 统一释放）。
+        if (overlay != "settings") ReleaseUnusedBgTextures();
         Clear(tableBgLayer);
         var tex = Tex("TableBgOval" + (setBg + 1));
         if (tex != null)
@@ -2619,8 +2691,99 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         RefreshFirstMark();
     }
 
-    // 级牌框 / 播报栏 / 右上按钮 / 徽章 / 出牌区 / 底栏
+    // 静态层全部绘制输入的签名：状态/阶段类别/安全区/按钮
+    // 风格/级牌与播报/联机返回钮/四家（名字头像张数名次
+    // 托管标志出牌区不出牌型）/当前与思考座位/手牌（花色
+    // 同花顺可用）/己方回合与托管理牌/房间设置（理牌观战）/
+    // 表情与观战面板（开关/观战名单/房主移除钮）。任一变化
+    // 才重建；同回合重复调用（选牌/广播/快照合并等）整层
+    // 跳过，不再销毁重建上百个对象。签名只读现有状态，
+    // 不触发 SuitHas 枚举（手牌本身入签名即可）。
+    private ulong StaticSignature()
+    {
+        ulong h = 14695981039346656037UL;
+        h = SigMix(h, state == "table" ? 1 : 0);
+        h = SigMix(h, phase == "dealing" ? 0
+            : (phase == "my" || phase == "ai") ? 1 : 2);
+        h = SigMix(h, Mathf.RoundToInt(safeM * 1024f));
+        h = SigMix(h, Mathf.RoundToInt(safeB * 1024f));
+        h = SigMixStr(h, btnStyle);
+        h = SigMix(h, teamLevelIdx[0]);
+        h = SigMix(h, teamLevelIdx[1]);
+        h = SigMix(h, roundLevel);
+        h = SigMixStr(h, broadcast);
+        h = SigMixStr(h, netRole);
+        h = SigMix(h, lan != null && lan.InGame ? 1 : 0);
+        h = SigMix(h, currentSeat);
+        h = SigMix(h, aiThinkingSeat);
+        h = SigMix(h, lastPlaySeat);
+        for (int seat = 0; seat < 4; seat++)
+        {
+            h = SigMixStr(h, names[seat]);
+            h = SigMixStr(h, seat < avatarKeys.Length
+                ? avatarKeys[seat] : "");
+            h = SigMix(h, counts[seat]);
+            h = SigMix(h, finished.IndexOf(seat));
+            h = SigMix(h, netDisconnectedSeats.Contains(seat) ? 1 : 0);
+            h = SigMix(h, netManualTrusteeSeats.Contains(seat) ? 1 : 0);
+            h = SigMix(h, passFlag[seat] ? 1 : 0);
+            h = SigMixStr(h, comboName[seat]);
+            h = SigMixCards(h, playedCards[seat], false);
+        }
+        h = SigMixCards(h, Hand, false);
+        h = SigMix(h, IsMyTurn ? 1 : 0);
+        h = SigMix(h, trustee ? 1 : 0);
+        h = SigMix(h, grouped ? 1 : 0);
+        // 单机 RoomCfg 每次 new 默认对象，签名里直接混默认值免分配
+        if (netRole != "none" && lan != null)
+        {
+            var cfg = lan.Settings;
+            h = SigMix(h, cfg.Arrange ? 1 : 0);
+            h = SigMixStr(h, cfg.Spectate);
+        }
+        else
+        {
+            h = SigMix(h, 1);
+            h = SigMixStr(h, "allow");
+        }
+        h = SigMix(h, IsSpectatorView ? 1 : 0);
+        h = SigMix(h, lanEmoteOpen ? 1 : 0);
+        h = SigMix(h, lanSpectatorOpen ? 1 : 0);
+        if (lan != null)
+        {
+            h = SigMix(h, lan.SpectatorCount);
+            h = SigMix(h, LanIsRoomHost() ? 1 : 0);
+            var specs = lan.Spectators;
+            h = SigMix(h, specs != null ? specs.Count : -1);
+            if (specs != null)
+                for (int i = 0; i < specs.Count && i < 6; i++)
+                {
+                    h = SigMixStr(h, specs[i].Nickname);
+                    h = SigMix(h, specs[i].View);
+                    h = SigMix(h, specs[i].Id);
+                }
+        }
+        return h;
+    }
+
     private void RefreshStatic()
+    {
+        ulong sig = StaticSignature();
+        if (staticSigValid && sig == staticSig &&
+            tableStaticLayer.childCount == staticChildCount &&
+            badgeAnimLayer.childCount == staticBadgeChildCount &&
+            panelLayer.childCount == staticPanelChildCount)
+            return; // 输入没变：不销毁重建（徽章动画引用照常有效）
+        RefreshStaticBuild();
+        staticSig = sig;
+        staticSigValid = true;
+        staticChildCount = tableStaticLayer.childCount;
+        staticBadgeChildCount = badgeAnimLayer.childCount;
+        staticPanelChildCount = panelLayer.childCount;
+    }
+
+    // 级牌框 / 播报栏 / 右上按钮 / 徽章 / 出牌区 / 底栏
+    private void RefreshStaticBuild()
     {
         Clear(tableStaticLayer);
         if (badgeAnimLayer != null) Clear(badgeAnimLayer);
@@ -2628,7 +2791,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         lowHalos.Clear();
         if (state != "table") return;
 
-        // 点空白：无牌可管时过牌，否则取消选择（在最底层，不挡按钮/手牌）
+        // 点空白：只取消选择（无牌可管也只认「不出」按钮，
+        // 不点空白过牌；在最底层，不挡按钮/手牌）
         var blankGo = new GameObject("Blank", typeof(RectTransform),
             typeof(Image), typeof(Button));
         blankGo.transform.SetParent(tableStaticLayer, false);
@@ -2687,14 +2851,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 () => { ClickHaptic(); OpenOverlay("rules"); },
                 () => { ClickHaptic(); OpenOverlay("settings"); },
                 () => { ClickHaptic(); LanReturnToRoomButton(); },
-                () => { ClickHaptic(); RestartRound(); },
+                () => { ClickHaptic(); ConfirmRestartRound(); },
             }
             : new Action[]
             {
                 () => { ClickHaptic(); OpenOverlay("rules"); },
                 () => { ClickHaptic(); OpenOverlay("settings"); },
-                () => { ClickHaptic(); GoHome(); },
-                () => { ClickHaptic(); RestartRound(); },
+                () => { ClickHaptic(); ConfirmGoHome(); },
+                () => { ClickHaptic(); ConfirmRestartRound(); },
             };
         Color topRing = btnStyle == "esport" ? Neon : Gold;
         Color topCore = btnStyle == "esport"
@@ -3222,7 +3386,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float cy = HandTop() + HandH() - 6f - cw * 0.71f;
             Label(handLayer, "当前没有大过上家的牌", 25, GoldLight,
                 W / 2f, cy - 12f, 520, 32, TextAnchor.MiddleCenter, true);
-            Label(handLayer, "（点击空白处过牌）", 16, GoldLight,
+            Label(handLayer, "（点「不出」过牌）", 16, GoldLight,
                 W / 2f, cy + 16f, 520, 24);
         }
         else if (trustee)
@@ -3258,7 +3422,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void OnBlankClicked()
     {
         if (state != "table" || overlay != "") return;
-        if (noBeat && IsMyTurn) { PassMine(); return; }
+        // 无牌可管只认「不出」按钮，点空白不再过牌
         if (selectedIds.Count > 0)
         {
             selectedIds.Clear();
@@ -3298,6 +3462,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bool myTurn = IsMyTurn;
         bool canPlay = false;
         h = SigMix(h, myTurn ? 1 : 0);
+        h = SigMix(h, lanPlayPending
+            ? (lanPendingKind == "pass" ? 2 : 1) : 0);
         if (myTurn && overlay == "")
         {
             h = SigMix(h, noBeat ? 1 : 0);
@@ -3335,11 +3501,39 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (noBeat)
         {
             // 无牌可管：时钟中心-70*scale，不出中心+32*scale，
-            // 图标 26*scale 在左+30*scale，文字中心左+78*scale
-            Btn(actionLayer, "不出", W / 2f + 32f * scale, posY, bw, bh,
-                false, fs, () => { SndHaptic(); PassMine(); }, true,
-                "cross", false, 26f * scale, -bw / 2f + 30f * scale,
-                -bw / 2f + 78f * scale);
+            // 图标 26*scale 在左+30*scale，文字中心左+78*scale。
+            // pending 时按钮变灰改「不出中…」，等服务器确认
+            Btn(actionLayer,
+                lanPlayPending ? "不出…" : "不出",
+                W / 2f + 32f * scale, posY, bw, bh,
+                false, fs, () => { SndHaptic(); PassMine(); },
+                !lanPlayPending,
+                "cross", lanPlayPending, 26f * scale,
+                -bw / 2f + 30f * scale,
+                -bw / 2f + 78f * scale,
+                lanPlayPending ? 0.72f : 1f);
+            return;
+        }
+        if (lanPlayPending)
+        {
+            // 联机出牌 pending：三钮原位变灰不可点，已发的那
+            // 个改「出牌…/不出…」，快照回来自动恢复
+            Btn(actionLayer,
+                lanPendingKind == "pass" ? "不出…" : "不出",
+                W / 2f - 172f * scale, posY, bw, bh,
+                false, fs, () => { }, false, "cross", true,
+                27f * scale, -bw / 2f + 32f * scale,
+                bw / 2f - 40f * scale, 0.72f, false);
+            Btn(actionLayer, "提示", W / 2f + 32f * scale, posY,
+                bw, bh, false, fs, () => { }, false, "bulb", true,
+                27f * scale, -bw / 2f + 32f * scale,
+                bw / 2f - 40f * scale, 0.72f, false);
+            Btn(actionLayer,
+                lanPendingKind == "play" ? "出牌…" : "出牌",
+                W / 2f + 172f * scale, posY, bw, bh,
+                false, fs, () => { }, false, "card", true,
+                27f * scale, -bw / 2f + 32f * scale,
+                bw / 2f - 40f * scale, 0.72f, false);
             return;
         }
         // 图标 27*scale 在左+32*scale，文字中心右-40*scale；
@@ -4858,6 +5052,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             return;
         var decision = GuandanAI.Decide(aiDecideHand, aiDecidePrev,
             aiDecideLevel, aiDecideCtx);
+        // AI 耗时日志：Decide 在主线程跑，超半帧（8ms）才记，
+        // 正常回合零日志零分配；掉帧时能从日志定位是 AI 算
+        // 还是 UI 重建（座位/手牌张数/领出跟牌/候选数/采样轮次）
+        if (decision.ElapsedMs >= 8)
+            Debug.Log("[AI] Decide " + decision.ElapsedMs + "ms seat=" +
+                aiDecideSeat + " hand=" + aiDecideHand.Count +
+                (aiDecidePrev == null ? " lead" : " follow") +
+                " evaluated=" + decision.Evaluated +
+                " passes=" + decision.Passes +
+                " cards=" + (decision.Cards != null
+                    ? decision.Cards.Count : 0));
         float think = HumanThinkSeconds(aiDecideHand.Count,
             aiDecidePrev as ComboInfo, decision.Cards, aiDecideCtx);
         aiDecideHand = null;
@@ -4921,7 +5126,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void PlayMine()
     {
-        if (!IsMyTurn) return;
+        if (!IsMyTurn || lanPlayPending) return;
         var cards = SelectedCards();
         if (cards.Count == 0)
         {
@@ -4952,7 +5157,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void PassMine()
     {
-        if (!IsMyTurn) return;
+        if (!IsMyTurn || lanPlayPending) return;
         if (lastPlaySeat < 0 || lastPlaySeat == 0)
         {
             SndError(); broadcast = "这一轮由你先出，不能不出";
@@ -5211,7 +5416,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void Hint()
     {
-        if (!IsMyTurn) return;
+        if (!IsMyTurn || lanPlayPending) return;
         SndClick();
         object prev = null;
         if (lastPlaySeat >= 0 && lastPlaySeat != 0) prev = lastPlayInfo;
@@ -5387,6 +5592,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void OpenOverlay(string name)
     {
         if (phase == "dealing") return; // 发牌期不打开浮层
+        // 同值守卫：同一弹窗已打开且不在关闭动画中，不重建
+        // 不重置滚动/开启动画（连点/重复触发零成本）
+        if (overlay == name && !overlayClosing && overlayRoot != null)
+            return;
         SetPeek(false); // 浮层下手牌/操作组不能残留透明隐藏
         settingsScrollY = 0f;
         settingsContentRt = null;
@@ -5401,7 +5610,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void CloseOverlay()
     {
         if (overlay == "lan") { LanCloseLobby(); return; }
-        if (overlay == "lanReturn") { LanCancelReturnToRoom(); return; }
+        if (overlay == "confirm") { CancelDestructiveConfirm(); return; }
         if ((overlay == "settings" || overlay == "rules") &&
             !overlayClosing)
         {
@@ -5423,6 +5632,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         overlayGroup = null;
         overlayDim = null;
         Clear(overlayLayer);
+        // 背景常驻管理：设置缩略图已随浮层清除，释放非当前
+        // 背景纹理，只留首页+当前牌桌两张常驻
+        ReleaseUnusedBgTextures();
         if (state == "table")
         {
             RefreshAction();
@@ -5517,7 +5729,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             ApplyOverlayAnim();
             return;
         }
-        if (overlay == "lanReturn") { LanBuildReturnConfirm(); return; }
+        if (overlay == "confirm") { BuildDestructiveConfirm(); return; }
         // 变暗遮罩（吃点击，防点穿到牌桌；联机页重建时同款）
         overlayDim = MakePopupDim(overlayLayer);
         if (overlay == "lan") BuildLanLobby();
@@ -5737,6 +5949,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             btn.onClick.AddListener(() =>
             {
                 ClickHaptic();
+                if (btnStyle == sid) return; // 同值守卫：已选风格不重建
                 btnStyle = sid;
                 SaveSettings();
                 BuildOverlay();
@@ -5746,6 +5959,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             HitButton(content, scx, y + 26f, segW + 6f, 46f, () =>
             {
                 ClickHaptic();
+                if (btnStyle == sid) return; // 同值守卫
                 btnStyle = sid;
                 SaveSettings();
                 BuildOverlay();
@@ -5847,6 +6061,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             btn.onClick.AddListener(() =>
             {
                 ClickHaptic();
+                if (setBg == idx) return; // 同值守卫：已选背景不重建
                 setBg = idx;
                 SaveSettings();
                 if (state == "table") RefreshTableBg();
@@ -5872,6 +6087,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             HitButton(content, tcx, tcy + 9f, colW, cellH, () =>
             {
                 ClickHaptic();
+                if (setBg == hitBg) return; // 同值守卫
                 setBg = hitBg;
                 SaveSettings();
                 if (state == "table") RefreshTableBg();
@@ -6026,12 +6242,18 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         slider.maxValue = max;
         slider.wholeNumbers = false;
         slider.value = value;
+        // 同值守卫：吸附回写 slider.value 会重入回调、拖动中
+        // 同一档位反复触发，原先每下都 SaveSettings+同步声音/
+        // 刷新操作组。值没变不重复 onChange，终态不变。
+        float lastSent = value;
         slider.onValueChanged.AddListener(v =>
         {
             float snapped = Mathf.Clamp(Mathf.Round(v / 5f) * 5f,
                 min, max);
             if (Mathf.Abs(slider.value - snapped) > 0.01f)
                 slider.value = snapped;
+            if (Mathf.Abs(snapped - lastSent) < 0.01f) return;
+            lastSent = snapped;
             onChange(snapped);
         });
     }
@@ -6281,7 +6503,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             if (netRole != "none" && lan != null && lan.InGame)
                 LanReturnToRoomButton();
             else
-                GoHome();
+                ConfirmGoHome();
             return;
         }
         if (time - lastBackAt < 2f)
@@ -6301,6 +6523,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         RunDeferredAiDecide(); // 上帧调度的 AI 决策，本帧算（V1.8）
         HandleAndroidBack();
         LanUpdate(dt);
+        UpdateSleepTimeout();
+        UpdateOverlayClock();
         UpdateOverlayAnim(dt);
         InputUpdate();
 
@@ -6453,7 +6677,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 settleDelay -= dt;
                 if (settleDelay <= 0f &&
                     (overlay == "settings" || overlay == "rules"
-                     || overlay == "lanReturn"))
+                     || overlay == "confirm"))
                     settleDelay = 0.05f; // 等浮层关闭再弹结算
                 else if (settleDelay <= 0f)
                 {
@@ -6462,6 +6686,194 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 break;
         }
+    }
+
+
+    // ------------------------------------------------------------ 破坏确认统一
+    // 解散/离开/踢出/重开/回首页/返回房间全部走这一套：
+    // 同一面板（双风格 InfoPanelAt）、同一按钮（Btn）、
+    // 取消在左、确认在右，点遮罩=取消。returnOverlay 为
+    // "lan" 时取消后重建大厅（确认窗盖住大厅的场景）。
+    private bool InActiveRound()
+    {
+        return state == "table" && (phase == "dealing"
+            || phase == "tribute" || phase == "my"
+            || phase == "ai");
+    }
+
+    private void ConfirmGoHome()
+    {
+        if (!InActiveRound()) { GoHome(); return; }
+        ShowDestructiveConfirm("当前正在对局中",
+            "确定回到首页吗？本局将结束。", "回首页", GoHome);
+    }
+
+    private void ConfirmRestartRound()
+    {
+        // 客人非房主点重开只有提示文案，不弹确认
+        bool guestNoRight = netRole == "guest"
+            && !(lan != null && lan.OnlineMode && LanIsRoomHost());
+        if (!InActiveRound() || guestNoRight)
+        {
+            RestartRound();
+            return;
+        }
+        ShowDestructiveConfirm("当前正在对局中",
+            netRole == "none"
+                ? "确定重开本局吗？当前进度将作废。"
+                : "确定重开本局吗？全员当前进度将作废。",
+            "重开", RestartRound);
+    }
+
+    private void ShowDestructiveConfirm(string title, string body,
+        string okLabel, Action action, string returnOverlay = "")
+    {
+        SetPeek(false);
+        LanCaptureInputs(); // 确认窗盖大厅前先存输入，取消重建不丢
+        confirmTitle = title ?? "";
+        confirmBody = body ?? "";
+        confirmOkLabel = string.IsNullOrEmpty(okLabel)
+            ? "确定" : okLabel;
+        confirmAction = action;
+        confirmReturnOverlay = returnOverlay ?? "";
+        overlay = "confirm";
+        BuildDestructiveConfirm();
+        if (state == "table") { RefreshAction(); RefreshClock(); }
+    }
+
+    private void BuildDestructiveConfirm()
+    {
+        Clear(overlayLayer);
+        overlayDim = MakePopupDim(overlayLayer,
+            CancelDestructiveConfirm);
+        overlayDim.color = new Color(0.01f, 0.03f, 0.08f, 0.55f);
+        bool esport = btnStyle == "esport";
+        float pw = Mathf.Min(500f, W - 48f);
+        float ph = 250f;
+        float cx = W / 2f;
+        float cy = SafeH / 2f;
+        InfoPanelAt(overlayLayer, cx, cy, pw, ph);
+        Label(overlayLayer, confirmTitle, 32,
+            esport ? Color.white : new Color(1.0f, 0.93f, 0.78f),
+            cx, cy - 62f, pw - 48f, 44);
+        Label(overlayLayer, confirmBody,
+            confirmBody.Length > 18 ? 21f : 25f, StyleFg(),
+            cx, cy - 8f, pw - 48f, 56);
+        float bw = 176f;
+        Btn(overlayLayer, "取消", cx - 106f, cy + 72f, bw, 54f,
+            false, 21, CancelDestructiveConfirm);
+        Btn(overlayLayer, confirmOkLabel, cx + 106f, cy + 72f,
+            bw, 54f, true, 21, AcceptDestructiveConfirm);
+    }
+
+    private void CancelDestructiveConfirm()
+    {
+        LanClick();
+        confirmAction = null;
+        string back = confirmReturnOverlay;
+        confirmReturnOverlay = "";
+        if (back == "lan")
+        {
+            overlay = "lan";
+            BuildLanLobby();
+        }
+        else
+        {
+            overlay = "";
+            Clear(overlayLayer);
+        }
+        if (state == "table") { RefreshAction(); RefreshClock(); }
+        LanAfterCloseOverlay();
+    }
+
+    private void AcceptDestructiveConfirm()
+    {
+        LanClick();
+        Action action = confirmAction;
+        confirmAction = null;
+        confirmReturnOverlay = "";
+        overlay = "";
+        Clear(overlayLayer);
+        if (state == "table") { RefreshAction(); RefreshClock(); }
+        if (action != null) action();
+    }
+
+    // ------------------------------------------------------------ 浮层倒计时
+    // 设置/规则/大厅/确认窗盖住牌桌时回合照常走（联机不
+    // 暂停、单机浮层也不暂停），己方时钟原本被浮层挡住
+    // 看不见，容易莫名超时。右上角浮一枚倒计时牌，盖在
+    // 浮层之上；≤5 秒变红。无浮层时不显示（牌桌时钟照旧）。
+    private void UpdateOverlayClock()
+    {
+        bool show = state == "table" && overlay != ""
+            && (phase == "my" || phase == "ai")
+            && EffectiveTurnSeconds > 0f;
+        if (!show)
+        {
+            if (overlayClockRoot != null
+                && overlayClockRoot.activeSelf)
+                overlayClockRoot.SetActive(false);
+            overlayClockSig = "";
+            return;
+        }
+        int sec = Mathf.Max(0, Mathf.CeilToInt(countdown));
+        bool urgent = sec <= 5;
+        string who = trustee && currentSeat == 0 ? "托管中"
+            : currentSeat == 0 && !IsSpectatorView ? "轮到你"
+            : names[currentSeat] + " 出牌";
+        string text = TruncateToWidth(
+            who + " · 还剩 " + sec + " 秒", 15f, 184f);
+        bool bannerShown = lanBannerRoot != null
+            && lanBannerRoot.activeSelf;
+        string sig = text + "|" + urgent + "|"
+            + Mathf.RoundToInt(safeM) + "|" + bannerShown;
+        if (sig == overlayClockSig && overlayClockRoot != null
+            && overlayClockRoot.activeSelf) return;
+        overlayClockSig = sig;
+        if (noticeLayer == null) return;
+        float w = 196f, h = 36f;
+        float cx = W - safeM - w / 2f - 6f;
+        // 断线横幅在顶部时下移一行，防与横幅按钮重叠
+        float cy = bannerShown ? 66f : 25f;
+        if (overlayClockRoot == null)
+        {
+            overlayClockRoot = new GameObject("OverlayClock",
+                typeof(RectTransform));
+            overlayClockRoot.transform.SetParent(noticeLayer,
+                false);
+            overlayClockBg = Panel(overlayClockRoot.transform,
+                0f, 0f, w, h, NavyDeep, true, false, h / 2f);
+            // Panel 用绝对坐标 Place，子层需改回相对中心
+            PlaceIn(overlayClockBg.gameObject, 0f, 0f, w, h);
+            overlayClockText = LabelIn(overlayClockRoot.transform,
+                text, 15f, GoldLight, 0f, 0f, w - 12f, h,
+                TextAnchor.MiddleCenter, true);
+        }
+        Place(overlayClockRoot, cx, cy, w, h);
+        overlayClockBg.color = urgent
+            ? new Color(0.45f, 0.06f, 0.06f, 0.94f)
+            : new Color(0.02f, 0.08f, 0.18f, 0.92f);
+        overlayClockText.text = text;
+        overlayClockText.color = urgent
+            ? new Color(1f, 0.62f, 0.58f) : GoldLight;
+        overlayClockRoot.SetActive(true);
+        noticeLayer.SetAsLastSibling();
+        if (toastLayer != null) toastLayer.SetAsLastSibling();
+    }
+
+    // ------------------------------------------------------------ 防锁屏
+    // 对局中/联机房间内不自动锁屏（想牌、等朋友准备时
+    // 屏幕不灭）；回首页恢复系统设置，省电不常亮。
+    private void UpdateSleepTimeout()
+    {
+        bool never = state == "table"
+            || (lan != null && lan.State != "idle");
+        if (sleepStateInit && never == sleepNeverApplied) return;
+        sleepStateInit = true;
+        sleepNeverApplied = never;
+        Screen.sleepTimeout = never
+            ? SleepTimeout.NeverSleep
+            : SleepTimeout.SystemSetting;
     }
 
     // 发牌动画（照 Godot _draw_dealing 时间线）：0.14 起每 24ms

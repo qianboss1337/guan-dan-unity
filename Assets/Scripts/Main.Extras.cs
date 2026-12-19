@@ -4832,14 +4832,18 @@ public partial class Main
         if (extrasSnowLayer.GetSiblingIndex() != snowIdx)
             extrasSnowLayer.SetSiblingIndex(snowIdx);
 
-        // 金粒子层移到第一张漂浮牌之前
+        // 金粒子层移到漂浮牌子画布之前（粒子拖尾在牌下）；
+        // 漂浮牌已独立子层，按子层 sibling 定位，不再逐牌算
         int want = homeLayer.childCount;
-        for (int i = 0; i < floatCards.Count; i++)
-        {
-            var rt = floatCards[i];
-            if (rt != null && rt.parent == homeLayer)
-                want = Mathf.Min(want, rt.GetSiblingIndex());
-        }
+        if (homeFloatLayer != null && homeFloatLayer.parent == homeLayer)
+            want = homeFloatLayer.GetSiblingIndex();
+        else
+            for (int i = 0; i < floatCards.Count; i++)
+            {
+                var rt = floatCards[i];
+                if (rt != null && rt.parent == homeLayer)
+                    want = Mathf.Min(want, rt.GetSiblingIndex());
+            }
         int cur = extrasParticleLayer.GetSiblingIndex();
         if (cur > want)
             extrasParticleLayer.SetSiblingIndex(want);

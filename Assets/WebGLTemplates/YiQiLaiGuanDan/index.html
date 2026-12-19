@@ -313,7 +313,8 @@
       var p = Math.round(progress * 100);
       bar.style.width = p + '%';
       pct.textContent = '加载中… ' + p + '%';
-    }).then(function () {
+    }).then(function (instance) {
+      window.unityInstance = instance; // 供音频恢复兜底取上下文
       try { sessionStorage.removeItem(RETRY_KEY); } catch (e) {}
       loading.style.display = 'none';
       fitCanvas();

@@ -3300,6 +3300,27 @@ public class GuandanLan : MonoBehaviour
             });
     }
 
+    // 客人连接状态（UI pending/断线横幅用）：GuestConnected
+    // 为假时出牌意图发不出去，不能假装已发送；重连等待中
+    // 可点横幅立即重试，不等 2 秒计时。
+    public bool GuestConnected
+    {
+        get { return _guestConn != null && !_guestConn.Closed; }
+    }
+    public bool GuestReconnecting
+    {
+        get
+        {
+            return State == "guest" && _guestConn == null
+                && _reconnectAtMs > 0;
+        }
+    }
+    public int ReconnectTries { get { return _reconnectTries; } }
+    public void ForceReconnectNow()
+    {
+        if (GuestReconnecting) _reconnectAtMs = Conn.NowMs();
+    }
+
     public void LeaveRoom()
     {
         if (SelftestRunning) CancelSelftest();

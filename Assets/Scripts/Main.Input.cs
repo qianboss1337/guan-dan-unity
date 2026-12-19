@@ -549,6 +549,9 @@ public partial class Main
             phase == "settling" || phase == "settlement" || phase == "idle")
         { pressKind = "button"; return; }
         if (HitButton(screen)) { pressKind = "button"; return; }
+        // 联机出牌 pending：等服务器确认期间锁选牌，防改选
+        // 与已发意图不一致、连点重复发送
+        if (lanPlayPending) { pressKind = "button"; return; }
 
         if (trustee)
         {
@@ -565,10 +568,9 @@ public partial class Main
         {
             if (noBeat && IsMyTurn)
             {
-                selectedIds.Clear();
-                ClearNarrow();
+                // 无牌可管只认「不出」按钮：点手牌不再过牌，
+                // 防想看牌/误触就把回合送掉
                 pressKind = "";
-                PassMine();
                 return;
             }
             if (grouped)
@@ -721,9 +723,8 @@ public partial class Main
             state == "table" && overlay == "" && !trustee
             && (phase == "my" || phase == "ai"))
         {
-            if (noBeat && IsMyTurn)
-            { selectedIds.Clear(); ClearNarrow(); PassMine(); }
-            else if (selectedIds.Count > 0)
+            // 无牌可管只认「不出」按钮，点空白只取消选择
+            if (selectedIds.Count > 0)
             {
                 selectedIds.Clear();
                 ClearNarrow();

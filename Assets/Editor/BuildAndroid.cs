@@ -34,10 +34,10 @@ public static class BuildAndroid
             "GUANDAN_VERSION");
         bool backport = envVer == "1.0" || envVer == "1.1"
             || envVer == "1.2";
-        PlayerSettings.bundleVersion = backport ? envVer : "1.8";
+        PlayerSettings.bundleVersion = backport ? envVer : "1.9";
         PlayerSettings.Android.bundleVersionCode = backport
             && int.TryParse(System.Environment.GetEnvironmentVariable(
-                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 180;
+                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 190;
 
         // minSdk 26（Android 8.0）：Unity 6.3 最低支持 API 25，
         // 取 26 覆盖绝大多数现役设备且自适应图标等 API 齐全；

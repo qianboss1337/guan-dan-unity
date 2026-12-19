@@ -14,7 +14,7 @@ public static class BuildiOS
         PlayerSettings.productName = "YiQiLaiGuanDan";
         PlayerSettings.iOS.applicationDisplayName = "一起来掼蛋"; // 主屏显示名（对齐 Godot config/name）
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.qianboss1337.yiqilaiguandan.unity");
-        PlayerSettings.bundleVersion = "1.8";
+        PlayerSettings.bundleVersion = "1.9";
         // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：
         // Unity 默认拦截明文请求且无按主机放行的选项，只能
         // AlwaysAllowed；实际收窄靠运行时 URL 白名单
@@ -34,7 +34,7 @@ public static class BuildiOS
         PlayerSettings.SetManagedStrippingLevel(
             NamedBuildTarget.iOS, ManagedStrippingLevel.Minimal);
 
-        PlayerSettings.iOS.buildNumber = "180";
+        PlayerSettings.iOS.buildNumber = "190";
         PlayerSettings.iOS.targetOSVersionString = "16.0";
 
         // 横屏双向自由翻：AutoRotation + 只开左右横屏、关竖屏

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEngine;
 
 // 一起来掼蛋 Unity 版 iOS 打包入口（CI 调用 BuildiOS.Build）

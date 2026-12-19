@@ -1,4 +1,5 @@
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEngine;
 
 // 一起来掼蛋 Unity 版网页版（WebGL）打包入口（CI 调用 BuildWebGL.Build）

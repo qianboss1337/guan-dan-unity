@@ -12,30 +12,35 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: 49760815049
+          run-id: 50468154936
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: 49753678048
+          run-id: 50468140559
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
-      - name: List files
-        run: ls -lh dist
+      - name: List and rename files
+        run: |
+          ls -lh dist
+          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.apk
+          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.ipa
+          ls -lh dist
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: V1.4
-          name: 一起来掼蛋 V1.4
+          tag_name: V1.9
+          name: 一起来掼蛋 V1.9
           make_latest: true
           overwrite_files: true
           body: |
-            ● 更新弹窗新增「下载更新 / 手动下载」
-            ● 安卓下载完自动安装，iOS 存到「文件」
-            ● 新增在线联机，输房间号跨网络对战
-            ● 状态栏新增联机延迟显示
+            ● 流畅度优化：牌面对象池、增量 GC、锁帧与预加载，滑动选牌更跟手
+            ● 出牌时间默认 30 秒
+            ● 首页漂浮牌拖尾换极光幻彩
+            ● 联机出牌 pending 与断线横幅、声音缓存与网页音频恢复优化
+            ● 网页版已同步更新
           files: |
-            dist/YiQiLaiGuanDan.ipa
-            dist/YiQiLaiGuanDan.apk
+            dist/YiQiLaiGuanDan-V1.9.ipa
+            dist/YiQiLaiGuanDan-V1.9.apk

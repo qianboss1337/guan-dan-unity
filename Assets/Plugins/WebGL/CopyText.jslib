@@ -34,22 +34,6 @@ mergeInto(LibraryManager.library, {
   YiQiLaiGuanDanIsHidden: function () {
     return document.hidden ? 1 : 0;
   },
-  YiQiLaiGuanDanAudioRunning: function () {
-    // 1=running，0=suspended/interrupted，-1=拿不到上下文。
-    // C# 靠它决定能不能碰 AudioSource：未 running 时 Stop/Play
-    // 会毒化 Unity 的 soundsPendingContextResume 待恢复队列，
-    // 恢复时旧 stop 条目杀掉刚恢复的 BGM 且 C# 以为还在播。
-    try {
-      if (typeof WEBAudio !== 'undefined' && WEBAudio.audioContext)
-        return WEBAudio.audioContext.state === 'running' ? 1 : 0;
-    } catch (e) {}
-    try {
-      var m = window.unityInstance && window.unityInstance.Module;
-      if (m && m.WEBAudio && m.WEBAudio.audioContext)
-        return m.WEBAudio.audioContext.state === 'running' ? 1 : 0;
-    } catch (e) {}
-    return -1;
-  },
   YiQiLaiGuanDanResumeAudio: function () {
     // iOS Safari 切后台把 AudioContext 置 interrupted（非
     // suspended），回前台必须 resume；且常要在用户手势内才
@@ -67,42 +51,12 @@ mergeInto(LibraryManager.library, {
       } catch (e) {}
       return null;
     }
-    function cleanPending() {
-      // 防御旧版/竞态留下的毒化条目：同一通道若后面已有
-      // 「播放」条目（clip 非空且无 stopDelay），前面的旧条目
-      // （含被 Stop 标记的暂停条目）一律丢弃，否则恢复时
-      // 旧 stop 会把刚恢复的声音杀掉。单条 stop 意图保留。
-      try {
-        if (typeof WEBAudio === 'undefined' ||
-            !WEBAudio.soundsPendingContextResume) return;
-        var q = WEBAudio.soundsPendingContextResume;
-        var playChannels = [];
-        for (var i = q.length - 1; i >= 0; i--) {
-          var it = q[i];
-          if (!it || !it.channel) continue;
-          if (playChannels.indexOf(it.channel) >= 0) {
-            q.splice(i, 1);
-          } else if (it.clip && !(it.stopDelay >= 0)) {
-            playChannels.push(it.channel);
-          }
-        }
-      } catch (e) {}
-    }
     function resume() {
       try {
         var c = getCtx();
         if (c && c.state !== 'running') {
-          cleanPending();
           var p = c.resume();
           if (p && p.catch) p.catch(function () {});
-          // iOS 解锁惯例：手势内播一帧静音缓冲，帮助上下文
-          // 从 interrupted 真正转 running（仅未 running 时做）。
-          try {
-            var src = c.createBufferSource();
-            src.buffer = c.createBuffer(1, 1, 22050);
-            src.connect(c.destination);
-            src.start(0);
-          } catch (e) {}
         }
       } catch (e) {}
     }

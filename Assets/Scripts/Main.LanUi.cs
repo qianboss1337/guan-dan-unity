@@ -106,16 +106,6 @@ public partial class Main : IGuandanNetGame
     private bool lanGreetPending;      // 本局首回合招呼语音未播
     private int lanTurnSeq;
     private int lanUrgeTurn = -1;
-    // 联机出牌 pending：客人发意图后等快照确认，期间锁
-    // 操作组/选牌防连点重复发；快照/被拒/断线/超时解除
-    private bool lanPlayPending;
-    private string lanPendingKind = ""; // play / pass
-    private float lanPlayPendingUntil;
-    // 断线横幅（重连中立即重试 / 耗尽后一键重进回座）
-    private GameObject lanBannerRoot;
-    private string lanBannerSig = "";
-    private string lanBannerDismissedSig = "";
-    private float lanBannerDismissedUntil;
     private readonly Dictionary<int, string> lastPassKey =
         new Dictionary<int, string>();
 
@@ -172,6 +162,7 @@ public partial class Main : IGuandanNetGame
     private int lanRoundsPlayed;
     private float lanMatchStartAt = -1f;
     private readonly int[] lanFlipFails = { 0, 0 };
+    private string lanMatchEndNote = "";
     private RoomSettings RoomCfg
     {
         get
@@ -219,6 +210,7 @@ public partial class Main : IGuandanNetGame
         lanMatchStartAt = Time.realtimeSinceStartup;
         lanFlipFails[0] = 0;
         lanFlipFails[1] = 0;
+        lanMatchEndNote = "";
     }
 
     // ------------------------------------------------------------ 初始化/声音
@@ -422,9 +414,6 @@ public partial class Main : IGuandanNetGame
     private void LanResetNet()
     {
         LanClearVoiceQueue();
-        lanPlayPending = false;
-        lanPendingKind = "";
-        lanBannerSig = "";
         lanLobbyPinnedInGame = false;
         lanInviteOn = false;
         lanSettingsOpen = false;
@@ -790,6 +779,7 @@ public partial class Main : IGuandanNetGame
             note = cfg.Rounds + "局打满，"
                 + (winner == 0 ? "我方" : "对方")
                 + "级别更高，赢下整场。";
+            lanMatchEndNote = note;
             return true;
         }
         if (cfg.RuleMode == "time")
@@ -803,6 +793,7 @@ public partial class Main : IGuandanNetGame
             note = cfg.Minutes + "分钟到时，"
                 + (winner == 0 ? "我方" : "对方")
                 + "级别更高，赢下整场。";
+            lanMatchEndNote = note;
             return true;
         }
         int targetIdx = cfg.PassTarget == "8" ? 6
@@ -813,6 +804,7 @@ public partial class Main : IGuandanNetGame
             note = cfg.PassTarget == "flip"
                 ? "翻山成功，全场结束。"
                 : "过" + cfg.PassTarget + "成功，全场结束。";
+            lanMatchEndNote = note;
             return true;
         }
         if (cfg.PassTarget == "flip" && prevIdx[win] >= 12
@@ -868,27 +860,6 @@ public partial class Main : IGuandanNetGame
     // 关大厅：等待中关大厅 = 离开房间（照正式版/Godot _close_overlay）；
     // 对局中关大厅 = 回牌桌（客人/观战查看大厅、房主确认后已回房间）
     private void LanCloseLobby()
-    {
-        // 等待中关大厅=解散/离开房间（破坏性）：先统一确认，
-        // 防误点 ×/返回键把房间关掉；对局中关大厅只是回
-        // 牌桌查看，不确认。入口页（idle）关闭也不确认。
-        bool willLeave = lan != null && !lan.InGame
-            && lan.State != "idle" && !lan.SelftestRunning;
-        if (willLeave)
-        {
-            bool host = lan.IsHost() || LanIsRoomHost();
-            ShowDestructiveConfirm(
-                host ? "确定解散房间吗？" : "确定离开房间吗？",
-                host ? "解散后朋友将被移出房间。"
-                    : "离开后座位将释放。",
-                host ? "解散" : "离开",
-                LanCloseLobbyConfirmed, "lan");
-            return;
-        }
-        LanCloseLobbyConfirmed();
-    }
-
-    private void LanCloseLobbyConfirmed()
     {
         lanPastePending = false;
         lanCopyInvitePending = false;
@@ -2646,18 +2617,17 @@ public partial class Main : IGuandanNetGame
                     BuildLanLobby();
                 break;
             case "lan_leave":
-            {
-                bool host = lan.IsHost() || LanIsRoomHost();
-                ShowDestructiveConfirm(
-                    host ? "确定解散房间吗？" : "确定离开房间吗？",
-                    host ? "解散后朋友将被移出房间。"
-                        : lan.InGame
-                            ? "离开后本局座位将由 AI 托管。"
-                            : "离开后座位将释放。",
-                    host ? "解散" : "离开",
-                    LanLeaveRoomConfirmed, "lan");
+                if (lan.IsHost())
+                {
+                    lan.LeaveRoom(); // 解散后留在大厅（idle 态）
+                    LanResetNet();
+                    if (overlay == "lan") BuildLanLobby();
+                }
+                else
+                {
+                    lan.LeaveRoom(); // 客人离开 -> NetRoomEnded 回首页
+                }
                 break;
-            }
             case "lan_selftest":
                 lan.RunSelfTest();
                 break;
@@ -2668,36 +2638,8 @@ public partial class Main : IGuandanNetGame
                 lan.HostRemoveAi(seat);
                 break;
             case "lan_kick":
-            {
-                int kickSeat = seat;
-                string kickName = seat >= 0
-                    && seat < lan.Seats.Count
-                    && lan.Seats[seat] != null
-                    ? lan.Seats[seat].Nickname : "";
-                ShowDestructiveConfirm("确定踢出该玩家吗？",
-                    string.IsNullOrEmpty(kickName)
-                        ? "踢出后对方将离开房间。"
-                        : "「" + kickName + "」将被移出房间。",
-                    "踢出",
-                    () => lan.OnlineKick(kickSeat), "lan");
+                lan.OnlineKick(seat);
                 break;
-            }
-        }
-    }
-
-    private void LanLeaveRoomConfirmed()
-    {
-        if (lan == null) return;
-        if (lan.IsHost())
-        {
-            lan.LeaveRoom(); // 解散后留在大厅（idle 态）
-            LanResetNet();
-            overlay = "lan";
-            BuildLanLobby();
-        }
-        else
-        {
-            lan.LeaveRoom(); // 客人离开 -> NetRoomEnded 回首页
         }
     }
 
@@ -2708,14 +2650,6 @@ public partial class Main : IGuandanNetGame
         set
         {
             broadcast = value ?? "";
-            // 服务器拒绝/断线提示都走这里：pending 意图没被
-            // 确认，解除锁定让玩家能改牌重发（选牌保留）
-            if (lanPlayPending && broadcast != "")
-            {
-                lanPlayPending = false;
-                lanPendingKind = "";
-                if (state == "table") RefreshAction();
-            }
             if (state == "table") RefreshStatic();
             if (broadcast != "") ShowToast(broadcast);
         }
@@ -3251,20 +3185,12 @@ public partial class Main : IGuandanNetGame
             if (LanIsRoomHost())
             {
                 int captured = sp.Id;
-                string specName = sp.Nickname;
                 NavyBtn(layer, "移除", cx + pw / 2f - 42f, ry,
                     64f, 30f, false, 12, () =>
                     {
-                        ShowDestructiveConfirm(
-                            "确定移除该观战者吗？",
-                            "「" + specName + "」将被移出房间。",
-                            "移除",
-                            () =>
-                            {
-                                lan.KickSpectator(captured);
-                                if (onChanged != null) onChanged();
-                            },
-                            overlay == "lan" ? "lan" : "");
+                        LanClick();
+                        lan.KickSpectator(captured);
+                        if (onChanged != null) onChanged();
                     });
             }
         }
@@ -3276,8 +3202,6 @@ public partial class Main : IGuandanNetGame
 
     public void NetRoomEnded(string text)
     {
-        lanPlayPending = false;
-        lanPendingKind = "";
         bool kicked = lan != null && lan.LastKicked;
         if (lan != null) lan.LastKicked = false;
         LanResetNet();
@@ -3296,9 +3220,46 @@ public partial class Main : IGuandanNetGame
     {
         if (netRole == "none" || lan == null || !lan.InGame) return;
         LanClick();
-        // 与解散/离开/重开同一套统一确认窗
-        ShowDestructiveConfirm("当前正在对局中",
-            "确定退出到房间吗？", "确定", LanConfirmReturnToRoom);
+        overlay = "lanReturn";
+        LanBuildReturnConfirm();
+        RefreshAction();
+        RefreshClock();
+    }
+
+    // 返回房间确认（防误触；房主/客人/观战统一）
+    // 面板直接复用双风格 InfoPanelAt（与设置按钮风格同一套参数：
+    // 国风金渐变边/玉绿芯/内细金线/四角环，电竞霓虹切角边/
+    // 深色芯/accent/发光），按钮走 Btn()，不另自创参数。
+    private void LanBuildReturnConfirm()
+    {
+        Clear(overlayLayer);
+        overlayDim = MakePopupDim(overlayLayer, LanCancelReturnToRoom);
+        overlayDim.color = new Color(0.01f, 0.03f, 0.08f, 0.55f);
+        bool esport = btnStyle == "esport";
+        float pw = Mathf.Min(500f, W - 48f);
+        float ph = 250f;
+        float cx = W / 2f;
+        float cy = SafeH / 2f;
+        InfoPanelAt(overlayLayer, cx, cy, pw, ph);
+        Label(overlayLayer, "当前正在对局中", 32,
+            esport ? Color.white : new Color(1.0f, 0.93f, 0.78f),
+            cx, cy - 62f, pw - 48f, 44);
+        Label(overlayLayer, "确定退出到房间吗？", 25, StyleFg(),
+            cx, cy - 8f, pw - 48f, 36);
+        float bw = 176f;
+        Btn(overlayLayer, "取消", cx - 106f, cy + 72f, bw, 54f,
+            false, 21, LanCancelReturnToRoom);
+        Btn(overlayLayer, "确定", cx + 106f, cy + 72f, bw, 54f,
+            true, 21, LanConfirmReturnToRoom);
+    }
+
+    private void LanCancelReturnToRoom()
+    {
+        LanClick();
+        overlay = "";
+        Clear(overlayLayer);
+        if (state == "table") { RefreshAction(); RefreshClock(); }
+        LanAfterCloseOverlay();
     }
 
     private void LanConfirmReturnToRoom()
@@ -3611,6 +3572,7 @@ public partial class Main : IGuandanNetGame
             counts[seat] = seat < hands.Count ? hands[seat].Count : 0;
         Clear(dealLayer);
         dealBacks.Clear();
+        firstMarkRoot = null;
         phase = "ai";
         lanGuestDealWait = true;
         broadcast = "等待房主开始…";
@@ -3696,43 +3658,10 @@ public partial class Main : IGuandanNetGame
         return LanSelftestFastActive() ? 4.7f : 1f;
     }
 
-    private void LanBeginPlayPending(string kind)
-    {
-        lanPlayPending = true;
-        lanPendingKind = kind;
-        lanPlayPendingUntil = time + 4f;
-        broadcast = kind == "pass"
-            ? "已不出，等待确认…" : "已出牌，等待确认…";
-        if (state == "table")
-        {
-            RefreshStatic();
-            RefreshAction();
-        }
-    }
-
-    private void LanClearPlayPending()
-    {
-        if (!lanPlayPending) return;
-        lanPlayPending = false;
-        lanPendingKind = "";
-        if (state == "table") RefreshAction();
-    }
-
-    // 客人出牌/不出：本地校验已过，只发意图等快照回显。
-    // 发送即进入 pending（按钮变灰+播报等待确认），快照
-    // 回来/被拒/超时解除；断线时不假装发送成功。
+    // 客人出牌/不出：本地校验已过，只发意图等快照回显
     private bool LanGuestSendPlay(List<Card> cards)
     {
         if (netRole != "guest" || lan == null) return false;
-        if (lanPlayPending) return true; // 已发，等确认不重发
-        if (!lan.GuestConnected)
-        {
-            SndError();
-            broadcast = "连接已断开，正在重连，恢复后再出牌";
-            RefreshStatic();
-            ShowToast(broadcast);
-            return true;
-        }
         // 歧义牌型意图：6 张既可连对又可钢板时，跟上家钢板
         // 按钢板意图发送并本地按钢板校验；领出/跟连对默认
         // 连对不带字段、不弹选择。Engine 约定入口：
@@ -3765,25 +3694,14 @@ public partial class Main : IGuandanNetGame
         foreach (var c in cards)
             if (c.Id.HasValue) ids.Add(c.Id.Value);
         lan.GuestSendPlay(ids, intent);
-        LanBeginPlayPending("play");
         return true;
     }
 
     private bool LanGuestSendPass()
     {
         if (netRole != "guest" || lan == null) return false;
-        if (lanPlayPending) return true;
-        if (!lan.GuestConnected)
-        {
-            SndError();
-            broadcast = "连接已断开，正在重连，恢复后再出牌";
-            RefreshStatic();
-            ShowToast(broadcast);
-            return true;
-        }
         LanClick();
         lan.GuestSendPass();
-        LanBeginPlayPending("pass");
         return true;
     }
 
@@ -4175,9 +4093,6 @@ public partial class Main : IGuandanNetGame
     // ------------------------------------------------------------ 快照套用（客人）
     public void NetApplySnapshot(Dictionary<string, object> snap)
     {
-        // 收到快照即服务器已处理（或状态已推进）：解除
-        // 出牌 pending，操作组按新回合状态恢复
-        LanClearPlayPending();
         LanApplySnapshot(snap, false);
     }
 
@@ -4427,6 +4342,7 @@ public partial class Main : IGuandanNetGame
             LanClearVoiceQueue(); // 跨局清上一局排队语音
             dealT = 0f;
             dealCountShown = -1;
+            dealHandShown = false;
             guestDealStartedAt = Time.realtimeSinceStartup;
             hintStep = 0;
             fxT = -1f;
@@ -4573,7 +4489,8 @@ public partial class Main : IGuandanNetGame
         {
             Clear(dealLayer);
             dealBacks.Clear();
-            }
+            firstMarkRoot = null;
+        }
         if (prevPhase == "tribute" && snapPhase == "playing")
             Clear(fxLayer);
 
@@ -4725,7 +4642,7 @@ public partial class Main : IGuandanNetGame
             && !lanSettlementShown)
         {
             if (overlay == "settings" || overlay == "rules"
-                || overlay == "confirm"
+                || overlay == "lanReturn"
                 || (overlay == "lan" && lanLobbyPinnedInGame))
             {
                 lanSettlementPending = true;
@@ -4835,124 +4752,9 @@ public partial class Main : IGuandanNetGame
         broadcast = settlementTitle;
     }
 
-
-    // ------------------------------------------------------------ 断线横幅
-    // 顶部横幅一键重进：重连等待中点「立即重连」不等计时；
-    // 重连耗尽回首页后，座位保留期内点「一键重进」凭回座
-    // 令牌直接回原座（不用重启 App、不用重输房间号/密码）。
-    // × 可暂时关掉（重连中关 20 秒，回座横幅关到过期）。
-    private void UpdateLanDisconnectBanner()
-    {
-        string mode = "";
-        string room = "";
-        if (lan != null && lan.GuestReconnecting) mode = "retry";
-        else if (lan != null && lan.State == "idle")
-        {
-            room = lan.ResumeRoomCode();
-            if (room != "") mode = "resume";
-        }
-        if (mode == "" || noticeLayer == null)
-        {
-            if (lanBannerRoot != null && lanBannerRoot.activeSelf)
-                lanBannerRoot.SetActive(false);
-            lanBannerSig = "";
-            return;
-        }
-        string dismissKey = mode == "retry" ? "retry" : "resume|" + room;
-        if (dismissKey == lanBannerDismissedSig
-            && time < lanBannerDismissedUntil)
-        {
-            if (lanBannerRoot != null && lanBannerRoot.activeSelf)
-                lanBannerRoot.SetActive(false);
-            return;
-        }
-        string sig = mode + "|" + room + "|"
-            + (mode == "retry" ? lan.ReconnectTries : 0) + "|"
-            + Mathf.RoundToInt(safeM);
-        if (sig == lanBannerSig && lanBannerRoot != null)
-        {
-            if (!lanBannerRoot.activeSelf)
-                lanBannerRoot.SetActive(true);
-            return;
-        }
-        lanBannerSig = sig;
-        if (lanBannerRoot != null) Destroy(lanBannerRoot);
-        lanBannerRoot = new GameObject("DisconnectBanner",
-            typeof(RectTransform));
-        lanBannerRoot.transform.SetParent(noticeLayer, false);
-        Place(lanBannerRoot, W / 2f, H / 2f, W, H);
-        float bw = Mathf.Min(540f, W - safeM * 2f - 16f);
-        float bh = 38f;
-        float cx = W / 2f;
-        float cy = 25f;
-        Panel(lanBannerRoot.transform, cx, cy, bw, bh, Gold,
-            true, false, bh / 2f);
-        Panel(lanBannerRoot.transform, cx, cy, bw - 3f, bh - 3f,
-            new Color(0.32f, 0.07f, 0.06f, 0.96f),
-            true, false, (bh - 3f) / 2f);
-        string text = mode == "retry"
-            ? "连接已断开，正在重连（第 "
-                + lan.ReconnectTries + " 次）"
-            : "已与房间 " + room + " 断开，座位保留中";
-        Label(lanBannerRoot.transform, text, 14.5f,
-            new Color(1f, 0.90f, 0.82f),
-            cx - 72f, cy, bw - 176f, bh,
-            TextAnchor.MiddleCenter, true);
-        string capturedMode = mode;
-        Btn(lanBannerRoot.transform,
-            mode == "retry" ? "立即重连" : "一键重进",
-            cx + bw / 2f - 88f, cy, 104f, 30f, true, 14.5f,
-            () =>
-            {
-                LanClick();
-                if (capturedMode == "retry")
-                {
-                    lan.ForceReconnectNow();
-                    ShowToast("正在立即重连…");
-                }
-                else if (lan.TryAutoResume())
-                {
-                    OnlineOpenLobby();
-                }
-                else
-                {
-                    ShowToast("座位保留已过期，请重新加入房间");
-                }
-                lanBannerSig = "";
-            });
-        Btn(lanBannerRoot.transform, "×",
-            cx + bw / 2f - 20f, cy, 30f, 30f, false, 15f,
-            () =>
-            {
-                lanBannerDismissedSig = dismissKey;
-                lanBannerDismissedUntil = time
-                    + (capturedMode == "retry" ? 20f : 3600f);
-                if (lanBannerRoot != null)
-                    lanBannerRoot.SetActive(false);
-            });
-        noticeLayer.SetAsLastSibling();
-        if (toastLayer != null) toastLayer.SetAsLastSibling();
-    }
-
     // ------------------------------------------------------------ 每帧驱动
     private void LanUpdate(float dt)
     {
-        UpdateLanDisconnectBanner();
-        // 出牌 pending 超时：4 秒没快照/拒绝，解除锁定
-        // 让玩家重试（选牌保留；若服务器其实已收到，迟到
-        // 快照会把回合推进，重发会被服务器拒绝并提示）
-        if (lanPlayPending && time > lanPlayPendingUntil)
-        {
-            lanPlayPending = false;
-            lanPendingKind = "";
-            broadcast = "没收到确认，请重新出牌";
-            if (state == "table")
-            {
-                RefreshStatic();
-                RefreshAction();
-            }
-            ShowToast(broadcast);
-        }
         // 大厅气泡/观战提示过期：只销毁气泡物件，不重建大厅
         // （避免打断昵称输入焦点）
         for (int seat = 0; seat < 4; seat++)

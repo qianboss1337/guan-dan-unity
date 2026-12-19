@@ -69,8 +69,11 @@ public class ComboInfo
     public string Type = "";
     public string Name = "";
     public int MainRank;
+    public int Main;        // MainRank 别名（与 GDScript main 字段对应）
     public double Power;    // 炸弹类威力（非炸弹类 0，同花顺 5.5，天王炸 100）
+    public double BombPower; // Power 别名
     public int Count;
+    public int Length;      // Count 别名
     public bool IsBomb;
 }
 
@@ -79,7 +82,11 @@ public class GroupColumn
 {
     public List<Card> Cards;
     public string Label;
+    public string Type;
+    public string Name;
     public int MainRank;
+    public double Power;
+    public int Count;
     public bool IsBomb;
 }
 
@@ -166,6 +173,7 @@ public class SettleResult
     public bool MatchWin;
     public int[] TeamLevelIdx;
     public int RoundLevel;       // 下一局级牌点数 int
+    public string RoundLevelRank; // 下一局级牌文本
     public int Multiplier;
 }
 
@@ -240,6 +248,7 @@ public static class GuandanEngine
         public int Seat;
         public int LastSeat;
         public bool PartnerFinished;
+        public int FinishedCount;
         public List<Card> SeenCards;
     }
 
@@ -252,6 +261,8 @@ public static class GuandanEngine
         public int MaxUnseenSingle; // 未见最大单张强度
         public int MaxUnseenPair;   // 未见最大对子强度（凑得出对才算）
         public double BiggestBomb;  // 外面可能存在的最大炸弹威力
+        public int UnseenWild;      // 未见逢人配张数
+        public int UnseenJokers;    // 未见王总张数
     }
 
     private static readonly Dictionary<string, GroupedTiers> GroupCache =
@@ -321,6 +332,12 @@ public static class GuandanEngine
         }
     }
 
+    public static Card MakeCard(string rank, string suit, int id = -1)
+    {
+        Card c = new Card(rank, suit);
+        if (id >= 0) c.Id = id;
+        return c;
+    }
 
     /// <summary>单张牌的内部点数（王为 0）。</summary>
     public static int CardRankInt(Card card)
@@ -353,6 +370,11 @@ public static class GuandanEngine
         return rank == level ? 90 : rank;
     }
 
+    /// <summary>某点数作牌型主牌时的强度：级牌点数 90，其余 = 点数本身。</summary>
+    public static int RankStrength(int rank, object levelRank)
+    {
+        return rank == LevelToInt(levelRank) ? 90 : rank;
+    }
 
     private static List<ICard> ToInternal(IList<Card> cards)
     {
@@ -495,6 +517,11 @@ public static class GuandanEngine
         return outList;
     }
 
+    /// <summary>ShuffleDeck 的别名。</summary>
+    public static List<Card> Shuffle(List<Card> deck, Random rng = null)
+    {
+        return ShuffleDeck(deck, rng);
+    }
 
     /// <summary>
     /// 从给定牌堆轮流发四家（i%4，与 Swift startRound 一致），每家 27 张
@@ -530,8 +557,11 @@ public static class GuandanEngine
             Valid = true,
             Type = type,
             MainRank = mainRank,
+            Main = mainRank,
             Count = length,
+            Length = length,
             Power = power,
+            BombPower = power,
             IsBomb = type == "bomb" || type == "sflush" || type == "jokerBomb",
         };
     }
@@ -559,8 +589,8 @@ public static class GuandanEngine
         return new ComboInfo
         {
             Valid = false, Type = "", Name = "",
-            MainRank = 0, Power = 0.0,
-            Count = count, IsBomb = false,
+            MainRank = 0, Main = 0, Power = 0.0, BombPower = 0.0,
+            Count = count, Length = count, IsBomb = false,
         };
     }
 
@@ -573,7 +603,16 @@ public static class GuandanEngine
         return info;
     }
 
+    /// <summary>Classify 的别名（与 Swift analyze 同名）。</summary>
+    public static ComboInfo Analyze(IList<Card> cards, object levelRank)
+    {
+        return Classify(cards, levelRank);
+    }
 
+    public static bool IsValidCombo(IList<Card> cards, object levelRank)
+    {
+        return Classify(cards, levelRank).Valid;
+    }
 
     /// <summary>按出牌意图判定牌型。唯一真歧义是两张逢人配的 6 张：
     /// 33 44 ♥8 ♥8（级 8）既可作连对 334455（main 5），也可作
@@ -591,6 +630,21 @@ public static class GuandanEngine
         return info;
     }
 
+    /// <summary>一手牌的全部合法牌型解释（默认解释在前）。普通牌
+    /// 只有 1 个；两张逢人配的连对/钢板歧义牌返回 2 个
+    /// [pairSeq, trioSeq]。非法牌返回空列表。</summary>
+    public static List<ComboInfo> ClassifyAll(IList<Card> cards,
+        object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        List<ComboInfo> outList = new List<ComboInfo>();
+        foreach (ComboInfo info in ClassifyAllI(ToInternal(cards), level))
+        {
+            info.Name = ComboName(info.Type, info.Count);
+            outList.Add(info);
+        }
+        return outList;
+    }
 
     /// <summary>按上家牌型判定跟牌意图：上家钢板且所选牌可构成
     /// 钢板时按钢板判定（能管钢板时按钢板算），上家连对时按
@@ -998,7 +1052,24 @@ public static class GuandanEngine
         return Origs(OrderedI(ToInternal(cards), level));
     }
 
+    /// <summary>按意图牌型排组内顺序（歧义牌按钢板出时逢人配摆
+    /// 钢板位置，而不是连对位置）。</summary>
+    public static List<Card> OrderedGroupAs(IList<Card> cards,
+        object levelRank, string intentType)
+    {
+        int level = LevelToInt(levelRank);
+        return Origs(OrderedI(ToInternal(cards), level, intentType));
+    }
 
+    /// <summary>按上家牌型排跟牌组内顺序，领出（prev 空）默认连对。</summary>
+    public static List<Card> OrderedGroupForPrev(IList<Card> cards,
+        object prev, object levelRank)
+    {
+        int level = LevelToInt(levelRank);
+        ComboInfo last = PrevInfo(prev, level);
+        return Origs(OrderedI(ToInternal(cards), level,
+            last == null ? null : last.Type));
+    }
 
     private static List<ICard> OrderedI(List<ICard> cards, int level,
         string intentType = null)
@@ -1465,7 +1536,11 @@ public static class GuandanEngine
             {
                 Cards = Origs(g),
                 Label = GroupLabel(info, g.Count),
+                Type = info == null ? "" : info.Type,
+                Name = ComboName(info == null ? "" : info.Type, g.Count),
                 MainRank = info == null ? 0 : info.MainRank,
+                Power = info == null ? 0.0 : info.Power,
+                Count = g.Count,
                 IsBomb = info != null && info.IsBomb,
             });
         }
@@ -1617,7 +1692,9 @@ public static class GuandanEngine
             groups.Add(new GroupTier
             {
                 Ids = ids,
+                Count = g.Count,
                 Tier = BreakTier(info == null ? "" : info.Type, g.Count),
+                Type = info == null ? "" : info.Type,
             });
         }
         GroupedTiers outTiers = new GroupedTiers { Groups = groups, ById = byId };
@@ -1891,6 +1968,7 @@ public static class GuandanEngine
             LastSeat = context.LastSeat.HasValue
                 ? context.LastSeat.Value : -1,
             PartnerFinished = partnerFinished,
+            FinishedCount = finishedOut.Count,
             SeenCards = context.SeenCards,
         };
     }
@@ -1907,6 +1985,8 @@ public static class GuandanEngine
             MaxUnseenSingle = 100,
             MaxUnseenPair = 100,
             BiggestBomb = 100.0,
+            UnseenWild = 2,
+            UnseenJokers = 4,
         };
         if (seenCards == null) return info;
         int[] unseen = new int[15]; // 下标=点数 2..14
@@ -1935,6 +2015,8 @@ public static class GuandanEngine
         if (unseenSmall < 0) unseenSmall = 0;
         if (unseenBig < 0) unseenBig = 0;
         if (unseenWild < 0) unseenWild = 0;
+        info.UnseenWild = unseenWild;
+        info.UnseenJokers = unseenSmall + unseenBig;
         int maxSingle = 0, maxPair = 0;
         for (int r = 2; r < 15; r++)
         {
@@ -2435,6 +2517,15 @@ public static class GuandanEngine
             ctx.NextOpponent);
     }
 
+    /// <summary>提示第 hintStep 组（连点轮换，超出取模）；无可提示返回空数组。</summary>
+    public static List<Card> FindHint(IList<Card> hand, object prev, object levelRank,
+        int hintStep = 0, AiContext context = null)
+    {
+        List<List<Card>> combos = HintAdvice(hand, prev, levelRank, context).Combos;
+        if (combos.Count == 0) return new List<Card>();
+        int idx = ((hintStep % combos.Count) + combos.Count) % combos.Count;
+        return combos[idx];
+    }
 
     // ---------------------------------------------------------------- AI 决策
 
@@ -2915,6 +3006,12 @@ public static class GuandanEngine
         };
     }
 
+    /// <summary>AI 出牌：空数组 = 不出，prev 空 = 领出。见 Decide。</summary>
+    public static List<Card> ChooseMove(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        return Decide(hand, prev, levelRank, context).Cards;
+    }
 
     // ---------------------------------------------------------------- 花色同花顺
 
@@ -3018,6 +3115,15 @@ public static class GuandanEngine
         return outList;
     }
 
+    /// <summary>某花色同花顺第 step 组（重复点同花色轮换）；没有返回空数组。</summary>
+    public static List<Card> FindSuitSflush(IList<Card> hand, object suit,
+        object levelRank, int step = 0)
+    {
+        List<List<Card>> groups = FindSuitSflushes(hand, suit, levelRank);
+        if (groups.Count == 0) return new List<Card>();
+        int idx = ((step % groups.Count) + groups.Count) % groups.Count;
+        return groups[idx];
+    }
 
     /// <summary>该花色当前能否组成同花顺（含逢人配补位）——花色按钮彩色/灰色判定。</summary>
     public static bool SuitSflushAvailable(IList<Card> hand, object suit, object levelRank)
@@ -3280,12 +3386,18 @@ public static class GuandanEngine
             MatchWin = matchWin,
             TeamLevelIdx = idx,
             RoundLevel = roundLevel,
+            RoundLevelRank = RankText(roundLevel),
             Multiplier = Math.Min(32, (int)Math.Pow(2.0, bombCount)),
         };
     }
 
     // ---------------------------------------------------------------- 流程辅助
 
+    /// <summary>对家座位。</summary>
+    public static int PartnerSeat(int seat)
+    {
+        return (seat + 2) % 4;
+    }
 
     /// <summary>下家座位（逆时针出牌，下家在右手边）：座位 -1 mod 4。</summary>
     public static int NextSeat(int seat)
@@ -3293,6 +3405,11 @@ public static class GuandanEngine
         return (seat + 3) % 4;
     }
 
+    /// <summary>上家座位（左手边）：座位 +1 mod 4。</summary>
+    public static int PrevSeat(int seat)
+    {
+        return (seat + 1) % 4;
+    }
 
     public static List<int> AliveSeats(IList<int> finished)
     {

@@ -24,14 +24,39 @@ using System.Collections.Generic;
 
 public static class GuandanAI
 {
+    /// <summary>AI 出牌：返回要出的牌数组（已按组内顺序排好），空数组 = 不出。
+    /// prev 空 = 领出。context 见 AiContext，可选 ThinkMs。</summary>
+    public static List<Card> ChooseMove(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        return GuandanEngine.ChooseMove(hand, prev, levelRank, context);
+    }
 
-    /// <summary>AI 出牌，返回 Evaluated/Passes/ElapsedMs。</summary>
+    /// <summary>同 ChooseMove，另返回 Evaluated/Passes/ElapsedMs。</summary>
     public static DecideResult Decide(IList<Card> hand, object prev, object levelRank,
         AiContext context = null)
     {
         return GuandanEngine.Decide(hand, prev, levelRank, context);
     }
 
+    /// <summary>AI 领出（partnerRemaining ≤2 时出最小单张送队友）。</summary>
+    public static List<Card> FindLead(IList<Card> hand, object levelRank,
+        int partnerRemaining = 27)
+    {
+        return GuandanEngine.FindLead(hand, levelRank, partnerRemaining);
+    }
 
+    /// <summary>AI 跟牌：空数组 = 不出（战略性忍住也返回空）。</summary>
+    public static List<Card> FindFollow(IList<Card> hand, object prev, object levelRank,
+        AiContext context = null)
+    {
+        return GuandanEngine.FindFollow(hand, prev, levelRank, context);
+    }
 
+    /// <summary>智能提示第 hintStep 组（连点轮换）；无可提示返回空数组。</summary>
+    public static List<Card> FindHint(IList<Card> hand, object prev, object levelRank,
+        int hintStep = 0, AiContext context = null)
+    {
+        return GuandanEngine.FindHint(hand, prev, levelRank, hintStep, context);
+    }
 }

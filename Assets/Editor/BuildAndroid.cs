@@ -14,7 +14,6 @@ public static class BuildAndroid
 {
     public static void Build()
     {
-        PlayerSettings.gcIncremental = true; // 增量 GC 摊多帧（WebGL 不支持自动忽略）
         PlayerSettings.colorSpace = ColorSpace.Gamma; // 与 iOS/WebGL 一致
         // 服务器 IP 直连 http（延迟 ping/房间列表/更新下载）：
         // Unity 默认拦截明文请求且无按主机放行的选项，只能
@@ -36,10 +35,10 @@ public static class BuildAndroid
             "GUANDAN_VERSION");
         bool backport = envVer == "1.0" || envVer == "1.1"
             || envVer == "1.2";
-        PlayerSettings.bundleVersion = backport ? envVer : "1.9";
+        PlayerSettings.bundleVersion = backport ? envVer : "1.8";
         PlayerSettings.Android.bundleVersionCode = backport
             && int.TryParse(System.Environment.GetEnvironmentVariable(
-                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 190;
+                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 180;
 
         // minSdk 26（Android 8.0）：Unity 6.3 最低支持 API 25，
         // 取 26 覆盖绝大多数现役设备且自适应图标等 API 齐全；
@@ -53,16 +52,6 @@ public static class BuildAndroid
         // 系统要求只列 ARMv7/ARM64，模拟器靠 ARM 转译运行（待实测）
         PlayerSettings.SetScriptingBackend(
             NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
-        // 裁剪：显式锁定当前默认（ProjectSettings.asset 不进仓库，
-        // 靠 CI 新工程/桩文件默认值不可靠）。引擎代码裁剪开
-        // （默认开）；托管裁剪保持 Minimal（IL2CPP 默认），不升
-        // Medium/High：本项目有 JsonUtility 反射解析、插件
-        // SendMessage 按名回调、ClientWebSocket/Tcp/Udp 等反射
-        // 敏感路径，升档须先加 link.xml/[Preserve] 并真机回归
-        // 在线/局域网/更新检测，收益不值得盲升
-        PlayerSettings.stripEngineCode = true;
-        PlayerSettings.SetManagedStrippingLevel(
-            NamedBuildTarget.Android, ManagedStrippingLevel.Minimal);
         var arch = AndroidArchitecture.ARM64 | AndroidArchitecture.ARMv7;
         // 仅云端模拟器测试：GUANDAN_ANDROID_ARCH=x86_64 时加 x86_64
         // 原生架构（正式包不设此变量，仍为 ARM64+ARMv7）
@@ -105,15 +94,10 @@ public static class BuildAndroid
         // 自适应图标 API（AndroidPlatformIconKind）在 Android 扩展
         // 程序集里，iOS/WebGL 的 CI 没装安卓模块时引用会编译失败，
         // 故不用；桌面图标实际呈现待真机确认
-        // 图标不在 Resources：Resources 全部进包，运行时从不
-        // 加载 icon（只在打包时 SetIcons），放 Resources 会在
-        // 包里多一份 1024 纹理。旧版补包（backport）时 workflow
-        // 把本文件覆盖到旧 tag，旧 tag 图标还在 Resources，
-        // 故仅 backport 允许回退旧路径，当前版找不到直接失败
-        var icon = LoadAppIcon(backport);
+        var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Resources/icon_1024.png");
         if (icon == null)
         {
-            Debug.LogError("BUILD_FAILED 应用图标加载失败：Assets/AppIcon/icon_1024.png 不存在或未导入");
+            Debug.LogError("BUILD_FAILED 应用图标加载失败：Assets/Resources/icon_1024.png 不存在或未导入");
             EditorApplication.Exit(1);
             return;
         }
@@ -137,29 +121,6 @@ public static class BuildAndroid
         Debug.Log("BUILD_RESULT " + report.summary.result);
         if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
             EditorApplication.Exit(1);
-    }
-
-    // 仓库里二进制以 .b64 存，CI 只解 Assets/Resources/*.b64，
-    // AppIcon 不在其中：png 不存在时自己解同目录 .b64 再导入，
-    // 不依赖改 workflow（.b64 不在 Resources，不进包）
-    private static Texture2D LoadAppIcon(bool allowLegacyResources)
-    {
-        var icon = LoadIconAt("Assets/AppIcon/icon_1024.png");
-        if (icon == null && allowLegacyResources)
-            icon = LoadIconAt("Assets/Resources/icon_1024.png");
-        return icon;
-    }
-
-    private static Texture2D LoadIconAt(string path)
-    {
-        if (!File.Exists(path) && File.Exists(path + ".b64"))
-        {
-            File.WriteAllBytes(path, Convert.FromBase64String(
-                File.ReadAllText(path + ".b64")));
-            AssetDatabase.ImportAsset(path,
-                ImportAssetOptions.ForceUpdate);
-        }
-        return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
     }
 
     // 签名配置：环境变量四件齐全才用自定义 keystore；一件都没有

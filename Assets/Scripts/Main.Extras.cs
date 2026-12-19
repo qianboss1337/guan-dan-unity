@@ -4512,7 +4512,7 @@ public partial class Main
 
     // 轮询 FloatCardDrag 状态实现拖动高亮/粒子/甩出（不改 Main.cs
     // 里的 FloatCardDrag）：拖动中每移动 6pt 在牌尾（移动反方向
-    // 的牌边外）撒 3 颗金粒子拖尾，不撒在牌面上，
+    // 的牌边外）撒 3 颗极光粒子拖尾，不撒在牌面上，
     // 速度按 0.55/0.45 平滑，松手封顶 240、太慢给随机 32–50。
     // 高亮每帧走 UpdateFloatHighlight：金色描边 + 四向光晕呼吸，
     // 缩放弹簧微弹，松开平滑恢复。
@@ -4774,7 +4774,7 @@ public partial class Main
     }
 
     // 首页特效层：下雪在背景图之上、标题/按钮/漂浮牌之下；
-    // 金粒子拖尾在漂浮牌之下（牌面遮住粒子，不盖在牌上）。
+    // 极光粒子拖尾在漂浮牌之下（牌面遮住粒子，不盖在牌上）。
     // BuildHome 的 Clear(homeLayer) 会销毁这两层，引用变假 null，
     // 这里每帧自检重建并清掉已销毁的粒子引用。
     private float fxCheckT;
@@ -4816,7 +4816,7 @@ public partial class Main
         if (extrasSnowLayer.GetSiblingIndex() != snowIdx)
             extrasSnowLayer.SetSiblingIndex(snowIdx);
 
-        // 金粒子层移到漂浮牌子画布之前（粒子拖尾在牌下）；
+        // 极光粒子层移到漂浮牌子画布之前（粒子拖尾在牌下）；
         // 漂浮牌已独立子层，按子层 sibling 定位，不再逐牌算
         int want = homeLayer.childCount;
         if (homeFloatLayer != null && homeFloatLayer.parent == homeLayer)
@@ -5047,11 +5047,12 @@ public partial class Main
         }
     }
 
-    // ------------------------------------------------------------ 金粒子
-    // 照 _spawn_particles + 绘制：每次 3 颗、沿牌尾横向散布
-    // ±0.36×牌宽、
+    // ------------------------------------------------------------ 极光粒子
+    // 极光幻彩拖尾：每次 3 颗、沿牌尾横向散布 ±0.36×牌宽，
+    // 青→紫→粉→金四色交织（每颗相位错开、随寿命流动变色），
+    // 光晕拉长成光带、核心亮芯，层级在漂浮牌之下不盖牌面。
     // 初速 x ±14 / y -26..2、半径 1.8–4.2、寿命 0.65–1.1，
-    // 上限 240 颗丢最旧；光晕半径 2.4r 透明度 0.3a + 核心 r，
+    // 上限 240 颗（网页 90）丢最旧，对象池复用零分配；
     // a=(1-prog)²，半径随寿命缩 55%，绘制 y 另加 18×life² 下落
     private class GoldParticle
     {
@@ -5060,10 +5061,29 @@ public partial class Main
         public float Life;
         public float Max;
         public float R;
+        public float Hue; // 极光相位 0..1
         public Image Halo;
         public Image Core;
         public RectTransform HaloRt;
         public RectTransform CoreRt;
+    }
+
+    // 极光四色循环：青→紫→粉→金→青，t 任意实数取小数
+    private static Color AuroraColor(float t)
+    {
+        t -= Mathf.Floor(t);
+        Color c0 = new Color(0.20f, 0.95f, 0.85f); // 青
+        Color c1 = new Color(0.55f, 0.35f, 1.00f); // 紫
+        Color c2 = new Color(1.00f, 0.35f, 0.75f); // 粉
+        Color c3 = new Color(1.00f, 0.80f, 0.30f); // 金
+        float seg = t * 4f;
+        int i = (int)seg;
+        float f = seg - i;
+        f = f * f * (3f - 2f * f); // smoothstep 柔和过渡
+        if (i == 0) return Color.Lerp(c0, c1, f);
+        if (i == 1) return Color.Lerp(c1, c2, f);
+        if (i == 2) return Color.Lerp(c2, c3, f);
+        return Color.Lerp(c3, c0, f);
     }
 
     private readonly List<GoldParticle> goldParticles =
@@ -5110,18 +5130,29 @@ public partial class Main
             p.Life = 0f;
             p.Max = ExtrasRand(0.65f, 1.1f);
             p.R = ExtrasRand(1.8f, 4.2f);
+            // 相位随时间流动 + 每颗错开，四色交织成光带
+            p.Hue = Time.time * 0.13f + i * 0.27f +
+                ExtrasRand(0f, 0.15f);
+            Color aurora = AuroraColor(p.Hue);
             // 先定位上色再激活：新 Image 默认居中白色大圆，
             // 若等下一帧 Update 才 Place 会在屏幕中间闪白圈
             Place(p.Halo.gameObject, p.Pos.x, p.Pos.y,
-                p.R * 4.8f, p.R * 4.8f);
-            p.Halo.color = WithA(Gold, 0.30f);
+                p.R * 5.6f, p.R * 5.6f);
+            p.Halo.color = WithA(aurora, 0.34f);
             Place(p.Core.gameObject, p.Pos.x, p.Pos.y,
-                p.R * 2f, p.R * 2f);
-            p.Core.color = WithA(GoldLight, 1f);
+                p.R * 2.2f, p.R * 2.2f);
+            p.Core.color = WithA(
+                Color.Lerp(aurora, Color.white, 0.55f), 1f);
             if (p.HaloRt == null) p.HaloRt = p.Halo.rectTransform;
             if (p.CoreRt == null) p.CoreRt = p.Core.rectTransform;
-            p.HaloRt.localScale = Vector3.one;
-            p.CoreRt.localScale = Vector3.one;
+            // 光晕沿运动方向拉长成光带（pt y 向下，旋转取负）
+            float ang = Mathf.Atan2(-p.Vel.y, p.Vel.x) *
+                Mathf.Rad2Deg;
+            var rot = Quaternion.Euler(0f, 0f, ang);
+            p.HaloRt.localRotation = rot;
+            p.CoreRt.localRotation = rot;
+            p.HaloRt.localScale = new Vector3(1.8f, 0.75f, 1f);
+            p.CoreRt.localScale = new Vector3(1.5f, 0.85f, 1f);
             p.Halo.gameObject.SetActive(true);
             p.Core.gameObject.SetActive(true);
             goldParticles.Add(p);
@@ -5175,12 +5206,17 @@ public partial class Main
                 H / 2f - (p.Pos.y + 18f * p.Life * p.Life));
             if (p.HaloRt == null) p.HaloRt = p.Halo.rectTransform;
             if (p.CoreRt == null) p.CoreRt = p.Core.rectTransform;
+            // 颜色随寿命流动，拖尾呈极光渐变
+            Color aurora = AuroraColor(p.Hue + prog * 0.35f);
             p.HaloRt.anchoredPosition = anchored;
-            p.HaloRt.localScale = new Vector3(sc, sc, 1f);
-            p.Halo.color = WithA(Gold, a * 0.30f);
+            p.HaloRt.localScale =
+                new Vector3(sc * 1.8f, sc * 0.75f, 1f);
+            p.Halo.color = WithA(aurora, a * 0.34f);
             p.CoreRt.anchoredPosition = anchored;
-            p.CoreRt.localScale = new Vector3(sc, sc, 1f);
-            p.Core.color = WithA(GoldLight, a);
+            p.CoreRt.localScale =
+                new Vector3(sc * 1.5f, sc * 0.85f, 1f);
+            p.Core.color = WithA(
+                Color.Lerp(aurora, Color.white, 0.55f), a);
         }
     }
 }

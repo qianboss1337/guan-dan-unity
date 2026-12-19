@@ -4263,17 +4263,24 @@ public partial class Main
         // 条目多时（V1.5 起 12 条）压缩行高/字号并加高加宽面板，
         // 否则条目会溢出面板盖住按钮；少条目保持原版式
         bool compact = items.Length > 6;
-        float firstItemY = compact ? 96f : 140f;
+        // 非 compact 排版（预览定版）：标题 hy、条目整块居中
+        // 行距 38、祝福语在末行下方拉开、◆◆◆、按钮，互不重叠。
+        // 条目 5~6 条时行距自动收紧，祝福语位置不变。
+        float firstItemY = compact ? 96f : 118f;
         float pw = compact ? Mathf.Min(720f, W - 40f)
             : Mathf.Min(660f, W - 56f);
         float ph = compact
             ? Mathf.Min(SafeH - 16f,
                 firstItemY + (items.Length - 1) * 21f + 72f)
-            : Mathf.Min(344f, SafeH - 32f);
+            : Mathf.Min(368f, SafeH - 32f);
         float rowH = compact && items.Length > 1
             ? Mathf.Min(21f,
                 (ph - 72f - firstItemY) / (items.Length - 1))
-            : 44f;
+            : items.Length > 1
+                ? Mathf.Min(38f,
+                    (ph - 94f - 34f - firstItemY)
+                        / (items.Length - 1))
+                : 38f;
         float itemFont = compact
             ? Mathf.Min(13f, rowH - 3.5f) : 15.5f;
         if (compact)
@@ -4286,12 +4293,20 @@ public partial class Main
         float px = (W - pw) / 2f;
         float py = (SafeH - ph) / 2f;
         float pcx = W / 2f;
-        ExtrasShadow(root, pcx, SafeH / 2f, pw, ph, 26f, 12f, 0.65f);
-        NavyGoldPanel(root, pcx, SafeH / 2f, pw, ph, 26f, 2.4f, true);
+        bool esport = btnStyle == "esport";
+        Color titleC = esport ? new Color(0.55f, 0.95f, 1.0f)
+            : GoldLight;
+        Color bodyC = esport ? new Color(0.88f, 0.97f, 1.0f)
+            : Cream;
+        // 透明玻璃双主题，与更新弹窗/日志页同 GlassPanel
+        // （遮罩 GlassDimAlpha、芯 GlassCoreAlpha 一致）；
+        // 阴影 0.30 同更新弹窗，太重会压黑玻璃后的首页
+        ExtrasShadow(root, pcx, SafeH / 2f, pw, ph, 14f, 8f, 0.30f);
+        GlassPanel(root, pcx, SafeH / 2f, pw, ph);
 
         // 顶部金色光晕（呼吸，ApplyAnnounceAnim 里调 alpha）
         announceGlow = Panel(root, pcx, py + 10f, 300f, 300f,
-            WithA(Gold, 0.04f), true, false, 150f);
+            WithA(titleC, 0.04f), true, false, 150f);
         announceGlow.sprite = circleSprite;
         // 30 颗确定性金粒子（闪烁在 ApplyAnnounceAnim）
         for (int i = 0; i < 30; i++)
@@ -4300,57 +4315,61 @@ public partial class Main
             float gy = py + 20f + (i * 97.77f) % (ph - 40f);
             float r = 1.4f + (i * 0.9f) % 1.8f;
             var p = Panel(root, gx, gy, r * 2f, r * 2f,
-                WithA(GoldLight, 0.3f), true, false, r);
+                WithA(titleC, 0.3f), true, false, r);
             p.sprite = circleSprite;
             announceParticles.Add(p);
         }
-        CornerDiamonds(root, px, py, pw, ph);
-
-        float hy = py + (compact ? 38f : 52f);
-        foreach (int side in new[] { -1, 1 })
-        {
-            var card = CardView(root,
-                new Card(side > 0 ? "大王" : "小王", ""),
-                pcx + side * (pw / 2f - (compact ? 48f : 58f)),
-                hy + 4f, compact ? 38f : 46f, true,
-                false);
-            card.transform.localRotation =
-                Quaternion.Euler(0f, 0f, -11f * side);
-        }
-        Label(root, "一起来掼蛋 " + AppVersion + " 更新公告",
+        // 无大小王牌角/四角 ◆（框饰在 GlassPanel 内，同日志页）
+        float hy = py + (compact ? 38f : 44f);
+        GlassText(Label(root,
+            "一起来掼蛋 " + AppVersion + " 更新公告",
             compact ? 22 : 25,
-            GoldLight, pcx, hy - 8f, pw - 180f, 34);
+            esport ? Color.white : titleC, pcx, hy - 8f,
+            pw - 80f, 34));
         float capW = MeasureText(AppVersion, 13f) + 24f;
         float capCx = pcx - 8f - capW / 2f;
-        GradPanel(root, capCx, hy + 25f, capW, 22f, GoldLight, Gold,
-            11f);
-        Label(root, AppVersion, 13, new Color(0.35f, 0.20f, 0f),
-            capCx, hy + 25f, capW, 20);
-        LabelLeft(root, "新版本来啦", 13.5f, Cream, pcx, hy + 25f);
+        if (esport)
+            GradPanel(root, capCx, hy + 25f, capW, 22f,
+                new Color(0.05f, 0.45f, 0.95f),
+                new Color(0.45f, 0.16f, 0.85f), 6f);
+        else
+            GradPanel(root, capCx, hy + 25f, capW, 22f,
+                GoldLight, Gold, 11f);
+        GlassText(Label(root, AppVersion, 13,
+            esport ? Color.white : new Color(0.35f, 0.20f, 0f),
+            capCx, hy + 25f, capW, 20));
+        GlassText(LabelLeft(root, "新版本来啦", 13.5f, bodyC,
+            pcx, hy + 25f));
 
+        // 条目整块居中：按最宽一条定块宽，圆点列与文字左对齐，
+        // 不再贴左、右边空一大片（预览定版）
+        float blockW = 0f;
+        foreach (var it in items)
+            blockW = Mathf.Max(blockW,
+                MeasureText(it[1], itemFont));
+        blockW = Mathf.Min(blockW + 19f, pw - 72f);
+        float blockX = pcx - blockW / 2f;
         for (int idx = 0; idx < items.Length; idx++)
         {
             float iy = py + firstItemY + idx * rowH;
             // 日志条目前用圆点，不带图标（Hayden 2026-12-16 定）
-            var dot = Panel(root, px + 51f, iy,
+            var dot = Panel(root, blockX + 4.5f, iy,
                 compact ? 7f : 9f, compact ? 7f : 9f,
-                GoldLight, true, false, compact ? 3.5f : 4.5f);
+                titleC, true, false, compact ? 3.5f : 4.5f);
             dot.sprite = circleSprite;
-            LabelLeft(root, items[idx][1], itemFont, Cream,
-                px + 70f, iy);
-            Label(root, "◆", 8, Gold, px + pw - 40f, iy, 16, 14);
+            GlassText(LabelLeft(root, items[idx][1], itemFont,
+                bodyC, blockX + 19f, iy));
         }
         if (!compact)
         {
-            Label(root, "祝打牌愉快，头游常伴！", 15, GoldLight, pcx,
-                py + ph - 92f, pw - 80f, 22);
-            Label(root, "◆  ◆  ◆", 12, Cream, pcx, py + ph - 72f,
-                160, 18);
+            GlassText(Label(root, "祝打牌愉快，头游常伴！", 15,
+                titleC, pcx, py + ph - 94f, pw - 80f, 22));
+            GlassText(Label(root, "◆  ◆  ◆", 12, bodyC, pcx,
+                py + ph - 74f, 160, 18));
         }
 
         float btnW = 128f + MeasureText("知道了", 19f);
-        var btn = NavyBtn(root, "知道了", pcx, py + ph - 35f, btnW,
-            46f, true, 19f, () =>
+        System.Action onKnow = () =>
             {
                 ClickHaptic();
                 seenVersion = AppVersion;
@@ -4364,7 +4383,12 @@ public partial class Main
                 announceGlow = null;
                 announceParticles.Clear();
                 Clear(extrasAnnounceLayer);
-            });
+            };
+        var btn = esport
+            ? ExtrasBtn(root, "知道了", pcx, py + ph - 35f, btnW,
+                46f, true, 19f, onKnow)
+            : NavyBtn(root, "知道了", pcx, py + ph - 35f, btnW,
+                46f, true, 19f, onKnow);
         announceBtnRt = btn.GetComponent<RectTransform>();
         ApplyAnnounceAnim();
     }
@@ -4373,7 +4397,7 @@ public partial class Main
     {
         if (announceDim != null)
             announceDim.color = new Color(0f, 0f, 0f,
-                PopupDimAlpha * EaseOutCubic(announceT));
+                GlassDimAlpha * EaseOutCubic(announceT));
         if (announceRoot == null) return;
         float e = EaseOutBack(announceT);
         float sc = Mathf.Lerp(0.82f, 1f, e);
@@ -4387,7 +4411,10 @@ public partial class Main
         if (announceGlow != null)
         {
             float glowA = 0.22f + 0.12f * breathePhase;
-            announceGlow.color = WithA(Gold, glowA * 0.16f);
+            announceGlow.color = WithA(
+                btnStyle == "esport"
+                    ? new Color(0.55f, 0.95f, 1.0f) : Gold,
+                glowA * 0.16f);
         }
         for (int i = 0; i < announceParticles.Count; i++)
         {
@@ -4395,7 +4422,9 @@ public partial class Main
             if (p == null) continue;
             float tw = 0.35f + 0.65f *
                 (0.5f + 0.5f * Mathf.Sin(time * 2.2f + i * 1.7f));
-            p.color = WithA(GoldLight, 0.55f * tw);
+            p.color = WithA(btnStyle == "esport"
+                ? new Color(0.55f, 0.95f, 1.0f) : GoldLight,
+                0.55f * tw);
         }
         if (announceBtnRt != null)
         {

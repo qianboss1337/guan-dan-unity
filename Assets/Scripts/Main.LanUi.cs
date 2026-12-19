@@ -25,7 +25,7 @@
 //  · 客人只发意图：出牌/不出经 Main.cs 现有校验后走
 //    GuestSendPlay/GuestSendPass，托管走 GuestSendTrustee，
 //    本地不改牌局，等房主快照回显。房主侧远程真人回合不调度 AI，
-//    等意图或 15 秒倒计时超时由房主代打（LanUpdate 里判）。
+//    等意图或倒计时超时由房主代打（LanUpdate 里判）。
 //  · 语音/气泡：出牌/不出/接风/压牌/炸弹嘲讽/剩张/头游/进贡抗贡/
 //    开局招呼（只语音不气泡）/催促/结算台词照 main.gd 的 _speak
 //    池子，房主把语音记入 recentNetVoices 随快照下发，客人按 seq
@@ -4849,7 +4849,7 @@ public partial class Main : IGuandanNetGame
             }
         }
 
-        // 房主远程真人超时：15 秒到由房主代打（照 main.gd _on_timeout）
+        // 房主远程真人超时：倒计时到由房主代打（照 main.gd _on_timeout）
         if (netRole == "host" && phase == "ai"
             && EffectiveTurnSeconds > 0f
             && LanHostWaitsRemote(currentSeat) && countdown <= 0f)

@@ -159,7 +159,7 @@ public class RoomSettings
     public int Minutes = 30;
     public string Spectate = "allow";
     public bool Arrange = true;          // 一键理牌
-    public int TurnSeconds = 15;         // 0=无托管不限时
+    public int TurnSeconds = 30;         // 0=无托管不限时
     public string DealType = "random";   // random/noshuffle/balanced
     public bool Tribute = true;          // 进还贡
     public bool AllowAi = true;          // 添加人机
@@ -204,8 +204,8 @@ public class RoomSettings
         Rounds = Math.Max(1, Math.Min(99, Rounds));
         Minutes = Math.Max(1, Math.Min(600, Minutes));
         if (Spectate != "off" && Spectate != "first") Spectate = "allow";
-        if (TurnSeconds != 0 && TurnSeconds != 30 && TurnSeconds != 60)
-            TurnSeconds = 15;
+        if (TurnSeconds != 0 && TurnSeconds != 15 && TurnSeconds != 30 && TurnSeconds != 60)
+            TurnSeconds = 30;
         if (DealType != "noshuffle" && DealType != "balanced")
             DealType = "random";
     }

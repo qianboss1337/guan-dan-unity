@@ -25,7 +25,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private const float H = 440f;          // pt 高
     private const string AppVersion = "V1.8";
     private const float DealTotal = 2.82f; // 发牌总长，不可跳过（main.gd DealTiming）
-    private const float TurnSeconds = 15f; // 每回合倒计时
+    private const float TurnSeconds = 30f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
     // 避免内层遮罩缩放时在弹窗外露出灰色边框阶梯）
     private const float PopupDimAlpha = 0.62f;
@@ -5940,7 +5940,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 "滑动手牌可连续选牌，点按切换，点空白处取消选择。",
                 "按住牌桌空白处不放，手牌变半透明、倒计时和操作按钮隐藏，方便看牌桌，松开恢复。",
                 "花色按钮一键选取该花色的同花顺；「理牌」按牌型分组显示。",
-                "出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 15 秒，超时自动处理。",
+                "出牌操作组固定居中、己方回合才显示，大小在设置里调整；每回合 30 秒，超时自动处理。",
                 "托管后由 AI 代打，点中央「取消托管」大字或右下「托管中」按钮随时接管。"),
         };
         if (!IsWebExtras())
@@ -6682,7 +6682,7 @@ public class FloatCardDrag : MonoBehaviour, IBeginDragHandler, IDragHandler,
 // 已实现：首页（3 背景冷启动随机/标题/快速开始/完整对局/规则/设置/
 //   9 张漂浮牌可拖）、牌桌 8 背景、发牌动画（2.82s 不可跳过）、
 //   手牌点选/理牌分组/花色同花顺、提示轮换、出牌/不出/无牌可管、
-//   AI 出牌（拟人思考节奏，简单快复杂慢）、15 秒倒计时+超时处理、托管、进贡/抗贡、
+//   AI 出牌（拟人思考节奏，简单快复杂慢）、30 秒倒计时+超时处理、托管、进贡/抗贡、
 //   接风、结算（快速/完整/打 A/重新开赛）、设置（BGM/音效/震动/帧率/
 //   按钮风格/操作组大小/牌桌背景，PlayerPrefs 持久化）、规则简版滚动页、
 //   气泡、牌型特效大字、BGM 播放、横屏双向自由翻+安全区适配。

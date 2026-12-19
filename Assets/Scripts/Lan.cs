@@ -775,6 +775,11 @@ public class GuandanLan : MonoBehaviour
         public OnlineRelay Relay;
         public readonly Queue<Dictionary<string, object>> Inbox =
             new Queue<Dictionary<string, object>>();
+        // 每帧轮询减分配：无消息返回共享空表不 new；
+        // 读缓冲复用同一块，不再每次 Read 分配 64KB
+        private static readonly List<Dictionary<string, object>>
+            EmptyMsgs = new List<Dictionary<string, object>>();
+        private readonly byte[] _readBuf = new byte[65536];
         long _connectDeadlineMs;
         // 连接超时：目标不可达时 BeginConnect 可能长时间不返回，
         // 9 秒未连上判死，避免客人一直卡在 connecting。
@@ -948,18 +953,24 @@ public class GuandanLan : MonoBehaviour
         /// <summary>轮询收包，返回本帧收到的消息；连接断开置 Closed。</summary>
         public List<Dictionary<string, object>> PollMsgs()
         {
-            var outMsgs = new List<Dictionary<string, object>>();
+            List<Dictionary<string, object>> outMsgs = null;
             if (Relay != null)
             {
                 while (Inbox.Count > 0
-                       && outMsgs.Count < MaxPollMsgsPerFrame)
+                       && (outMsgs == null
+                           || outMsgs.Count < MaxPollMsgsPerFrame))
+                {
+                    if (outMsgs == null)
+                        outMsgs =
+                            new List<Dictionary<string, object>>();
                     outMsgs.Add(Inbox.Dequeue());
-                if (outMsgs.Count > 0) LastSeenMs = NowMs();
+                }
+                if (outMsgs != null) LastSeenMs = NowMs();
                 if (Relay.ClosedFlag && !Relay.Connected)
                     Closed = true;
-                return outMsgs;
+                return outMsgs ?? EmptyMsgs;
             }
-            if (Closed || Client == null) return outMsgs;
+            if (Closed || Client == null) return EmptyMsgs;
             if (!IsConnectedPeer())
             {
                 // 异步连接失败（Client.Connected 一直 false 且 socket 已关）
@@ -967,7 +978,7 @@ public class GuandanLan : MonoBehaviour
                 else if (Client.Client != null
                          && Client.Client.Poll(0, SelectMode.SelectError))
                     Closed = true;
-                return outMsgs;
+                return EmptyMsgs;
             }
             try
             {
@@ -975,7 +986,7 @@ public class GuandanLan : MonoBehaviour
                 while (Stream.DataAvailable
                        && readBytes < MaxPollBytesPerFrame)
                 {
-                    var buf = new byte[65536];
+                    var buf = _readBuf;
                     int n = Stream.Read(buf, 0, buf.Length);
                     if (n <= 0) { Closed = true; break; }
                     readBytes += n;
@@ -995,7 +1006,8 @@ public class GuandanLan : MonoBehaviour
                     Closed = true;
             }
             catch (Exception) { Closed = true; }
-            while (outMsgs.Count < MaxPollMsgsPerFrame)
+            while (outMsgs == null
+                   || outMsgs.Count < MaxPollMsgsPerFrame)
             {
                 int nl = Buffer.IndexOf((byte)'\n');
                 if (nl < 0) break;
@@ -1004,10 +1016,16 @@ public class GuandanLan : MonoBehaviour
                 Buffer.RemoveRange(0, nl + 1);
                 if (line.Length == 0) continue;
                 var msg = DecodeLine(line);
-                if (msg != null) outMsgs.Add(msg);
+                if (msg != null)
+                {
+                    if (outMsgs == null)
+                        outMsgs =
+                            new List<Dictionary<string, object>>();
+                    outMsgs.Add(msg);
+                }
             }
             // 消息速率上限：正常 ping/出牌远低于此，超限断开
-            if (outMsgs.Count > 0)
+            if (outMsgs != null && outMsgs.Count > 0)
             {
                 long nowMs = NowMs();
                 if (nowMs - _rateWindowMs >= 1000)
@@ -1018,7 +1036,7 @@ public class GuandanLan : MonoBehaviour
                 _rateCount += outMsgs.Count;
                 if (_rateCount > MaxMsgsPerSecond) CloseNow();
             }
-            return outMsgs;
+            return outMsgs ?? EmptyMsgs;
         }
 
         // 优雅关闭：已排队消息（hostClosed/kicked/error/leave）
@@ -1447,6 +1465,11 @@ public class GuandanLan : MonoBehaviour
     int _port;
     readonly Dictionary<int, Conn> _hostConns = new Dictionary<int, Conn>();
     readonly List<Conn> _pending = new List<Conn>(); // 未 join 的 Conn
+    // 每帧轮询快照复用（原先每帧 new 三个 List 复制）
+    readonly List<Conn> _pendingScratch = new List<Conn>();
+    readonly List<int> _seatScratch = new List<int>();
+    readonly List<KeyValuePair<string, Conn>> _spectatorScratch =
+        new List<KeyValuePair<string, Conn>>();
     readonly Dictionary<int, string> _seatTokens = new Dictionary<int, string>();
     readonly Dictionary<int, string> _seatNames = new Dictionary<int, string>();
     readonly Dictionary<int, string> _seatAvatars = new Dictionary<int, string>();
@@ -4052,7 +4075,9 @@ public class GuandanLan : MonoBehaviour
                 }
             }
             catch (Exception) { /* 监听异常本帧跳过 */ }
-            foreach (var conn in new List<Conn>(_pending))
+            _pendingScratch.Clear();
+            _pendingScratch.AddRange(_pending);
+            foreach (var conn in _pendingScratch)
             {
                 foreach (var msg in conn.PollMsgs()) HostHandle(conn, msg);
                 if (conn.Closed) _pending.Remove(conn);
@@ -4064,15 +4089,18 @@ public class GuandanLan : MonoBehaviour
                     _pending.Remove(conn);
                 }
             }
-            foreach (var seat in new List<int>(_hostConns.Keys))
+            _seatScratch.Clear();
+            _seatScratch.AddRange(_hostConns.Keys);
+            foreach (var seat in _seatScratch)
             {
                 Conn conn;
                 if (!_hostConns.TryGetValue(seat, out conn)) continue;
                 foreach (var msg in conn.PollMsgs()) HostHandle(conn, msg);
                 if (conn.Closed) HostConnClosed(conn);
             }
-            foreach (var kv in new List<KeyValuePair<string, Conn>>(
-                         _spectatorConns))
+            _spectatorScratch.Clear();
+            _spectatorScratch.AddRange(_spectatorConns);
+            foreach (var kv in _spectatorScratch)
             {
                 foreach (var msg in kv.Value.PollMsgs())
                     HostHandle(kv.Value, msg);

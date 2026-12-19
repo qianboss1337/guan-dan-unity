@@ -40,6 +40,12 @@ public partial class Main
     private static readonly HashSet<int> blockedPointers =
         new HashSet<int>();
     private bool guardRaycasterInstalled;
+    // 输入热路径复用缓冲（免每帧/每次点按分配）
+    private PointerEventData hitData;
+    private readonly List<RaycastResult> hitResults =
+        new List<RaycastResult>();
+    private readonly HashSet<int> presentScratch = new HashSet<int>();
+    private readonly List<int> blockedScratch = new List<int>();
 
     public static bool IsBlockedPointer(int pointerId)
     {
@@ -334,8 +340,9 @@ public partial class Main
         {
             var layerCg = handLayer.GetComponent<CanvasGroup>();
             if (layerCg != null) layerCg.alpha = 1f; // 整层不再淡
-            foreach (Transform child in handLayer)
+            for (int ci = 0; ci < handLayer.childCount; ci++)
             {
+                var child = handLayer.GetChild(ci);
                 var t = child.GetComponent<Text>();
                 bool bigText = t != null && t.fontSize >= 32;
                 var cg = child.GetComponent<CanvasGroup>();
@@ -347,10 +354,14 @@ public partial class Main
             }
         }
         // 徽章/底栏/出牌区/气泡不透明（清掉可能残留的 alpha）
-        foreach (var layer in new[] { tableStaticLayer, bubbleLayer })
+        if (tableStaticLayer != null)
         {
-            if (layer == null) continue;
-            var cg = layer.GetComponent<CanvasGroup>();
+            var cg = tableStaticLayer.GetComponent<CanvasGroup>();
+            if (cg != null) cg.alpha = 1f;
+        }
+        if (bubbleLayer != null)
+        {
+            var cg = bubbleLayer.GetComponent<CanvasGroup>();
             if (cg != null) cg.alpha = 1f;
         }
     }
@@ -382,13 +393,14 @@ public partial class Main
     private bool HitButton(Vector2 screen)
     {
         if (EventSystem.current == null) return false;
-        var data = new PointerEventData(EventSystem.current)
-        {
-            position = screen,
-            pointerId = pressFinger == -999 ? -1 : pressFinger,
-        };
-        var results = new List<RaycastResult>();
-        EventSystem.current.RaycastAll(data, results);
+        // 复用事件数据与结果表，免每次点按分配
+        if (hitData == null)
+            hitData = new PointerEventData(EventSystem.current);
+        hitData.position = screen;
+        hitData.pointerId = pressFinger == -999 ? -1 : pressFinger;
+        hitResults.Clear();
+        EventSystem.current.RaycastAll(hitData, hitResults);
+        var results = hitResults;
         if (results.Count == 0) return false;
         var top = results[0].gameObject;
         // 手牌层图形（理牌标签等）不算遮挡，放行选牌
@@ -406,10 +418,15 @@ public partial class Main
         // 触摸列表消失后解除（抬起帧的 click 同样被拦）
         if (blockedPointers.Count > 0)
         {
-            var present = new HashSet<int>();
+            presentScratch.Clear();
             for (int i = 0; i < Input.touchCount; i++)
-                present.Add(Input.GetTouch(i).fingerId);
-            blockedPointers.RemoveWhere(id => !present.Contains(id));
+                presentScratch.Add(Input.GetTouch(i).fingerId);
+            blockedScratch.Clear();
+            foreach (var id in blockedPointers)
+                if (!presentScratch.Contains(id))
+                    blockedScratch.Add(id);
+            foreach (var id in blockedScratch)
+                blockedPointers.Remove(id);
         }
         if (pressFinger != -999 || pressKind != "")
         {

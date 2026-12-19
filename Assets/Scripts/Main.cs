@@ -13,6 +13,7 @@
 // 状态栏、更新检测见 Main.LanUi.cs / Main.Extras.cs / Main.Input.cs。
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -75,6 +76,24 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly Dictionary<string, Sprite> ringShapeCache =
         new Dictionary<string, Sprite>();
     private Sprite cutSprite; // 电竞斜切角白图（左上/右下切角）
+    // 牌面/牌背对象池（帧率优化）：每回合 RefreshTable/手牌
+    // 重建原先整批 Destroy+new（每张牌 5-7 个 GameObject），
+    // 现按视觉签名（牌/选中/变暗/角标/牌宽）回收复用同一
+    // 子树，画面逐像素不变；带 Button 的牌不入池。
+    private readonly Dictionary<string, List<GameObject>> cardPool =
+        new Dictionary<string, List<GameObject>>();
+    private Transform cardPoolRoot;
+    private int cardPoolCount;
+    private RectTransform tableRt; // 缓存，免每帧 GetComponent
+    private CanvasGroup fxGroup;
+    private static readonly List<Card> EmptyHand = new List<Card>();
+    private static readonly string[] SecText = BuildSecText();
+    private static string[] BuildSecText()
+    {
+        var a = new string[100];
+        for (int i = 0; i < a.Length; i++) a[i] = i.ToString();
+        return a;
+    }
     private readonly System.Random rng = new System.Random();
 
     private Transform homeLayer;
@@ -297,7 +316,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private float SafeH { get { return H - safeB; } }
     private List<Card> Hand
     {
-        get { return hands != null && hands.Count > 0 ? hands[0] : new List<Card>(); }
+        get { return hands != null && hands.Count > 0 ? hands[0] : EmptyHand; }
     }
     private bool IsMyTurn
     {
@@ -313,8 +332,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         //  故 Start、启动动画结束、回前台、每次翻转后都重申，
         //  只重申双向允许，不指定某一边、不拿陀螺仪判方向）
         ApplyOrientation();
+        // 锁帧：vSync 关掉 targetFrameRate 才真正生效（部分
+        // 平台 vSync>0 时忽略 targetFrameRate）；原生锁 120
+        // （ProMotion 上限），网页锁 60（浏览器 rAF 上限）。
+        QualitySettings.vSyncCount = 0;
         Application.targetFrameRate =
             Application.platform == RuntimePlatform.WebGLPlayer ? 60 : 120;
+        // 增量 GC：把回收摊到多帧，消掉整批重建后的一次
+        // 性 GC 卡顿（王者类大作同款做法）；不支持的平台
+        // 赋值自动忽略，行为不变。
+        UnityEngine.Scripting.GarbageCollector.GCMode =
+            UnityEngine.Scripting.GarbageCollector.Mode.Incremental;
         if (FindObjectOfType<AudioListener>() == null)
             gameObject.AddComponent<AudioListener>();
 
@@ -396,7 +424,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
         string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
         homeBgIdx = rng.Next(0, homeBgs.Length);
+        // 牌池根节点：常驻隐藏，回收的牌挂这里不渲染
+        var poolGo = new GameObject("CardPool");
+        poolGo.transform.SetParent(transform, false);
+        poolGo.SetActive(false);
+        cardPoolRoot = poolGo.transform;
         BuildHome();
+        StartCoroutine(PreloadAssets());
         LanInit();
         StartBgm();
         InitExtras(canvasGo.transform);
@@ -520,14 +554,94 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         rt.anchoredPosition = new Vector2(dx, -dy);
     }
 
-    private static void Clear(Transform layer)
+    private void Clear(Transform layer)
     {
         for (int i = layer.childCount - 1; i >= 0; i--)
         {
             var child = layer.GetChild(i).gameObject;
             child.SetActive(false); // 立即不渲染/不吃点击，Destroy 是延迟的
-            Destroy(child);
+            if (!RecycleCard(child)) Destroy(child);
         }
+    }
+
+    // 牌面/牌背回收进池：名字带视觉签名且无 Button 才收；
+    // 重置发牌/偷看动画残留（旋转/缩放/CanvasGroup 透明），
+    // 多余 CanvasGroup 销毁防逐局累积。池上限 192 张。
+    private bool RecycleCard(GameObject go)
+    {
+        if (cardPoolRoot == null || cardPoolCount >= 192) return false;
+        string name = go.name;
+        if (!name.StartsWith("Card|") && !name.StartsWith("CardBack|"))
+            return false;
+        if (go.GetComponent<Button>() != null) return false;
+        var rt = go.GetComponent<RectTransform>();
+        rt.localScale = Vector3.one;
+        rt.localRotation = Quaternion.identity;
+        var groups = go.GetComponents<CanvasGroup>();
+        for (int i = 0; i < groups.Length; i++)
+        {
+            groups[i].alpha = 1f;
+            if (i > 0) Destroy(groups[i]);
+        }
+        go.transform.SetParent(cardPoolRoot, false);
+        List<GameObject> list;
+        if (!cardPool.TryGetValue(name, out list))
+        {
+            list = new List<GameObject>();
+            cardPool[name] = list;
+        }
+        list.Add(go);
+        cardPoolCount++;
+        return true;
+    }
+
+    private GameObject TakePooledCard(string key, Transform parent,
+        float cx, float cy, float cw, float ch)
+    {
+        List<GameObject> list;
+        if (!cardPool.TryGetValue(key, out list) || list.Count == 0)
+            return null;
+        var go = list[list.Count - 1];
+        list.RemoveAt(list.Count - 1);
+        cardPoolCount--;
+        go.transform.SetParent(parent, false);
+        Place(go, cx, cy, cw, ch);
+        var rt = go.GetComponent<RectTransform>();
+        rt.localScale = Vector3.one;
+        rt.localRotation = Quaternion.identity;
+        var group = go.GetComponent<CanvasGroup>();
+        if (group != null) group.alpha = 1f;
+        go.SetActive(true);
+        return go;
+    }
+
+    // 预加载：首帧后逐帧暖缓存（大小王/头像/牌桌背景/首页
+    // 背景/常用圆角/点数花色字宽），进牌桌与发牌时不再
+    // 同步解码图片/生成精灵卡一帧。一帧一件，不抢首帧。
+    private IEnumerator PreloadAssets()
+    {
+        yield return null;
+        string[] texNames =
+        {
+            "joker_big", "joker_small", "avatar_self",
+            "avatar_male1", "avatar_male2", "avatar_male3",
+            "avatar_male4", "avatar_female1", "avatar_female2",
+            "avatar_female3", "avatar_female4",
+            "HomeBg1", "HomeBg2", "HomeBg4",
+        };
+        foreach (var n in texNames) { Tex(n); yield return null; }
+        for (int i = 1; i <= 8; i++)
+        {
+            Tex("TableBgOval" + i);
+            yield return null;
+        }
+        float[] radii = { 4f, 6f, 8f, 10f, 14f, 15.5f, 21f, 24f };
+        foreach (var r in radii) { RoundedSprite(r); yield return null; }
+        string[] glyphs =
+            { "2", "3", "4", "5", "6", "7", "8", "9", "10",
+              "J", "Q", "K", "A", "♠", "♥", "♣", "♦",
+              "大王", "小王", "级", "配" };
+        foreach (var g in glyphs) MeasureText(g, 20f);
     }
 
     private static Color WithA(Color c, float a)
@@ -2002,7 +2116,27 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         float ch = cw * 1.42f;
         float radius = Mathf.Max(4f, cw * 0.12f);
-        var go = new GameObject("Card", typeof(RectTransform), typeof(Image));
+        // 对象池：签名含角标级牌（级牌变了角标不同），
+        // 牌宽量化到 0.01，同签名子树逐像素一致可直接复用
+        string poolKey = null;
+        if (onClick == null)
+        {
+            poolKey = "Card|" + card.Rank + "|" + card.Suit + "|" +
+                (selected ? 1 : 0) + (dimmed ? 1 : 0) +
+                (showBadge ? 1 : 0) + "|" + roundLevel + "|" +
+                Mathf.RoundToInt(cw * 100f);
+            var pooled = TakePooledCard(poolKey, parent, cx, cy, cw, ch);
+            if (pooled != null)
+            {
+                // 启动页曾把王牌描边改金，复用前按签名恢复
+                pooled.GetComponent<Image>().color = selected ? Gold
+                    : new Color(GoldDark.r, GoldDark.g, GoldDark.b,
+                        0.38f);
+                return pooled;
+            }
+        }
+        var go = new GameObject(poolKey ?? "Card",
+            typeof(RectTransform), typeof(Image));
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, cw, ch);
         var border = go.GetComponent<Image>();
@@ -2130,7 +2264,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         float ch = cw * 1.42f;
         float radius = Mathf.Max(3f, cw * 0.12f);
-        var go = new GameObject("CardBack", typeof(RectTransform), typeof(Image));
+        string poolKey = "CardBack|" + Mathf.RoundToInt(cw * 100f);
+        var pooled = TakePooledCard(poolKey, parent, cx, cy, cw, ch);
+        if (pooled != null) return pooled;
+        var go = new GameObject(poolKey,
+            typeof(RectTransform), typeof(Image));
         go.transform.SetParent(parent, false);
         Place(go, cx, cy, cw, ch);
         var border = go.GetComponent<Image>();
@@ -3369,7 +3507,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             lastClockSec = sec;
             lastClockUrgent = urgent;
             clockFill.color = urgent ? Color.red : Gold;
-            clockText.text = noLimit ? "∞" : sec.ToString();
+            clockText.text = noLimit ? "∞"
+                : (sec >= 0 && sec < SecText.Length
+                    ? SecText[sec] : sec.ToString());
             clockText.color = urgent
                 ? new Color(1f, 0.45f, 0.42f) : Cream;
             if (clockGlow != null)
@@ -3530,6 +3670,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         Clear(fxLayer);
         fxParts.Clear();
+        fxGroup = null;
         fxRoot = new GameObject("FxRoot", typeof(RectTransform),
             typeof(CanvasGroup));
         fxRoot.transform.SetParent(fxLayer, false);
@@ -3723,12 +3864,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             shakeX = Mathf.Sin(fxT * 55f) * amp * (1f - fxT / 0.42f);
         }
         if (tableLayer != null)
-            tableLayer.GetComponent<RectTransform>().anchoredPosition =
-                new Vector2(shakeX, 0f);
+        {
+            if (tableRt == null)
+                tableRt = tableLayer.GetComponent<RectTransform>();
+            tableRt.anchoredPosition = new Vector2(shakeX, 0f);
+        }
         if (fxT > 1.15f)
         {
             fxT = -1f;
-            fxRoot = null;
+            fxRoot = null; fxGroup = null;
             fxLabel = null;
             fxShadowLabel = null;
             fxParts.Clear();
@@ -3740,8 +3884,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float grow = EaseOutBack(Mathf.Clamp01(t / 0.30f));
         if (fxRoot != null)
         {
-            var group = fxRoot.GetComponent<CanvasGroup>();
-            if (group != null) group.alpha = fade;
+            if (fxGroup == null)
+                fxGroup = fxRoot.GetComponent<CanvasGroup>();
+            if (fxGroup != null) fxGroup.alpha = fade;
         }
         // StyleText 已 0.5 缩放实现小数号，生长须 0.5*grow 防双倍字号
         if (fxLabel != null)
@@ -3989,11 +4134,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         aiThinkingSeat = -1;
         aiHasPending = false; aiDecideSeq++;
         fxT = -1f;
-        fxRoot = null;
+        fxRoot = null; fxGroup = null;
         fxParts.Clear();
         if (tableLayer != null)
-            tableLayer.GetComponent<RectTransform>().anchoredPosition =
-                Vector2.zero;
+            if (tableRt == null)
+                tableRt = tableLayer.GetComponent<RectTransform>();
+            tableRt.anchoredPosition = Vector2.zero;
         Clear(fxLayer);
         Clear(dealLayer);
         dealBacks.Clear();
@@ -4073,12 +4219,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         dealHandShown = false;
         phase = "dealing";
         fxT = -1f;
-        fxRoot = null;
+        fxRoot = null; fxGroup = null;
         fxParts.Clear();
         Clear(fxLayer);
         if (tableLayer != null)
-            tableLayer.GetComponent<RectTransform>().anchoredPosition =
-                Vector2.zero;
+            if (tableRt == null)
+                tableRt = tableLayer.GetComponent<RectTransform>();
+            tableRt.anchoredPosition = Vector2.zero;
         broadcast = "发牌中…";
         dealPrevT = 0f;
         BuildDealLayer();
@@ -4572,7 +4719,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void ShowTributePanel()
     {
         fxT = -1f;
-        fxRoot = null;
+        fxRoot = null; fxGroup = null;
         fxParts.Clear();
         Clear(fxLayer);
         var lines = new List<string>();

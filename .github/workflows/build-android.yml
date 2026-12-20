@@ -34,7 +34,7 @@ jobs:
           python3 ci/android-backport.py
       - name: Decode binary assets
         run: |
-          for f in Assets/Resources/*.b64; do
+          find Assets/Resources Packages -name "*.b64" | while read f; do
             base64 -d "$f" > "${f%.b64}"
             rm "$f"
           done
@@ -42,7 +42,7 @@ jobs:
       - name: Stub ProjectSettings for Android SDK check
         run: |
           if [ ! -f ProjectSettings/ProjectSettings.asset ]; then
-            printf '%s\n' '%YAML 1.1' '%TAG !u! tag:unity3d.com,2011:' '--- !u!129 &1' 'PlayerSettings:' '  m_ObjectHideFlags: 0' '  serializedVersion: 26' '  productGUID: 0123456789abcdef0123456789abcdef' '  companyName: qianboss1337' '  productName: YiQiLaiGuanDan' '  AndroidMinSdkVersion: 26' '  AndroidTargetSdkVersion: 0' '  AndroidBundleVersionCode: 150' '  activeInputHandler: 0' > ProjectSettings/ProjectSettings.asset
+            printf '%s\n' '%YAML 1.1' '%TAG !u! tag:unity3d.com,2011:' '--- !u!129 &1' 'PlayerSettings:' '  m_ObjectHideFlags: 0' '  serializedVersion: 26' '  productGUID: 0123456789abcdef0123456789abcdef' '  companyName: qianboss1337' '  productName: YiQiLaiGuanDan' '  AndroidMinSdkVersion: 26' '  AndroidTargetSdkVersion: 0' '  AndroidBundleVersionCode: 190' '  activeInputHandler: 0' > ProjectSettings/ProjectSettings.asset
           fi
           cat ProjectSettings/ProjectSettings.asset
       - uses: buildalon/unity-setup@v3
@@ -70,12 +70,19 @@ jobs:
             echo "未配置 ANDROID_KEYSTORE_PASSPHRASE，本次 debug 签名"
           fi
       - uses: buildalon/unity-action@v4
+        name: HybridCLR Prepare Android
+        if: inputs.version == 'current'
+        with:
+          build-target: Android
+          log-name: Hybrid-Prepare-Android
+          args: -quit -batchmode -nographics -executeMethod HybridBuild.PrepareAndroid
+      - uses: buildalon/unity-action@v4
         name: Build Android APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
-          GUANDAN_VERSION: ${{ inputs.version == 'current' && '1.5' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
-          GUANDAN_VERSION_CODE: ${{ inputs.version == 'current' && '150' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
+          GUANDAN_VERSION: ${{ inputs.version == 'current' && '1.9' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
+          GUANDAN_VERSION_CODE: ${{ inputs.version == 'current' && '190' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:

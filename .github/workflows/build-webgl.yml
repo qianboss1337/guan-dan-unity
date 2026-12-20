@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Decode binary assets
         run: |
-          for f in Assets/Resources/*.b64; do
+          find Assets/Resources Packages -name "*.b64" | while read f; do
             base64 -d "$f" > "${f%.b64}"
             rm "$f"
           done
@@ -28,6 +28,12 @@ jobs:
           license: 'personal'
           username: ${{ secrets.UNITY_EMAIL }}
           password: ${{ secrets.UNITY_PASSWORD }}
+      - uses: buildalon/unity-action@v4
+        name: HybridCLR Prepare WebGL
+        with:
+          build-target: WebGL
+          log-name: Hybrid-Prepare-WebGL
+          args: -quit -batchmode -nographics -executeMethod HybridBuild.PrepareWebGL
       - uses: buildalon/unity-action@v4
         name: Build WebGL
         with:

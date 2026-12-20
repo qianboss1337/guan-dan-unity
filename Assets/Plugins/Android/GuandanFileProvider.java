@@ -36,7 +36,17 @@ public class GuandanFileProvider extends ContentProvider {
             ParcelFileDescriptor.MODE_READ_ONLY);
     }
     public String getType(Uri uri) {
-        return "application/vnd.android.package-archive";
+        // 按扩展名给 MIME：apk 装包、txt 运行日志分享；
+        // 其余给通用二进制，不冒充安装包
+        String name = uri.getLastPathSegment();
+        if (name != null) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (lower.endsWith(".apk"))
+                return "application/vnd.android.package-archive";
+            if (lower.endsWith(".txt"))
+                return "text/plain";
+        }
+        return "application/octet-stream";
     }
     public Cursor query(Uri u, String[] p, String s, String[] a, String o) {
         return null;

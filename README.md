@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.8-blue?logo=github" alt="最新版本 V1.8">
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.8"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
+  <img src="https://img.shields.io/badge/%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC-V1.9-blue?logo=github" alt="最新版本 V1.9">
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.9"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-IPA%20%2F%20APK-brightgreen" alt="下载 IPA / APK"></a>
   <img src="https://img.shields.io/badge/iOS-16%2B-lightgrey?logo=apple" alt="iOS 16+">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Unity-6.3%20LTS-black?logo=unity" alt="Unity 6.3 LTS">
@@ -26,7 +26,7 @@
 <p align="center">
   <a href="https://qianboss1337.github.io/guan-dan-unity/"><b>网页版试玩</b></a> ·
   <a href="http://42.194.194.77:8989/play/"><b>网页版试玩（国内服务器）</b></a> ·
-  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.8"><b>下载 App</b></a> ·
+  <a href="https://github.com/qianboss1337/guan-dan-unity/releases/tag/V1.9"><b>下载 App</b></a> ·
   <a href="#游戏截图"><b>截图</b></a> ·
   <a href="#功能亮点"><b>亮点</b></a> ·
   <a href="#玩法"><b>玩法</b></a> ·
@@ -80,7 +80,7 @@
 - **在线联机**：输 6 位房间号跨网络对战，也可从在线房间列表点「加入」直接进房；支持房间密码、观战、快捷表情/短语，断线自动托管、重连回来继续打。iPhone、安卓、网页版房间互通。
 - **局域网联机**：同 WiFi 建房，附近房间自动发现点「加入」直连，也可输 6 位房间号或粘贴邀请链接加入；空座可手动加 AI 补位，真人可点准备，座位满房主开局；掉线自动托管代打，重连回来继续打。联机固定完整对局。
 
-出牌逆时针，下家在右手边。每回合 15 秒倒计时，无牌可管会自动提示。
+出牌逆时针，下家在右手边。每回合 30 秒倒计时，无牌可管会自动提示。
 
 ## 特色
 
@@ -97,6 +97,12 @@
 - 🔋 状态栏显示真实时间、电量、网络状态、帧率和联机延迟。
 
 ## 更新日志
+
+### V1.9
+
+- 新增热更新
+- 重新设计并更换了经典牌面，选牌更顺手
+- 流畅度优化，修复已知问题
 
 ### V1.8
 
@@ -163,16 +169,16 @@
 
 ## 说明
 
-- iOS 版为未签名 IPA（约 40 MB），需侧载安装；安卓版为 APK（约 49 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩（[GitHub Pages](https://qianboss1337.github.io/guan-dan-unity/) / [国内服务器](http://42.194.194.77:8989/play/)）。
+- iOS 版为未签名 IPA（约 47 MB），需侧载安装；安卓版为 APK（约 55 MB），最低安卓 8.0，下载后直接安装；网页版打开链接即可游玩（[GitHub Pages](https://qianboss1337.github.io/guan-dan-unity/) / [国内服务器](http://42.194.194.77:8989/play/)）。
 - 启动顺序：Unity 启动动画 → 原启动动画（不可点按跳过）→ 首页。
 - 局域网联机支持附近房间自动发现（同 WiFi 点「加入」直连），支持输 6 位房间号、粘贴邀请链接加入，房主可复制邀请链接；建房可选房间设置（过几/局数/对局时间含自定义、观战含第一视角、一键理牌、出牌时间含无托管、发牌类型、进还贡、添加人机），全房同步生效，满座/对局中可观战；在线与局域网房主进房后都能打开「房间设置」改设置并同步全房。发牌类型含随机、不洗牌（按上一局收牌顺序只切不洗，第一局模拟收牌堆）和牌力均衡（同花顺也算进牌力）。
-- 更新检测多源并行查服务器 `/api/version` 与 Unity 版自己的 `version-unity.json`，取最高版本弹窗；不做游戏内热更新。
+- 更新检测多源并行查服务器 `/api/version` 与 Unity 版自己的 `version-unity.json`，取最高版本弹窗；V1.9 起支持代码热更新，修复可后台下载、重启生效。
 - 本仓库为公开仓库；联机等功能以真机实测为准。
 
 ## 开发
 
 - 引擎：Unity 6.3 LTS（6000.3.30f1），uGUI 界面，Bundle ID `com.qianboss1337.yiqilaiguandan.unity`，安卓包名与 iOS Bundle ID 一致。
-- 结构：`Assets/Scripts/Main.cs` 首页、牌桌、设置、规则等主界面，`Main.Extras.cs` 启动动画、漂浮牌、下雪、状态栏、更新检测，`Main.Input.cs` 滑动选牌，`Main.LanUi.cs` 联机界面，`Engine.cs` 规则，`Ai.cs` AI，`Lan.cs` 局域网与在线联机，`Sound.cs` 声音、语音与震动。
+- 结构：`Assets/Scripts/Boot.cs` 启动壳，业务代码在 `Assets/HotUpdate/`（`Main.cs` 主界面、`Main.Extras.cs` 启动动画与更新检测、`Main.Input.cs` 滑动选牌、`Main.LanUi.cs` 联机界面、`Main.Hotfix.cs` 热更新、`Engine.cs` 规则、`Ai.cs` AI、`Lan.cs` 局域网与在线联机、`Sound.cs` 声音语音震动），热更新基于 HybridCLR。
 - iOS 原生插件在 `Assets/Plugins/iOS/`（音频会话、轻触感震动）；打包入口 `Assets/Editor/BuildiOS.cs`、`BuildAndroid.cs`，Info.plist 后处理 `Assets/Editor/iOSPostProcess.cs`。
 - 仓库中二进制素材以 `.b64` 文本存放，打包时由 workflow 解码还原。
 - 打包：GitHub Actions 手动运行 `build-ios`（macOS 运行器）、`build-android`（Linux 运行器）或 `build-webgl` workflow，用仓库 Secrets `UNITY_EMAIL` / `UNITY_PASSWORD` 在线激活 Unity Personal；安卓签名钥匙加密存放，口令只放 Secrets。Secrets 只填在仓库设置里，不要写进代码。

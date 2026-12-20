@@ -1,0 +1,29 @@
+{
+    "versions": [
+    {
+        "unity_version":"2022.3.x",
+        "hybridclr" : { "tag":"v10.0.0"},
+        "il2cpp_plus": { "tag":"v2022.3.x-10.0.0"}
+    },
+    {
+        "unity_version":"2022.3.x-tuanjie",
+        "hybridclr" : { "tag":"v10.0.0"},
+        "il2cpp_plus": { "tag":"v2022.3.x-tuanjie-10.0.0"}
+    },
+    {
+        "unity_version":"6000.0.x",
+        "hybridclr" : { "tag":"v10.0.0"},
+        "il2cpp_plus": { "tag":"v6000.0.x-10.0.0"}
+    },
+    {
+        "unity_version":"6000.3.x",
+        "hybridclr" : { "tag":"v10.0.0"},
+        "il2cpp_plus": { "tag":"v6000.3.x-10.0.0"}
+    },
+    {
+        "unity_version":"6000.7.x",
+        "hybridclr" : { "tag":"v10.0.0"},
+        "il2cpp_plus": { "tag":"v6000.7.x-10.0.0"}
+    }
+    ]
+}

@@ -53,6 +53,10 @@ jobs:
           ls -lh build/WebGL/icon-180.png build/WebGL/icon-192.png build/WebGL/icon-512.png build/WebGL/manifest.json
       - uses: actions/upload-artifact@v4
         with:
+          name: HotUpdate-webgl-dll
+          path: Assets/StreamingAssets/HotUpdate.dll.bytes
+      - uses: actions/upload-artifact@v4
+        with:
           name: YiQiLaiGuanDan-webgl
           path: build/WebGL
       - uses: actions/upload-pages-artifact@v3

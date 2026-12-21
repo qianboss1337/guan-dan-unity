@@ -49,14 +49,9 @@ using UnityEngine.UI;
 
 public partial class Main : IGuandanNetGame
 {
-#if UNITY_WEBGL && !UNITY_EDITOR
-    [System.Runtime.InteropServices.DllImport("__Internal")]
-    private static extern void YiQiLaiGuanDanCopyText(string text);
-    [System.Runtime.InteropServices.DllImport("__Internal")]
-    private static extern void YiQiLaiGuanDanReadClipboard();
-    [System.Runtime.InteropServices.DllImport("__Internal")]
-    private static extern void YiQiLaiGuanDanResumeAudio();
-#endif
+    // 网页剪贴板/音频恢复经 AOT 桥 AotNative.CopyText/
+    // ReadClipboard/ResumeAudio（extern 在 Boot，热更
+    // 代码里不许 DllImport）
     // ------------------------------------------------------------ 联机状态
     private GuandanLan lan;
     private GuandanSound lanSound;
@@ -677,7 +672,7 @@ public partial class Main : IGuandanNetGame
         LanClick();
         lanPastePending = true;
 #if UNITY_WEBGL && !UNITY_EDITOR
-        YiQiLaiGuanDanReadClipboard();
+        AotNative.ReadClipboard();
 #else
         LanApplyClipboardText(GUIUtility.systemCopyBuffer);
 #endif
@@ -778,7 +773,7 @@ public partial class Main : IGuandanNetGame
         // 不解锁人物语音不预加载、整局没声音
         if (lanSound != null) lanSound.StartBgm();
 #if UNITY_WEBGL && !UNITY_EDITOR
-        YiQiLaiGuanDanResumeAudio();
+        AotNative.ResumeAudio();
 #endif
         if (lanSound != null) lanSound.Click();
     }
@@ -3786,7 +3781,7 @@ public partial class Main : IGuandanNetGame
         LanClick();
 #if UNITY_WEBGL && !UNITY_EDITOR
         // jslib 复制无成功回调：不谎报已复制，提示带房间号
-        YiQiLaiGuanDanCopyText(invite);
+        AotNative.CopyText(invite);
         ShowToast("房间号 " + code + "，邀请文案已生成，粘贴发给朋友");
 #else
         GUIUtility.systemCopyBuffer = invite;
@@ -4460,22 +4455,6 @@ public partial class Main : IGuandanNetGame
         img.sprite = sp;
         img.color = color;
         img.raycastTarget = false;
-    }
-
-    // 圆弧（角度 y 向下为正；头像金边/空座虚线圆用）
-    private void LanArc(float cx, float cy, float r, float startDeg,
-        float endDeg, float thickness, Color color, int steps)
-    {
-        for (int i = 0; i < steps; i++)
-        {
-            float a1 = (startDeg + (endDeg - startDeg) * i / steps)
-                * Mathf.Deg2Rad;
-            float a2 = (startDeg + (endDeg - startDeg) * (i + 1) / steps)
-                * Mathf.Deg2Rad;
-            LanSeg(cx + Mathf.Cos(a1) * r, cy + Mathf.Sin(a1) * r,
-                cx + Mathf.Cos(a2) * r, cy + Mathf.Sin(a2) * r,
-                thickness, color);
-        }
     }
 
     // 座位头像（照 _draw_lan_seat_card 6122-6126：金圆 r23 +
@@ -5682,7 +5661,6 @@ public partial class Main : IGuandanNetGame
         fxParts.Clear();
         ClearFxLayerKeepSparks();
         HideDealPool(); // 客人路径保发牌池：只隐藏不销毁，下一局复用
-        dealBacks.Clear();
         dealFan.Clear();
         // netRole 保留（房主/客人身份不变），回首页底图 + 房间大厅
         BuildHome();
@@ -5920,7 +5898,6 @@ public partial class Main : IGuandanNetGame
         for (int seat = 0; seat < 4; seat++)
             counts[seat] = seat < hands.Count ? hands[seat].Count : 0;
         HideDealPool(); // 客人路径保发牌池：只隐藏不销毁，下一局复用
-        dealBacks.Clear();
         dealFan.Clear();
         firstMarkRoot = null;
         phase = "ai";
@@ -6506,6 +6483,15 @@ public partial class Main : IGuandanNetGame
             RunLog(LOG_ANOMALY, "快照校验失败丢弃");
             return;
         }
+        // yourSeat 必须与 welcome 分配座位一致（观战为视角
+        // 座位），不一致说明 handIds 是他人手牌，整帧丢弃
+        // 不显示；pending/合成帧同样过这一关。
+        if (lan != null && !lan.SnapshotSeatMatches(snap))
+        {
+            RunLog(LOG_ANOMALY, "快照 yourSeat 与本机座位不一致丢弃");
+            return;
+        }
+        GuandanLan.StripIllegalPartnerHand(snap);
         if (!bypassDealHold)
         {
             float elapsed = Time.realtimeSinceStartup - guestDealStartedAt;
@@ -6713,7 +6699,6 @@ public partial class Main : IGuandanNetGame
             LanClearVoiceQueue(); // 跨局清上一局排队语音
             dealT = 0f;
             dealCountShown = -1;
-            dealHandShown = false;
             guestDealStartedAt = Time.realtimeSinceStartup;
             hintStep = 0;
             fxT = -1f;
@@ -6861,7 +6846,6 @@ public partial class Main : IGuandanNetGame
         if (snapPhase != "dealing")
         {
             HideDealPool(); // 客人路径保发牌池：只隐藏不销毁，下一局复用
-            dealBacks.Clear();
             dealFan.Clear();
             firstMarkRoot = null;
         }
@@ -7106,20 +7090,27 @@ public partial class Main : IGuandanNetGame
         {
             settlementTitle = win ? "我方获胜" : "对方获胜";
             settlementText = (win ? "我方" : "对方") + "头游，队友第 "
-                + GuandanJson.GetInt(info, "partnerRank", 4) + " 名，升 "
-                + GuandanJson.GetInt(info, "up", 0) + " 级。下一局打 "
-                + GuandanEngine.RankText(
-                    GuandanJson.GetInt(info, "roundLevelAfter", 2)) + "。";
+                + Mathf.Clamp(
+                    GuandanJson.GetInt(info, "partnerRank", 4), 1, 4)
+                + " 名，升 "
+                + Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3)
+                + " 级。下一局打 "
+                + GuandanEngine.RankText(Mathf.Clamp(
+                    GuandanJson.GetInt(info, "roundLevelAfter", 2),
+                    2, 14)) + "。";
         }
         settlementText += " 本局倍数 ×" + mult + "（炸弹 " + bombN
             + " 个）。\n" + rankLine;
-        if (mode == "quick" && fin.Count > 0)
+        // fin[0] 须先查范围：负值 (fin[0]-r+4)%4 在 C# 仍
+        // 为负，names 负下标直接崩（校验层已挡，这里兜底）
+        if (mode == "quick" && fin.Count > 0
+            && fin[0] >= 0 && fin[0] <= 3)
         {
             settlementText = "快速开始结果："
                 + (win ? "我方获胜" : "对方获胜")
                 + " · 头游 " + names[(fin[0] - r + 4) % 4]
                 + " · " + (win ? "我方" : "对方") + "升 "
-                + GuandanJson.GetInt(info, "up", 0)
+                + Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3)
                 + " 级。快速开始到此结束，点下面按钮回首页看结果。\n"
                 + rankLine;
         }

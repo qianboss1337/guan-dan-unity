@@ -1,4 +1,4 @@
-name: release-v19
+name: release-v191
 on:
   workflow_dispatch:
     inputs:
@@ -34,20 +34,18 @@ jobs:
       - name: List and rename files
         run: |
           ls -lh dist
-          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.apk
-          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.ipa
+          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.1.apk
+          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.1.ipa
           ls -lh dist
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: V1.9
-          name: 一起来掼蛋 V1.9
+          tag_name: V1.9.1
+          name: 一起来掼蛋 V1.9.1
           make_latest: true
           overwrite_files: true
           body: |
-            • 新增热更新
-            • 重新设计并更换了经典牌面，选牌更顺手
-            • 流畅度优化，修复已知问题
+            • 修复已知问题和多项性能改进
           files: |
-            dist/YiQiLaiGuanDan-V1.9.ipa
-            dist/YiQiLaiGuanDan-V1.9.apk
+            dist/YiQiLaiGuanDan-V1.9.1.ipa
+            dist/YiQiLaiGuanDan-V1.9.1.apk

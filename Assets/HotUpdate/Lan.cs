@@ -234,13 +234,19 @@ public class RoomSettings
 /// VoiceData 解析也用本类。</summary>
 public static class GuandanJson
 {
+    // 嵌套深度上限：正常协议消息（快照/大厅/语音表）深度
+    // 不超过约 6 层，64 已极宽裕；深嵌套 {/[ 无上限递归
+    // 会栈溢出直接崩进程（catch 拦不住），超限抛
+    // FormatException 走 Parse 的 catch 安全返回 null。
+    public const int MaxParseDepth = 64;
+
     public static object Parse(string text)
     {
         if (string.IsNullOrEmpty(text)) return null;
         int pos = 0;
         try
         {
-            var v = ParseValue(text, ref pos);
+            var v = ParseValue(text, ref pos, 0);
             SkipWs(text, ref pos);
             return pos == text.Length ? v : null;
         }
@@ -253,8 +259,10 @@ public static class GuandanJson
                || s[pos] == '\n' || s[pos] == '\r')) pos++;
     }
 
-    static object ParseValue(string s, ref int pos)
+    static object ParseValue(string s, ref int pos, int depth)
     {
+        if (depth > MaxParseDepth)
+            throw new FormatException("depth");
         SkipWs(s, ref pos);
         if (pos >= s.Length) throw new FormatException("eof");
         char c = s[pos];
@@ -271,7 +279,7 @@ public static class GuandanJson
                 SkipWs(s, ref pos);
                 if (pos >= s.Length || s[pos] != ':') throw new FormatException(":");
                 pos++;
-                dict[key] = ParseValue(s, ref pos);
+                dict[key] = ParseValue(s, ref pos, depth + 1);
                 SkipWs(s, ref pos);
                 if (pos < s.Length && s[pos] == ',') { pos++; continue; }
                 if (pos < s.Length && s[pos] == '}') { pos++; return dict; }
@@ -286,7 +294,7 @@ public static class GuandanJson
             if (pos < s.Length && s[pos] == ']') { pos++; return list; }
             while (true)
             {
-                list.Add(ParseValue(s, ref pos));
+                list.Add(ParseValue(s, ref pos, depth + 1));
                 SkipWs(s, ref pos);
                 if (pos < s.Length && s[pos] == ',') { pos++; continue; }
                 if (pos < s.Length && s[pos] == ']') { pos++; return list; }
@@ -781,6 +789,15 @@ public class GuandanLan : MonoBehaviour
         public const int MaxPollMsgsPerFrame = 32;
         public const int MaxPollBytesPerFrame = 256 * 1024;
         public const int MaxMsgsPerSecond = 120;
+        // 接收总缓冲硬上限：单行上限只在无换行时触发挡不住
+        // 「大量小行」——每帧读入 256KB 只处理 32 条，无效行
+        // 又不计消息速率，缓冲可无界增长爆内存。总缓冲超
+        // 2MB（单行上限 2 倍，正常快照行远小于此且逐帧
+        // 排空）直接断开。字节速率上限防持续洪泛烧 CPU：
+        // 正常对局快照/心跳远低于 4MB/s，断线追赶突发也
+        // 有足够余量。
+        public const int MaxBufferBytes = 2 * 1024 * 1024;
+        public const int MaxRecvBytesPerSecond = 4 * 1024 * 1024;
         readonly Queue<byte[]> _sendQueue = new Queue<byte[]>();
         readonly object _sendLock = new object();
         long _sendQueuedBytes;
@@ -791,6 +808,9 @@ public class GuandanLan : MonoBehaviour
         Timer _forceCloseTimer;
         long _rateWindowMs;
         int _rateCount;
+        long _byteRateWindowMs;
+        long _byteRateCount;
+        public long LastReadyBroadcastMs; // ready 广播限速（房主侧）
         bool _connecting;
         IAsyncResult _connectResult;
         // 在线服务器连接：无 TCP，消息经 OnlineRelay 裸 JSON 收发
@@ -974,6 +994,7 @@ public class GuandanLan : MonoBehaviour
             var outMsgs = new List<Dictionary<string, object>>();
             if (Relay != null)
             {
+                if (Closed) return outMsgs; // 已判死/关闭不再处理残余消息
                 while (Inbox.Count > 0
                        && outMsgs.Count < MaxPollMsgsPerFrame)
                     outMsgs.Add(Inbox.Dequeue());
@@ -1002,12 +1023,31 @@ public class GuandanLan : MonoBehaviour
                     int n = Stream.Read(buf, 0, buf.Length);
                     if (n <= 0) { Closed = true; break; }
                     readBytes += n;
+                    // 字节速率上限（按收字节计，不看行内容）
+                    long recvNowMs = NowMs();
+                    if (recvNowMs - _byteRateWindowMs >= 1000)
+                    {
+                        _byteRateWindowMs = recvNowMs;
+                        _byteRateCount = 0;
+                    }
+                    _byteRateCount += n;
+                    if (_byteRateCount > MaxRecvBytesPerSecond)
+                    {
+                        Buffer.Clear();
+                        CloseNow(); // 收字节洪泛断开
+                        break;
+                    }
                     for (int i = 0; i < n; i++) Buffer.Add(buf[i]);
                     LastSeenMs = NowMs();
-                    if (Buffer.Count > MaxLineBytes
-                        && Buffer.IndexOf((byte)'\n') < 0)
+                    // 总缓冲硬上限：不论有没有换行都查，防大量
+                    // 小行堆积无界增长（单行超限在下面分行时
+                    // 另查 nl > MaxLineBytes）
+                    if (Buffer.Count > MaxBufferBytes
+                        || (Buffer.Count > MaxLineBytes
+                            && Buffer.IndexOf((byte)'\n') < 0))
                     {
-                        CloseNow(); // 单行超限无换行：恶意洪泛断开
+                        Buffer.Clear();
+                        CloseNow(); // 缓冲/单行超限：恶意洪泛断开
                         break;
                     }
                 }
@@ -1018,19 +1058,28 @@ public class GuandanLan : MonoBehaviour
                     Closed = true;
             }
             catch (Exception) { Closed = true; }
-            while (outMsgs.Count < MaxPollMsgsPerFrame)
+            int processedLines = 0;
+            while (processedLines < MaxPollMsgsPerFrame)
             {
                 int nl = Buffer.IndexOf((byte)'\n');
                 if (nl < 0) break;
-                if (nl > MaxLineBytes) { CloseNow(); break; }
+                if (nl > MaxLineBytes)
+                {
+                    Buffer.Clear();
+                    CloseNow();
+                    break;
+                }
                 var line = Buffer.GetRange(0, nl).ToArray();
                 Buffer.RemoveRange(0, nl + 1);
+                processedLines++;
                 if (line.Length == 0) continue;
                 var msg = DecodeLine(line);
                 if (msg != null) outMsgs.Add(msg);
             }
-            // 消息速率上限：正常 ping/出牌远低于此，超限断开
-            if (outMsgs.Count > 0)
+            // 消息速率上限：按处理行数计（无效行也算，防靠
+            // 无效 JSON 绕过限速烧解析 CPU），正常 ping/出牌
+            // 远低于此，超限断开
+            if (processedLines > 0)
             {
                 long nowMs = NowMs();
                 if (nowMs - _rateWindowMs >= 1000)
@@ -1038,8 +1087,12 @@ public class GuandanLan : MonoBehaviour
                     _rateWindowMs = nowMs;
                     _rateCount = 0;
                 }
-                _rateCount += outMsgs.Count;
-                if (_rateCount > MaxMsgsPerSecond) CloseNow();
+                _rateCount += processedLines;
+                if (_rateCount > MaxMsgsPerSecond)
+                {
+                    Buffer.Clear();
+                    CloseNow();
+                }
             }
             return outMsgs;
         }
@@ -1109,12 +1162,9 @@ public class GuandanLan : MonoBehaviour
     public class OnlineRelay
     {
 #if UNITY_WEBGL
-        [System.Runtime.InteropServices.DllImport("__Internal")]
-        static extern int YiQiLaiGuanDanWsConnect(string url);
-        [System.Runtime.InteropServices.DllImport("__Internal")]
-        static extern void YiQiLaiGuanDanWsSend(string text);
-        [System.Runtime.InteropServices.DllImport("__Internal")]
-        static extern void YiQiLaiGuanDanWsClose();
+        // jslib WebSocket 桥经 AOT NativeBridge 反射调
+        // （AotNative.WsConnect/WsSend/WsClose）：热更
+        // 解释代码里 __Internal P/Invoke 解析不了。
         public static OnlineRelay Current;
 #endif
         public volatile bool Connected;
@@ -1143,7 +1193,7 @@ public class GuandanLan : MonoBehaviour
         {
 #if UNITY_WEBGL
             Current = this;
-            WebGen = YiQiLaiGuanDanWsConnect(url);
+            WebGen = AotNative.WsConnect(url);
 #else
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
@@ -1269,7 +1319,7 @@ public class GuandanLan : MonoBehaviour
                 if (_closing || ClosedFlag) return;
 #if UNITY_WEBGL
                 // 网页版 JS 发送是同步调用，调用顺序即发送顺序
-                YiQiLaiGuanDanWsSend(text);
+                AotNative.WsSend(text);
 #else
                 // 挂到发送链尾：严格按调用顺序逐条发，
                 // closeRoom/leave 不会被后面的 Close 抢先
@@ -1317,7 +1367,7 @@ public class GuandanLan : MonoBehaviour
                 if (Current == this)
                 {
                     Current = null;
-                    YiQiLaiGuanDanWsClose();
+                    AotNative.WsClose();
                 }
 #else
                 var ws = _ws;
@@ -1609,7 +1659,15 @@ public class GuandanLan : MonoBehaviour
     bool _onlineCreate;                 // 本次连接是建房（join 带 settings）
     RoomSettings _onlineCreateSettings; // 建房设置（撞号换号重试复用）
     int _onlineCreateTries;
-    long _onlineJoinDeadlineMs;
+    // welcome 截止：每次客人连接（局域/在线、首连/重连）
+    // 都设，收到 welcome 清除。房主/服务器连上却不发
+    // welcome（只回 pong/error 或干脆不回）时到期判死走
+    // GuestDisconnected：首连回 idle 报错，重连计入重试
+    // 次数，不再永久卡 connecting/旧座位。心跳 pong 会
+    // 刷新 LastSeenMs，单靠 20 秒判死挡不住这种僵局。
+    public const int WelcomeTimeoutMs = 12000;
+    long _welcomeDeadlineMs;
+    long _readyLobbyDueMs; // ready 限速合并的尾随 lobby 广播到期时刻
     string _guestHost = "";
     int _guestPort;
     int _reconnectTries;
@@ -2561,6 +2619,7 @@ public class GuandanLan : MonoBehaviour
     void TeardownHost()
     {
         LatencyMs = -1;
+        _readyLobbyDueMs = 0;
         StopAdvertiser();
         if (_relay != null) { _relay.Close(); _relay = null; }
         OnlineMode = false;
@@ -2688,8 +2747,31 @@ public class GuandanLan : MonoBehaviour
             case "ready":
                 if (c.Seat >= 0)
                 {
-                    _seatReady[c.Seat] = GuandanJson.GetBool(msg, "ready", false);
-                    PublishLobby();
+                    bool ready = GuandanJson.GetBool(
+                        msg, "ready", false);
+                    bool cur;
+                    // 状态没变不广播：高频重复 ready 不能放大
+                    // 成全房 lobby 广播
+                    if (_seatReady.TryGetValue(c.Seat, out cur)
+                        && cur == ready)
+                        break;
+                    _seatReady[c.Seat] = ready;
+                    // 限速：同一连接 250ms 内只广播一次，
+                    // 期间的变更合并到尾随一次广播（状态先
+                    // 落账，Update 到期 PublishLobby 发最新
+                    // 状态，最终状态不丢）
+                    long readyNowMs = Conn.NowMs();
+                    if (readyNowMs - c.LastReadyBroadcastMs >= 250)
+                    {
+                        c.LastReadyBroadcastMs = readyNowMs;
+                        PublishLobby();
+                    }
+                    else
+                    {
+                        long due = c.LastReadyBroadcastMs + 250;
+                        if (due > _readyLobbyDueMs)
+                            _readyLobbyDueMs = due;
+                    }
                 }
                 break;
             case "play":
@@ -2723,10 +2805,12 @@ public class GuandanLan : MonoBehaviour
             case "inviteSpectator":
                 if (c.Seat >= 0)
                 {
-                    if (GuandanJson.GetBool(msg, "on", false))
-                        _inviteSeats.Add(c.Seat);
-                    else _inviteSeats.Remove(c.Seat);
-                    PublishLobby();
+                    // 同 ready：状态没变不全房广播
+                    bool changed = GuandanJson.GetBool(
+                            msg, "on", false)
+                        ? _inviteSeats.Add(c.Seat)
+                        : _inviteSeats.Remove(c.Seat);
+                    if (changed) PublishLobby();
                 }
                 break;
             case "spectateView":
@@ -3113,8 +3197,9 @@ public class GuandanLan : MonoBehaviour
         // 重连（MySeat 已有）保留，免房主按钮闪没
         if (MySeat < 0) HostSeat = -1;
         State = MySeat < 0 ? "connecting" : "guest";
-        _onlineJoinDeadlineMs = State == "connecting"
-            ? Conn.NowMs() + 12000 : 0;
+        // 首连与重连都设 welcome 截止（重连 State=guest
+        // 以前不设，服务器只回 pong/error 就永久停旧座位）
+        _welcomeDeadlineMs = Conn.NowMs() + WelcomeTimeoutMs;
         _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
         LobbyChanged();
     }
@@ -3132,6 +3217,9 @@ public class GuandanLan : MonoBehaviour
         _guestConn = new Conn(client, connectResult);
         HostSeat = 0; // 局域网房主恒 0 号座，清在线残留
         State = MySeat < 0 ? "connecting" : "guest";
+        // 局域网同样设 welcome 截止：TCP 连上但房主不发
+        // welcome（或只回 pong）到期判死，不永久卡连接中
+        _welcomeDeadlineMs = Conn.NowMs() + WelcomeTimeoutMs;
         _heartbeatAtMs = Conn.NowMs() + (long)(HeartbeatSec * 1000);
         LobbyChanged();
     }
@@ -3387,8 +3475,18 @@ public class GuandanLan : MonoBehaviour
         if (phase != "dealing" && phase != "playing"
             && phase != "tribute" && phase != "settlement")
             return false;
-        int yourSeat = GuandanJson.GetInt(snap, "yourSeat", -99);
-        if (yourSeat < 0 || yourSeat > 3) return false;
+        // yourSeat 用 long 查范围：GetInt 强转会把
+        // 4294967297 之类大数截断回绕成合法座位
+        object yourSeatObj;
+        long yourSeatVal;
+        if (!snap.TryGetValue("yourSeat", out yourSeatObj)
+            || !ValidIntValue(yourSeatObj, out yourSeatVal)
+            || yourSeatVal < 0 || yourSeatVal > 3)
+            return false;
+        object specFlag;
+        if (snap.TryGetValue("spectator", out specFlag)
+            && specFlag != null && !(specFlag is bool))
+            return false;
         if (!ValidIntArray(snap, "counts", 4, 4, 0, 27, false))
             return false;
         if (!snap.ContainsKey("handIds")
@@ -3419,15 +3517,14 @@ public class GuandanLan : MonoBehaviour
         if (!ValidSeatField(snap, "aiThinkingSeat", -1, 3)) return false;
         if (!ValidSeatField(snap, "lastPlaySeat", -1, 3)) return false;
         if (!ValidSeatField(snap, "hostSeat", 0, 3)) return false;
-        int roundLevel = GuandanJson.GetInt(snap, "roundLevel", 2);
-        if (roundLevel < 2 || roundLevel > 14) return false;
-        int countdown = GuandanJson.GetInt(snap, "countdown", 0);
-        if (countdown < 0 || countdown > 3600) return false;
-        int spectators = GuandanJson.GetInt(snap, "spectators", 0);
-        if (spectators < 0 || spectators > 10000) return false;
-        int roundsPlayed = GuandanJson.GetInt(
-            snap, "roundsPlayed", 0);
-        if (roundsPlayed < 0 || roundsPlayed > 100000) return false;
+        if (!ValidIntField(snap, "roundLevel", 2, 14))
+            return false;
+        if (!ValidIntField(snap, "countdown", 0, 3600))
+            return false;
+        if (!ValidIntField(snap, "spectators", 0, 10000))
+            return false;
+        if (!ValidIntField(snap, "roundsPlayed", 0, 100000))
+            return false;
         // names/avatars 出现时须为 4 个短字符串
         foreach (string key in new[] { "names", "avatars" })
         {
@@ -3452,8 +3549,9 @@ public class GuandanLan : MonoBehaviour
             {
                 var d = item as Dictionary<string, object>;
                 if (d == null) return false;
-                int seat = GuandanJson.GetInt(d, "seat", -99);
-                if (seat < 0 || seat > 3 || !seenSeats.Add(seat))
+                long seat = GuandanJson.GetLong(d, "seat", -99);
+                if (seat < 0 || seat > 3
+                    || !seenSeats.Add((int)seat))
                     return false;
                 if (!ValidCardIds(d, "cardIds", 27)) return false;
             }
@@ -3468,7 +3566,7 @@ public class GuandanLan : MonoBehaviour
             {
                 var d = item as Dictionary<string, object>;
                 if (d == null) return false;
-                int seat = GuandanJson.GetInt(d, "seat", -99);
+                long seat = GuandanJson.GetLong(d, "seat", -99);
                 if (seat < 0 || seat > 3) return false;
                 if (GuandanJson.GetString(d, "key", "").Length > 32)
                     return false;
@@ -3503,18 +3601,129 @@ public class GuandanLan : MonoBehaviour
             var d = evObj as Dictionary<string, object>;
             if (d == null) return false;
             if (!ValidCardIds(d, "cardIds", 27)) return false;
-            int seat = GuandanJson.GetInt(d, "seat", 0);
+            long seat = GuandanJson.GetLong(d, "seat", 0);
             if (seat < -2 || seat > 3) return false;
         }
+        // settlement 内部字段：以前整段未校验，finished
+        // 负值/重复、partnerRank/up/roundLevelAfter 超界
+        // 直达结算文案（fin[0] 负值曾可负下标崩）。出现
+        // 时逐项查范围，缺失字段走消费端默认值兼容旧服；
+        // settlement 本身不是字典视为非法整帧丢弃。
+        object settleObj;
+        if (snap.TryGetValue("settlement", out settleObj)
+            && settleObj != null)
+        {
+            var sd = settleObj as Dictionary<string, object>;
+            if (sd == null) return false;
+            if (!ValidIntArray(sd, "finished", 0, 4, 0, 3, true))
+                return false;
+            if (!ValidIntField(sd, "winTeam", 0, 1))
+                return false;
+            if (!ValidIntField(sd, "partnerRank", 1, 4))
+                return false;
+            if (!ValidIntField(sd, "up", 0, 3)) return false;
+            if (!ValidIntField(sd, "bombCount", 0, 32))
+                return false;
+            if (!ValidIntField(sd, "roundLevelAfter", 2, 14))
+                return false;
+            object mw;
+            if (sd.TryGetValue("matchWin", out mw)
+                && mw != null && !(mw is bool)) return false;
+        }
         return true;
+    }
+
+    // yourSeat 与本机身份核对：玩家快照 yourSeat 必须等于
+    // welcome 分配的 MySeat，否则 handIds 是他人手牌，
+    // 整帧丢弃不显示；观战者（MySeat=-2）yourSeat 是观
+    // 战视角座位，任一 0..3 合法（ValidateSnapshot 已查
+    // 范围）。未分配座位（connecting）不接受快照。
+    // 玩家收到 spectator=true 的快照同样丢弃，防被降级
+    // 成观战视角看他人手牌。
+    public bool SnapshotSeatMatches(
+        Dictionary<string, object> snap)
+    {
+        if (snap == null) return false;
+        long yourSeat = GuandanJson.GetLong(snap, "yourSeat", -99);
+        if (yourSeat < 0 || yourSeat > 3) return false;
+        if (IsSpectator || MySeat == -2) return true;
+        if (MySeat < 0 || MySeat > 3) return false;
+        if (yourSeat != MySeat) return false;
+        return !GuandanJson.GetBool(snap, "spectator", false);
+    }
+
+    // partnerHandIds 只在「自己已出完且对家未出完」时
+    // 合法可见（房主 NetMakeSnapshot 同口径），结算阶段
+    // 全员出完后展示不算泄牌。其余情况把该字段剥掉再
+    // 套用：不显示他人手牌，也不因这一字段整帧丢弃
+    // 冻住牌桌（服务器若在别的阶段带了它，只是不显示）。
+    public static void StripIllegalPartnerHand(
+        Dictionary<string, object> snap)
+    {
+        if (snap == null) return;
+        object v;
+        if (!snap.TryGetValue("partnerHandIds", out v)) return;
+        var list = v as List<object>;
+        if (list == null || list.Count == 0) return;
+        if (GuandanJson.GetString(snap, "phase", "")
+                == "settlement")
+            return;
+        long yourSeat = GuandanJson.GetLong(snap, "yourSeat", -99);
+        var finished = new bool[4];
+        object finObj;
+        var finList = snap.TryGetValue("finished", out finObj)
+            ? finObj as List<object> : null;
+        if (finList != null)
+            foreach (var item in finList)
+            {
+                long n;
+                if (ValidIntValue(item, out n)
+                    && n >= 0 && n <= 3)
+                    finished[(int)n] = true;
+            }
+        bool allowed = yourSeat >= 0 && yourSeat <= 3
+            && finished[(int)yourSeat]
+            && !finished[(int)((yourSeat + 2) % 4)];
+        if (!allowed) snap.Remove("partnerHandIds");
+    }
+
+    // 数值元素校验：只认 JSON 数字（解析后 long/double）
+    // 与本地合成 int；bool/string/容器/null 一律非法。
+    // 用 long 查范围，防 (int) 强转把大数截断回绕成
+    // 合法值（如 4294967296 回绕成 0 座位）。
+    static bool ValidIntValue(object item, out long n)
+    {
+        n = 0;
+        if (item == null || item is bool || item is string
+            || item is Dictionary<string, object>
+            || item is List<object>)
+            return false;
+        if (item is double || item is float)
+        {
+            double dv = Convert.ToDouble(item);
+            if (double.IsNaN(dv) || double.IsInfinity(dv))
+                return false;
+        }
+        try { n = Convert.ToInt64(item); }
+        catch (Exception) { return false; }
+        return true;
+    }
+
+    // 字段出现时须为范围内整数，缺失/null 放行（消费端
+    // 默认值，兼容旧服把可选字段发成 null）
+    static bool ValidIntField(Dictionary<string, object> d,
+        string key, int min, int max)
+    {
+        object v;
+        if (!d.TryGetValue(key, out v) || v == null) return true;
+        long n;
+        return ValidIntValue(v, out n) && n >= min && n <= max;
     }
 
     static bool ValidSeatField(Dictionary<string, object> d,
         string key, int min, int max)
     {
-        if (!d.ContainsKey(key)) return true;
-        int v = GuandanJson.GetInt(d, key, min - 1);
-        return v >= min && v <= max;
+        return ValidIntField(d, key, min, max);
     }
 
     static bool ValidIntArray(Dictionary<string, object> d,
@@ -3530,11 +3739,11 @@ public class GuandanLan : MonoBehaviour
         var seen = new HashSet<int>();
         foreach (var item in list)
         {
-            int n;
-            try { n = (int)Convert.ToInt64(item); }
-            catch (Exception) { return false; }
+            long n;
+            if (!ValidIntValue(item, out n)) return false;
             if (n < minVal || n > maxVal) return false;
-            if (unique && !seen.Add(n)) return false;
+            // 已查范围在 int 界内，强转安全
+            if (unique && !seen.Add((int)n)) return false;
         }
         return true;
     }
@@ -3572,7 +3781,7 @@ public class GuandanLan : MonoBehaviour
                 }
                 State = "guest";
                 _reconnectTries = 0;
-                _onlineJoinDeadlineMs = 0;
+                _welcomeDeadlineMs = 0;
                 _autoResume = false;
                 if (_onlineCreate && MySeat != 0
                     && RetryOnlineCreate())
@@ -3655,8 +3864,10 @@ public class GuandanLan : MonoBehaviour
                 if (msg.TryGetValue("snapshot", out snapObj) && Game != null)
                 {
                     var snap = snapObj as Dictionary<string, object>;
-                    if (snap != null && ValidateSnapshot(snap))
+                    if (snap != null && ValidateSnapshot(snap)
+                        && SnapshotSeatMatches(snap))
                     {
+                        StripIllegalPartnerHand(snap);
                         if (!InGame) InGame = true;
                         if (snap.ContainsKey("hostSeat"))
                             HostSeat = GuandanJson.GetInt(
@@ -3707,8 +3918,20 @@ public class GuandanLan : MonoBehaviour
                     OnlineMode = false;
                     OnlineRoomCode = "";
                     _onlineCreate = false;
-                    _onlineJoinDeadlineMs = 0;
+                    _welcomeDeadlineMs = 0;
                     RefreshSeatsPreview();
+                }
+                else if (_welcomeDeadlineMs > 0
+                    && _guestConn != null)
+                {
+                    // 重连中 welcome 未到就收到 error = 本次
+                    // 回座被拒（令牌失效/房间没了等），按连接
+                    // 失败处理：关连接走 GuestDisconnected
+                    // 计重试，不再停在旧座位干等。正常对局
+                    // error（出牌被拒等）只在 welcome 之后
+                    // 到达，此时截止已清，不受影响。
+                    _welcomeDeadlineMs = 0;
+                    _guestConn.CloseNow();
                 }
                 LobbyChanged();
                 break;
@@ -3788,6 +4011,7 @@ public class GuandanLan : MonoBehaviour
     void GuestDisconnected()
     {
         _guestConn = null;
+        _welcomeDeadlineMs = 0; // 下一次连接尝试重新设截止
         if ((InGame || OnlineMode) && State == "guest")
         {
             _reconnectTries++;
@@ -3849,7 +4073,7 @@ public class GuandanLan : MonoBehaviour
         OnlineRoomCode = "";
         LanRoomCode = "";
         _onlineCreate = false;
-        _onlineJoinDeadlineMs = 0;
+        _welcomeDeadlineMs = 0;
         State = "idle";
         MySeat = -1;
         HostSeat = 0;
@@ -3912,7 +4136,7 @@ public class GuandanLan : MonoBehaviour
                 OnlineMode = false;
                 OnlineRoomCode = "";
                 _onlineCreate = false;
-                _onlineJoinDeadlineMs = 0;
+                _welcomeDeadlineMs = 0;
                 RefreshSeatsPreview();
                 LobbyChanged();
                 return;
@@ -4097,14 +4321,27 @@ public class GuandanLan : MonoBehaviour
             LatencyMs = -1;
         PollDiscovery(now);
         DispatchOnline();
-        // 在线客人 join 超时：房间不存在/房主不在线时不无限等待
-        if (OnlineMode && State == "connecting"
-            && _onlineJoinDeadlineMs > 0
-            && now > _onlineJoinDeadlineMs && _guestConn != null)
+        // welcome 超时判死（局域/在线、首连/重连统一）：
+        // 连上但对端不发 welcome 不无限等待。关连接后本帧
+        // 下面的客人轮询见 Closed 走 GuestDisconnected：
+        // 首连（connecting）回 idle 并保留这里的 ErrorText，
+        // 重连（guest）计入重试次数、耗尽后结束房间。
+        if ((State == "connecting" || State == "guest")
+            && _welcomeDeadlineMs > 0
+            && now > _welcomeDeadlineMs && _guestConn != null)
         {
-            _onlineJoinDeadlineMs = 0;
-            ErrorText = "没找到这个房间，确认房间号正确、房主已创建";
-            _guestConn.Close();
+            _welcomeDeadlineMs = 0;
+            if (State == "connecting")
+                ErrorText = OnlineMode
+                    ? "没找到这个房间，确认房间号正确、房主已创建"
+                    : "连接失败，确认同一 WiFi 且房主已建房";
+            _guestConn.CloseNow();
+        }
+        // ready 限速合并的尾随广播到期补发（最新状态）
+        if (_readyLobbyDueMs > 0 && now >= _readyLobbyDueMs)
+        {
+            _readyLobbyDueMs = 0;
+            if (IsHost()) PublishLobby();
         }
         if (IsHost() && _server != null)
         {
@@ -4188,9 +4425,10 @@ public class GuandanLan : MonoBehaviour
             foreach (var msg in conn.PollMsgs())
             {
                 GuestHandle(msg);
-                // 处理中途换了连接（建房撞号换号重试/离房）：
+                // 处理中途换了连接（建房撞号换号重试/离房）
+                // 或连接已判死关闭（重连 error/welcome 超时）：
                 // 旧连接残余消息不再处理，防串到新房间状态
-                if (_guestConn != conn) break;
+                if (_guestConn != conn || conn.Closed) break;
             }
             if (_guestConn == conn && conn.Closed) GuestDisconnected();
         }

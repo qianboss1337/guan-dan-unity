@@ -159,7 +159,6 @@ public partial class Main
         return true;
     }
     private RectTransform canvasRt;
-    private float dealPrevT;
 
     // 音效/震动绝不抛错打断按钮逻辑：21:21 日志震动
     // P/Invoke 异常让设置页关闭钮的 CloseOverlay 永不

@@ -59,7 +59,7 @@ public class Boot : MonoBehaviour
     // 拒收，不再下错平台 DLL 中毒。V1.9.1 包内置
     // 已是 v23，清单 v23 不大于内置、Boot 忽略下载
     // DLL 用内置同号代码，后续热更从 v24 起。
-    private const int BuiltinHotfixVersion = 23;
+    private const int BuiltinHotfixVersion = 24;
     // 首个必须带签名的清单版本：发布工具从此版起每份
     // 清单都签名，低于此版的旧清单（老包时代）不验签
     // 照常接受，兼容已落盘的旧缓存。整包发布时本值
@@ -404,7 +404,7 @@ public class Boot : MonoBehaviour
             if (!File.Exists(dll) ||
                 !File.Exists(manifest)) return null;
             string text = File.ReadAllText(manifest);
-            if (!text.Contains("\"V1.9.1\"")) return null;
+            if (!text.Contains("\"V1.9.2\"")) return null;
             int at = text.IndexOf("HotUpdate.dll.bytes",
                 StringComparison.Ordinal);
             if (at < 0) return null;
@@ -495,7 +495,7 @@ public class Boot : MonoBehaviour
                         text, "keyId");
                 string canonical = platform == null ? null
                     : ManifestSig.CanonicalFromText(
-                        text, manifestVersion, "V1.9.1",
+                        text, manifestVersion, "V1.9.2",
                         platform);
                 if (sig == null
                     || platform != ManifestSig.OwnPlatform
@@ -982,10 +982,16 @@ public static class ManifestSig
 
     private static BigInteger FromHex(string hex)
     {
-        // 大端十六进制 -> 正 BigInteger（补 00 防符号位）
+        // 大端十六进制 -> 正 BigInteger。BigInteger
+        // 字节数组是小端补码：bytes[0] 是最低字节，
+        // 最高字节留 0 防符号位。旧写法把字节对反序
+        // 填到数组尾部且符号字节错位，P-256 参数与
+        // 公钥全解析错，公钥不在曲线上、验签全拒
+        // （V1.9.1 实机 BOOT_SIG pubkey not on curve，
+        // V1.9.2 整包修复；已知向量自测见发布记录）。
         var bytes = new byte[hex.Length / 2 + 1];
         for (int i = 0; i < hex.Length / 2; i++)
-            bytes[bytes.Length - 1 - i] = Convert.ToByte(
+            bytes[i] = Convert.ToByte(
                 hex.Substring(hex.Length - 2 - i * 2, 2),
                 16);
         return new BigInteger(bytes);

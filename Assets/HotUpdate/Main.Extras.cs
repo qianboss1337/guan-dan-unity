@@ -4856,7 +4856,15 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.9.1", Current = true,
+            Version = "V1.9.2", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "修复已知问题" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.9.1", Current = false,
             Items = new[]
             {
                 new[] { "•", "修复已知问题和多项性能改进" },

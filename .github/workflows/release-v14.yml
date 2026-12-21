@@ -1,4 +1,4 @@
-name: release-v191
+name: release-v192
 on:
   workflow_dispatch:
     inputs:
@@ -34,18 +34,18 @@ jobs:
       - name: List and rename files
         run: |
           ls -lh dist
-          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.1.apk
-          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.1.ipa
+          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.2.apk
+          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.2.ipa
           ls -lh dist
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: V1.9.1
-          name: 一起来掼蛋 V1.9.1
+          tag_name: V1.9.2
+          name: 一起来掼蛋 V1.9.2
           make_latest: true
           overwrite_files: true
           body: |
             • 修复已知问题和多项性能改进
           files: |
-            dist/YiQiLaiGuanDan-V1.9.1.ipa
-            dist/YiQiLaiGuanDan-V1.9.1.apk
+            dist/YiQiLaiGuanDan-V1.9.2.ipa
+            dist/YiQiLaiGuanDan-V1.9.2.apk

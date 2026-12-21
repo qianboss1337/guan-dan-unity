@@ -1,20 +1,40 @@
-// 热更新（资源/配置层）：启动后空闲查服务器清单，下载
-// 校验后原子落盘，下次启动生效。覆盖范围：
+// 热更新（代码+资源层）：启动后空闲查服务器清单，下载
+// 校验后原子落盘，下次冷启动生效。覆盖范围：
+//   dll      —— HotUpdate.dll（HybridCLR，Boot 加载）
 //   texture  —— Tex(name) 同名贴图（牌面/背景/头像等）
 //   config   —— config.json 配置字典（公告条目等）
 //   voicedata—— VoiceData.json 语音表整表替换
-// 代码逻辑不在热更新范围：iOS IL2CPP/AOT 不能下载执行
-// 新代码，逻辑修复仍走整包更新（见更新弹窗）。
 //
-// 清单 https://qian.baqian.space/download/hotfix/manifest.json
-// { "version": 1, "appVersion": "V1.8", "files": [
-//   {"name":"card_s_A","file":"card_s_A.jpg","kind":"texture",
-//    "sha256":"<hex>","size":12345}, ... ] }
-// 发布：tools/publish_hotfix.py 生成清单并上传服务器
+// 清单分平台（同目录平铺，老 iOS 包只认 manifest.json，
+// 格式逐字不变）：iOS manifest.json / 安卓
+// manifest-android.json / 网页 manifest-webgl.json；
+// DLL payload 同理带平台后缀（HotUpdate.dll.bytes /
+// HotUpdate-android.dll.bytes / HotUpdate-webgl.dll.bytes）。
+// 下载落盘统一改名 HotUpdate.dll.bytes、本地清单统一
+// 存 manifest.json，三端 Boot 共用同一套字符串解析。
+// { "version": 23, "appVersion": "V1.9.1", "files": [
+//   {"name":"HotUpdate","file":"HotUpdate.dll.bytes",
+//    "kind":"dll","sha256":"<hex>","size":673280}, ... ] }
+// 发布：tools/publish_hotfix.py 生成三份清单并上传服务器
 // data/packages/hotfix/（走现有 /download 路由，不改后端）。
-// 安全：只认 https 域名源、逐文件 sha256 强校验、大小上限、
-// 文件名白名单、appVersion 不符不下、任何失败保留旧版/内置
-// 资源，绝不因热更新起不来游戏。
+// 多源：IP 明文与 https 域名双源（照更新检测源序，域名
+// 国内直连疑被拦、IP 直连兜底；网页 https 页面拉 http
+// 属混合内容，只用域名+同源）。清单并行拉取 version
+// 最高且 appVersion 对的一份，文件逐个按源序试下。
+// 安全：逐文件 sha256 强校验、大小上限、文件名白名单、
+// appVersion 不符不下、任何失败保留旧版/内置，绝不因
+// 热更新起不来游戏。清单签名（H2）：version>=19 的
+// 清单必须带 ECDSA P-256 签名（sig/keyId/platform
+// 字段，发布工具私钥签、Boot 内置公钥验），下载前经
+// AotNative.VerifyManifest 桥验签，Boot 加载本地
+// 清单时再验一次；明文 http 源改不了清单任何字段，
+// 投毒只能重放旧签名清单（版本不高于已生效版会被
+// 忽略）。老包不验签照常拉旧格式（未知字段忽略），
+// 签名字段在 files 之后不干扰老 Boot 字符串解析。
+// 坏版隔离（H1）：Boot 隔离过的版本写
+// failed-version.txt，本文件见同版不再下载，等更高
+// 版本；到首页空闲经桥 MarkHotfixHealthy 确认健康，
+// Boot 据此清未确认尝试计数。
 
 using System;
 using System.Collections;
@@ -27,23 +47,75 @@ using UnityEngine.UI;
 
 public partial class Main
 {
-    // Hayden 2026-12-20 定：先交修复版，热更新后面再开。
-    // 本包热更新框架保留但不激活：不查清单、不加载本地
-    // 热更文件；后续开热更新时改 true 并按 1.9 口径发布。
-    #if UNITY_WEBGL
-    public const bool HotfixEnabled = false; // 网页整包更新，不下 DLL
-#else
+    // 三端全开（2026-12-21 Hayden 定安卓/网页也接热
+    // 更新）：WebGL 走 HybridCLR 真 DLL 热更，落盘后
+    // syncfs 同步 IndexedDB，刷新页面下次启动生效。
     public const bool HotfixEnabled = true;
-#endif
     // 本 DLL 的热更版本号（每次发热更 +1，与清单 version
-    // 一致；整包时 Boot.BuiltinHotfixVersion 同步改）。
+    // 一致；整包时 Boot.BuiltinHotfixVersion 同步改，
+    // BuildGate 构建期断言两者相等，不等停构建）。
     // 日志里与清单版本分开记，防「清单 v4 但实际跑包内
     // v2」看不出来（21:36 日志就是这样误判的）。
-    public const int HotfixCodeVersion = 11;
-    private const string HotfixBaseUrl =
-        "https://qian.baqian.space/download/hotfix/";
+    // V1.9.1 过渡：整包内置 v23、三端清单同批 v23
+    // appVersion=V1.9.1；旧 V1.9 包 appVersion 不符
+    // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
+    // 清单也因 appVersion 不符拒收不再中毒（详见
+    // Boot.BuiltinHotfixVersion 注释）。
+    public const int HotfixCodeVersion = 23;
+    // 本平台清单文件名（服务器侧分平台，本地落盘统一
+    // manifest.json）
+#if UNITY_ANDROID
+    private const string HotfixManifestFile =
+        "manifest-android.json";
+#elif UNITY_WEBGL
+    private const string HotfixManifestFile =
+        "manifest-webgl.json";
+#else
+    private const string HotfixManifestFile = "manifest.json";
+#endif
     private const int HotfixMaxFileBytes = 8 * 1024 * 1024;
     private const int HotfixMaxFiles = 64;
+    // 首个必须带签名的清单版本（与 Boot 同值，签名
+    // 纪元起点）：低于此版旧清单不验签兼容老缓存，
+    // 达到此版无签名/验不过/平台不对一律不下。
+    // 发布工具必须从此版起每份清单都签名，否则新
+    // 客户端热更冻结在当前版（等带签名的更高版）。
+    private const int HotfixSigRequiredFromVersion = 19;
+    // 本平台标识（清单 platform 字段核对 + 规范串）
+#if UNITY_ANDROID
+    private const string HotfixPlatform = "android";
+#elif UNITY_WEBGL
+    private const string HotfixPlatform = "webgl";
+#else
+    private const string HotfixPlatform = "ios";
+#endif
+
+    // 热更源基址（源序即优先级，照更新检测：IP 仍在
+    // 打包明文例外名单内时 IP 第一、域名兜底，远程换
+    // 新 IP 后域名第一；地址走 ServerConfig 远程配置，
+    // 换机自动跟随）。网页端 https 页面拉 http IP 是
+    // 混合内容被浏览器拦：域名 https 第一，同源绝对
+    // 路径兜底（服务器 /play/ 页面同源可达免 CORS，
+    // Pages 页面该路径 404 自动落到域名源结果）。
+    private static string[] HotfixBaseUrls()
+    {
+#if UNITY_WEBGL
+        return new[]
+        {
+            ServerConfig.HttpsDomainBase()
+                + "/download/hotfix/",
+            "/download/hotfix/",
+        };
+#else
+        string ip = ServerConfig.HttpIpBase()
+            + "/download/hotfix/";
+        string dom = ServerConfig.HttpsDomainBase()
+            + "/download/hotfix/";
+        return ServerConfig.IpCleartextAllowed
+            ? new[] { ip, dom }
+            : new[] { dom, ip };
+#endif
+    }
 
     private static string hotfixDirCache;
     private static int hotfixAppliedVersion; // 本次启动生效版
@@ -83,12 +155,143 @@ public partial class Main
         return !name.StartsWith(".") && !name.Contains("..");
     }
 
+    // 清单规范串（签名对象）：与发布工具、Boot
+    // ManifestSig.CanonicalFromText 三方逐字一致，
+    // 改格式三处一起改并升第一行版本号。kind=dll
+    // 的 file 规范化为 HotUpdate.dll.bytes（服务器
+    // 名带平台后缀、本地落盘名统一，规范化后两边
+    // 规范串相同）。字段不全/不合规返回 null。
+    private static string HotfixCanonical(
+        Dictionary<string, object> root, int version,
+        string platform)
+    {
+        try
+        {
+            var files = root.TryGetValue("files", out var fv)
+                ? fv as List<object> : null;
+            if (files == null || files.Count == 0
+                || files.Count > HotfixMaxFiles)
+                return null;
+            var sb = new System.Text.StringBuilder();
+            sb.Append("guandan-hotfix-manifest-v1");
+            sb.Append("\nversion=").Append(version);
+            sb.Append("\nappVersion=").Append(AppVersion);
+            sb.Append("\nplatform=").Append(platform);
+            foreach (var item in files)
+            {
+                var f = item as Dictionary<string, object>;
+                if (f == null) return null;
+                string name = GuandanJson.GetString(f,
+                    "name", "");
+                string file = GuandanJson.GetString(f,
+                    "file", "");
+                string kind = GuandanJson.GetString(f,
+                    "kind", "");
+                string sha = GuandanJson.GetString(f,
+                    "sha256", "").ToLowerInvariant();
+                int size = GuandanJson.GetInt(f, "size", 0);
+                if (!HotfixSafeName(name)
+                    || !HotfixSafeName(file)
+                    || (kind != "texture" && kind != "config"
+                        && kind != "voicedata"
+                        && kind != "dll")
+                    || sha.Length != 64 || size <= 0)
+                    return null;
+                if (kind == "dll")
+                    file = "HotUpdate.dll.bytes";
+                sb.Append("\nfile=").Append(name)
+                    .Append('|').Append(file)
+                    .Append('|').Append(kind)
+                    .Append('|').Append(sha)
+                    .Append('|').Append(size);
+            }
+            return sb.ToString();
+        }
+        catch (Exception) { return null; }
+    }
+
+    // 清单验签判定：1=可接受 0=拒绝 -1=验签桥不可用
+    // （老壳 Boot 无 VerifyManifest：新 DLL 跑在老整包
+    // 上）。规则：platform 字段有则必须对本机；
+    // version>=19 必须有 platform+sig，桥可用必须验
+    // 过；桥不可用（老壳）放行只记日志——v19 实测
+    // 桥不可用拒绝会把已升入签名纪元的设备热更锁
+    // 死（拉不到任何清单、只能重装/整包），可用性
+    // 优先于老壳防投毒，整包带新壳后自动恢复强验；
+    // <19 旧清单无签名放行兼容，带签名则必须验过
+    // （桥不可用时带签名的旧版同样放行）。
+    private static int HotfixVerifyManifest(
+        Dictionary<string, object> root, int version)
+    {
+        string platform = GuandanJson.GetString(root,
+            "platform", null);
+        if (platform != null && platform != HotfixPlatform)
+            return 0;
+        string sig = GuandanJson.GetString(root, "sig", null);
+        string keyId = GuandanJson.GetString(root,
+            "keyId", null);
+        if (version >= HotfixSigRequiredFromVersion)
+        {
+            if (platform != HotfixPlatform
+                || string.IsNullOrEmpty(sig))
+                return 0;
+            string canonical = HotfixCanonical(
+                root, version, platform);
+            if (canonical == null) return 0;
+            int r = AotNative.VerifyManifest(
+                canonical, sig, keyId);
+            if (r == -1)
+            {
+                RunLog(LOG_UPDATE,
+                    "热更新清单验签桥不可用(老壳)，放行 v"
+                    + version);
+                return 1;
+            }
+            return r;
+        }
+        if (!string.IsNullOrEmpty(sig))
+        {
+            string canonical = HotfixCanonical(root,
+                version, platform ?? HotfixPlatform);
+            if (canonical == null) return 0;
+            int r = AotNative.VerifyManifest(
+                canonical, sig, keyId);
+            return r == -1 ? 1 : r;
+        }
+        return 1;
+    }
+
+    // Boot 隔离过的坏版本（failed-version.txt 首个
+    // 数字），无标记返回 0。同版不再下载。
+    private static int HotfixFailedVersion()
+    {
+        try
+        {
+            string p = Path.Combine(HotfixDir(),
+                "failed-version.txt");
+            if (!File.Exists(p)) return 0;
+            string text = File.ReadAllText(p).Trim();
+            int sp = text.IndexOf(' ');
+            if (sp > 0) text = text.Substring(0, sp);
+            int v;
+            return int.TryParse(text, out v) ? v : 0;
+        }
+        catch (Exception) { return 0; }
+    }
+
     // Awake 里 BuildHome 前调用：加载已落盘的热更资源。
     // 贴图逐张解码（热更文件通常个位数），config 解析一次。
     // 任何异常都吞掉回退内置资源，不挡启动。
     private void HotfixLoadLocal()
     {
         if (!HotfixEnabled) return;
+        // 降级防护下限：已加载代码版就是生效版下限。本地
+        // 清单解析失败/appVersion 不符/异常时 applied 绝不
+        // 停在 0，否则远端一份旧清单会被当新版下载、重启
+        // 后 Boot 加载旧 DLL 降级。先垫下限，各早退路径
+        // 都安全；远端判定另再与代码版取 max 兜底。
+        hotfixAppliedVersion = Math.Max(hotfixAppliedVersion,
+            HotfixCodeVersion);
         try
         {
             string dir = HotfixDir();
@@ -114,9 +317,24 @@ public partial class Main
                     "热更新本地清单版本不符，忽略");
                 return;
             }
+            int localVersion = GuandanJson.GetInt(root,
+                "version", 0);
+            // 本地清单验签（H2）：Boot 已验 DLL，这里
+            // 挡资源层（贴图/config/语音表）被本地篡改
+            // 或投毒缓存应用。验不过整份本地热更忽略、
+            // 回退内置资源；不删文件（Boot 下次启动对
+            // DLL 另有处置，删留它决定）。
+            if (HotfixVerifyManifest(root, localVersion)
+                != 1)
+            {
+                RunLog(LOG_UPDATE,
+                    "热更新本地清单签名无效，忽略本地热更 v"
+                    + localVersion);
+                hotfixAppliedVersion = HotfixCodeVersion;
+                return;
+            }
             hotfixAppliedVersion = Math.Max(
-                HotfixCodeVersion,
-                GuandanJson.GetInt(root, "version", 0));
+                HotfixCodeVersion, localVersion);
             var files = root.TryGetValue("files", out var fv)
                 ? fv as List<object> : null;
             if (files == null) return;
@@ -174,7 +392,9 @@ public partial class Main
                 + e.GetType().Name);
             hotfixTextures.Clear();
             hotfixConfig = null;
-            hotfixAppliedVersion = 0;
+            // 异常回退内置资源，但生效版下限不降（见上）
+            hotfixAppliedVersion = Math.Max(
+                hotfixAppliedVersion, HotfixCodeVersion);
         }
     }
 
@@ -204,53 +424,308 @@ public partial class Main
         return arr;
     }
 
-    // Start 里启动：延迟到首页空闲再查，不抢启动/发牌帧。
-    // 只查一次；下载完提示重启生效，不中途换资源。
-    private IEnumerator HotfixCheckRemote()
+    // 热更检查触发（Hayden 2026-12-21 追加：冷启动之外，
+    // 切回前台和设置页手动检查也要查）。kind: 0 冷启动
+    // 1 切回前台 2 手动。防重入：查/下载中不重复开；
+    // 节流：非手动两次触发至少间隔 5 分钟（冷启动刚查
+    // 过切后台再回来不重复刷清单），手动绕过节流。
+    private bool hotfixCheckRunning;
+    private int hotfixRunningKind = -1; // 在跑的触发类型
+    private bool hotfixManualPending; // 手动检查排队等让位
+    private float hotfixLastCheckAt = -9999f;
+    private int hotfixDownloadedVersion; // 已下待重启版
+    private const float HotfixRecheckInterval = 300f;
+
+    private void HotfixCheckTrigger(int kind)
+    {
+        if (!HotfixEnabled) return;
+        if (hotfixCheckRunning)
+        {
+            // 手动检查不被非手动轮次的防重入挡死：排队，
+            // 非手动轮次在等首页/拉清单前主动让位（见
+            // HotfixCheckRemoteInner），手动轮次随后立即开
+            if (kind == 2 && hotfixRunningKind != 2)
+                hotfixManualPending = true;
+            return;
+        }
+        float now = Time.realtimeSinceStartup;
+        if (kind != 2
+            && now - hotfixLastCheckAt < HotfixRecheckInterval)
+            return;
+        hotfixLastCheckAt = now;
+        hotfixCheckRunning = true;
+        hotfixRunningKind = kind;
+        StartCoroutine(HotfixCheckRemote(kind));
+    }
+
+    private IEnumerator HotfixCheckRemote(int kind)
+    {
+        try { yield return HotfixCheckRemoteInner(kind); }
+        finally
+        {
+            hotfixCheckRunning = false;
+            hotfixRunningKind = -1;
+            if (hotfixManualPending)
+            {
+                hotfixManualPending = false;
+                HotfixCheckTrigger(2);
+            }
+        }
+    }
+
+    // 「已是最新」胶囊显示时机：手动立即弹；冷启动
+    // 等启动动画结束、首页完全显示（无浮层/公告/更新
+    // 弹窗）再弹——此前冷启动约 2.5s 查完就弹，启动
+    // 动画未结束，3 秒收起用户错过（Hayden 2026-12-21
+    // 拍板延迟到首页显示再弹）。独立协程等待，不占
+    // 检查防重入、不挡手动检查；等待期间手动检查已
+    // 触发则放弃，避免双提示。等满 10 分钟放弃。
+    private void ShowLatestCapsule(int triggerKind,
+        string text)
+    {
+        if (triggerKind == 1 || updateShow || updatePending)
+            return;
+        if (triggerKind == 0)
+            StartCoroutine(ShowLatestCapsuleWhenHome(text));
+        else
+            HotfixBarFinish(1f, text, false);
+    }
+
+    private IEnumerator ShowLatestCapsuleWhenHome(
+        string text)
+    {
+        float deadline = Time.realtimeSinceStartup + 600f;
+        while (!launchDone || state != "home"
+            || overlay != "" || announceShow
+            || updateShow || updatePending)
+        {
+            // 手动检查已排队/在跑：让位给手动轮次
+            if (hotfixManualPending
+                || (hotfixCheckRunning
+                    && hotfixRunningKind == 2))
+                yield break;
+            if (Time.realtimeSinceStartup >= deadline)
+                yield break;
+            yield return new WaitForSeconds(0.5f);
+        }
+        HotfixBarFinish(1f, text, false);
+    }
+
+    // 冷启动延迟到首页空闲再查，不抢启动/发牌帧；切回
+    // 前台等回首页再查（对局中不下载抢帧）；手动立即查。
+    // 下载完提示重启生效，不中途换资源。
+    private IEnumerator HotfixCheckRemoteInner(int triggerKind)
     {
         if (!HotfixEnabled) yield break;
-        yield return new WaitForSeconds(6f);
-        while (state != "home" || overlay != "")
-            yield return new WaitForSeconds(2f);
+        if (triggerKind == 0)
+            yield return new WaitForSeconds(6f);
+        if (triggerKind != 2)
+        {
+            // 等回首页有上限：对局久留不无限占防重入挡
+            // 手动检查。手动排队立即让位；等满 10 分钟
+            // 放弃本轮并清节流，下次切前台/手动再查。
+            float waitDeadline =
+                Time.realtimeSinceStartup + 600f;
+            while (state != "home" || overlay != "")
+            {
+                if (hotfixManualPending) yield break;
+                if (Time.realtimeSinceStartup >= waitDeadline)
+                {
+                    hotfixLastCheckAt = -9999f;
+                    RunLog(LOG_UPDATE,
+                        "热更新等待回首页超时，放弃本轮");
+                    yield break;
+                }
+                yield return new WaitForSeconds(0.5f);
+            }
+            // 已回首页但手动已排队：让位给手动轮次，
+            // 不抢先拉清单/弹提示造成双提示
+            if (hotfixManualPending) yield break;
+        }
 
+        // 健康确认（H1）：冷启动已到首页空闲，证明本版
+        // 代码真能跑，经桥清 Boot 未确认尝试计数。
+        // 传生效版（清单版，含回滚清单指向旧代码时
+        // 生效版=清单版，与 Boot attemptVersion 对齐）。
+        if (triggerKind == 0)
+            AotNative.MarkHotfixHealthy(
+                hotfixAppliedVersion);
+
+        // 多源并行拉清单：取 version 最高且 appVersion
+        // 对、平台对、签名有效的一份（H2）；同版本
+        // 优先可信源（https/同源），再取源序靠前。
+        // 未签名旧清单（<19）若只来自明文 http 且
+        // https 源已给出有效清单，不许 http 靠更高
+        // 版本号出价（中间人投毒）；https 拉不到时
+        // http 未签名仍放行（域名被拦兜底，风险同
+        // 今天）。带有效签名的清单任何源都可信。
+        // 每源 6 秒硬超时，全部回来或超时后判定。
+        string[] bases = HotfixBaseUrls();
+        var manifestReqs = new List<UnityWebRequest>();
+        foreach (string b in bases)
+        {
+            var req = UnityWebRequest.Get(b
+                + HotfixManifestFile + "?t="
+                + DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            req.timeout = 6;
+            req.SendWebRequest();
+            manifestReqs.Add(req);
+        }
+        float manifestDeadline =
+            Time.realtimeSinceStartup + 7f;
+        while (Time.realtimeSinceStartup < manifestDeadline)
+        {
+            bool allDone = true;
+            foreach (var req in manifestReqs)
+                if (!req.isDone) { allDone = false; break; }
+            if (allDone) break;
+            yield return null;
+        }
         string manifestText = null;
-        using (var req = UnityWebRequest.Get(
-            HotfixBaseUrl + "manifest.json?t="
-            + DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+        Dictionary<string, object> root = null;
+        int version = 0;
+        bool rootTrusted = false; // https/同源或带有效签名
+        bool rootSigned = false;
+        // 最佳可信候选（明文未签名出价时回落到它）
+        Dictionary<string, object> trustedRoot = null;
+        string trustedText = null;
+        int trustedVersion = 0;
+        // 有源给出了不高于当前版的清单（同版/已是最新
+        // 被验签等原因挡下）：不弹检查失败提示
+        bool sawCurrentOrOlder = false;
+        for (int i = 0; i < manifestReqs.Count; i++)
         {
-            req.timeout = 15;
-            yield return req.SendWebRequest();
+            var req = manifestReqs[i];
             if (req.result == UnityWebRequest.Result.Success)
-                manifestText = req.downloadHandler.text;
+            {
+                string text = req.downloadHandler.text;
+                var parsed = GuandanJson.Parse(text)
+                    as Dictionary<string, object>;
+                if (parsed != null
+                    && GuandanJson.GetString(parsed,
+                        "appVersion", "") == AppVersion)
+                {
+                    int v = GuandanJson.GetInt(parsed,
+                        "version", 0);
+                    int verify = HotfixVerifyManifest(
+                        parsed, v);
+                    if (verify != 1)
+                    {
+                        if (v <= Math.Max(HotfixCodeVersion,
+                                Math.Max(hotfixAppliedVersion,
+                                    hotfixDownloadedVersion)))
+                            sawCurrentOrOlder = true;
+                        RunLog(LOG_UPDATE,
+                            "热更新清单签名/平台无效源" + i
+                            + " v" + v
+                            + (verify == -1
+                                ? " 验签桥不可用(老壳)"
+                                : ""));
+                    }
+                    else
+                    {
+                        bool signed = !string.IsNullOrEmpty(
+                            GuandanJson.GetString(parsed,
+                                "sig", null));
+                        bool trusted = signed
+                            || bases[i].StartsWith("https:")
+                            || bases[i].StartsWith("/");
+                        if (trusted && (trustedRoot == null
+                                || v > trustedVersion))
+                        {
+                            trustedRoot = parsed;
+                            trustedText = text;
+                            trustedVersion = v;
+                        }
+                        bool better = root == null
+                            || v > version
+                            || (v == version && trusted
+                                && !rootTrusted);
+                        if (better)
+                        {
+                            root = parsed;
+                            version = v;
+                            manifestText = text;
+                            rootTrusted = trusted;
+                            rootSigned = signed;
+                        }
+                    }
+                }
+                else
+                    RunLog(LOG_UPDATE,
+                        "热更新清单无效源" + i
+                        + " appVersion 不符或解析失败");
+            }
             else
-                RunLog(LOG_UPDATE, "热更新清单获取失败 "
-                    + req.error);
+                RunLog(LOG_UPDATE, "热更新清单获取失败源" + i
+                    + " " + req.error);
+            req.Dispose();
         }
-        if (string.IsNullOrEmpty(manifestText))
+        // 未签名 http 出价防护：https/同源已给出有效
+        // 清单时，明文源更高的未签名版本不接受
+        // （中间人可任意编版本号+哈希）。带签名清单
+        // 不受此限（签名即权威）。此情形按已是最新
+        // 处理只记日志，不弹失败提示吓用户。
+        if (root != null && !rootSigned && !rootTrusted
+            && trustedRoot != null)
         {
-            // 没反应最难判断：清单拉不到明确提示一次
-            ShowToast("热更新检查失败，请检查网络");
+            RunLog(LOG_UPDATE,
+                "热更新忽略明文源未签名高版本 v" + version
+                + "，改用可信源 v" + trustedVersion);
+            root = trustedRoot;
+            manifestText = trustedText;
+            version = trustedVersion;
+        }
+        if (root == null)
+        {
+            // 没反应最难判断：清单拉不到明确提示一次；
+            // 切回前台的自动检查失败只记日志不打扰
+            // 整包更新弹窗已待弹/在屏时不再叠热更提示，
+            // 双提示同屏只留整包弹窗（失败已记日志）
+            if (sawCurrentOrOlder)
+            {
+                // 同版/已是最新只是被挡下，不算检查失败
+                ShowLatestCapsule(triggerKind,
+                    "当前已是最新版本");
+            }
+            else if (triggerKind != 1 && !updateShow
+                && !updatePending)
+                ShowToast("热更新检查失败，请检查网络");
             yield break;
         }
-
-        var root = GuandanJson.Parse(manifestText)
-            as Dictionary<string, object>;
-        if (root == null) yield break;
-        if (GuandanJson.GetString(root, "appVersion", "")
-            != AppVersion)
-        {
-            RunLog(LOG_UPDATE, "热更新清单 appVersion 不符，跳过");
-            yield break;
-        }
-        int version = GuandanJson.GetInt(root, "version", 0);
-        if (version <= hotfixAppliedVersion)
+        // 绝不接受低于当前运行代码版的清单（降级防护，
+        // 与 HotfixLoadLocal 下限双保险）
+        if (version <= Math.Max(HotfixCodeVersion,
+                Math.Max(hotfixAppliedVersion,
+                    hotfixDownloadedVersion)))
         {
             RunLog(LOG_UPDATE, "热更新已是最新 v"
-                + hotfixAppliedVersion);
+                + hotfixAppliedVersion
+                + (hotfixDownloadedVersion
+                    > hotfixAppliedVersion
+                    ? " 已下待重启 v"
+                        + hotfixDownloadedVersion : ""));
             // Hayden 2026-12-20 要求：已是最新也要有提示条，
             // 不然查没查、是不是最新看不出来；但最新提示
             // 不要进度条，只显示文字胶囊，停留 3 秒收起。
-            HotfixBarFinish(1f, "当前已是最新版本", false);
+            // 切回前台自动检查已是最新不弹，免频繁打扰；
+            // 已下待重启时提醒重启（不重复下载同版）。
+            ShowLatestCapsule(triggerKind,
+                hotfixDownloadedVersion
+                    > hotfixAppliedVersion
+                    ? "热更新已下载，重启游戏生效"
+                    : "当前已是最新版本");
+            yield break;
+        }
+        // 坏版隔离标记（H1）：Boot 隔离过的版本不再
+        // 下载（下了也会被 Boot 拒载，纯循环），等
+        // 更高版本发布。手动检查给一句明确提示。
+        if (version == HotfixFailedVersion())
+        {
+            RunLog(LOG_UPDATE, "热更新 v" + version
+                + " 已被隔离，等待更高版本");
+            if (triggerKind == 2)
+                ShowToast("该热更新版本已被隔离，等待新版本");
             yield break;
         }
         var files = root.TryGetValue("files", out var fv)
@@ -278,8 +753,13 @@ public partial class Main
         long doneBytes = 0;
         HotfixBarShow(0f, "热更新下载中 0%");
 
-        // 全部下载校验成功才落盘，任一失败整批放弃保旧版
+        // 全部下载校验成功才落盘，任一失败整批放弃保旧版。
+        // staged 存落盘名：kind=dll 统一改名
+        // HotUpdate.dll.bytes（服务器文件名带平台后缀，
+        // Boot 只认统一名），其余文件同名落盘。落盘名
+        // 重复（清单畸形/两条 dll）整批放弃，防覆盖串台。
         var staged = new List<string>();
+        string dllServerFile = null; // 清单里 dll 的服务器名
         bool ok = true;
         foreach (var item in files)
         {
@@ -298,30 +778,52 @@ public partial class Main
                 sha.Length != 64 || size <= 0 ||
                 size > HotfixMaxFileBytes)
             { ok = false; break; }
+            string localFile = kind == "dll"
+                ? "HotUpdate.dll.bytes" : file;
+            if (staged.Contains(localFile))
+            { ok = false; break; }
+            if (kind == "dll") dllServerFile = file;
 
+            // 逐源试下：哪个源给的文件 sha256 对上用哪个
+            // （清单已定版，哈希兜底），全不对整批放弃。
+            // URL 带 ?v=清单版防浏览器/CDN 缓存旧文件
+            // （DLL 服务器名每版相同，不带串会下到旧版
+            // 校验失败）。
             byte[] data = null;
-            using (var req = UnityWebRequest.Get(
-                HotfixBaseUrl + file))
+            foreach (string b in bases)
             {
-                req.timeout = 60;
-                var op = req.SendWebRequest();
-                while (!op.isDone)
+                byte[] got = null;
+                using (var req = UnityWebRequest.Get(
+                    b + file + "?v=" + version))
                 {
-                    if (totalBytes > 0)
+                    req.timeout = 60;
+                    var op = req.SendWebRequest();
+                    while (!op.isDone)
                     {
-                        float frac = (doneBytes
-                            + (long)req.downloadedBytes)
-                            / (float)totalBytes;
-                        HotfixBarSet(frac, "热更新下载中 "
-                            + Mathf.RoundToInt(
-                                Mathf.Clamp01(frac) * 100f)
-                            + "%");
+                        if (totalBytes > 0)
+                        {
+                            float frac = (doneBytes
+                                + (long)req.downloadedBytes)
+                                / (float)totalBytes;
+                            HotfixBarSet(frac, "热更新下载中 "
+                                + Mathf.RoundToInt(
+                                    Mathf.Clamp01(frac) * 100f)
+                                + "%");
+                        }
+                        yield return null;
                     }
-                    yield return null;
+                    if (req.result ==
+                        UnityWebRequest.Result.Success)
+                        got = req.downloadHandler.data;
                 }
-                if (req.result ==
-                    UnityWebRequest.Result.Success)
-                    data = req.downloadHandler.data;
+                if (got != null && got.Length == size
+                    && HotfixSha256(got) == sha)
+                {
+                    data = got;
+                    break;
+                }
+                RunLog(LOG_UPDATE, "热更新文件源失败 "
+                    + file + " " + b);
             }
             doneBytes += size;
             if (totalBytes > 0)
@@ -331,8 +833,7 @@ public partial class Main
                     + Mathf.RoundToInt(
                         Mathf.Clamp01(frac) * 100f) + "%");
             }
-            if (data == null || data.Length != size ||
-                HotfixSha256(data) != sha)
+            if (data == null)
             {
                 RunLog(LOG_UPDATE, "热更新文件校验失败 "
                     + file);
@@ -342,8 +843,8 @@ public partial class Main
             try
             {
                 File.WriteAllBytes(
-                    Path.Combine(tmpDir, file), data);
-                staged.Add(file);
+                    Path.Combine(tmpDir, localFile), data);
+                staged.Add(localFile);
             }
             catch (Exception) { ok = false; break; }
         }
@@ -366,9 +867,24 @@ public partial class Main
                 if (File.Exists(dst)) File.Delete(dst);
                 File.Move(src, dst);
             }
+            // 本地清单文本把 dll 服务器文件名替换成统一
+            // 落盘名再存：Boot 字符串解析找
+            // HotUpdate.dll.bytes 字样后取 sha256，安卓/
+            // 网页清单里是 HotUpdate-android.dll.bytes
+            // 等带后缀名，不替换 Boot 找不到、下载 DLL
+            // 永不加载。iOS 清单文件名本就是统一名，
+            // 不触发替换、文本与服务器逐字一致，老包
+            // 行为不变。选改文本不改 Boot 解析：老 iOS
+            // 包 Boot 改不了，新包 Boot 与老包同口径
+            // 最稳。
+            string localManifestText = manifestText;
+            if (dllServerFile != null
+                && dllServerFile != "HotUpdate.dll.bytes")
+                localManifestText = manifestText.Replace(
+                    dllServerFile, "HotUpdate.dll.bytes");
             // 清单最后落盘：中途断电也不会指向半套文件
             string mTmp = Path.Combine(tmpDir, "manifest.json");
-            File.WriteAllText(mTmp, manifestText);
+            File.WriteAllText(mTmp, localManifestText);
             string mDst = Path.Combine(dir, "manifest.json");
             if (File.Exists(mDst)) File.Delete(mDst);
             File.Move(mTmp, mDst);
@@ -381,9 +897,41 @@ public partial class Main
             HotfixBarFinish(1f, "热更新下载失败，下次启动重试");
             yield break;
         }
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 网页落盘在 IndexedDB：syncfs 同步确认前不报
+        // 「重启生效」（没同步就关页面，文件可能丢）。
+        // 模板 autoSyncPersistentDataPath 已开做兜底，
+        // 这里显式同步拿确认；失败按下载失败提示，
+        // 下次启动本地清单版本对不上会重新下载。
+        HotfixBarSet(1f, "热更新同步中…");
+        hotfixSyncDone = false;
+        hotfixSyncOk = false;
+        bool syncStarted = AotNative.SyncPersistentData();
+        float syncDeadline = Time.realtimeSinceStartup + 10f;
+        while (syncStarted && !hotfixSyncDone
+            && Time.realtimeSinceStartup < syncDeadline)
+            yield return null;
+        if (!syncStarted || !hotfixSyncDone || !hotfixSyncOk)
+        {
+            RunLog(LOG_UPDATE, "热更新同步 IndexedDB 失败");
+            HotfixBarFinish(1f, "热更新下载失败，下次启动重试");
+            yield break;
+        }
+#endif
+        hotfixDownloadedVersion = version;
         RunLog(LOG_UPDATE, "热更新下载完成 v" + version
             + " 文件=" + staged.Count + " 重启生效");
         HotfixBarFinish(1f, "热更新已下载 100%，重启游戏生效");
+    }
+
+    // WebGL syncfs 回调（jslib SendMessage 到
+    // GuandanMain）：'1' 同步成功 / '0' 失败
+    private bool hotfixSyncDone;
+    private bool hotfixSyncOk;
+    public void WebSyncPersistentDone(string ok)
+    {
+        hotfixSyncOk = ok == "1";
+        hotfixSyncDone = true;
     }
 
     // ---- 热更新下载进度条（Hayden 2026-12-20 要求）----
@@ -404,12 +952,28 @@ public partial class Main
     private int hotfixBarPct = -1;
     private float hotfixBarFrac = -1f;
     private int hotfixBarToken;
+    private string hotfixBarStyle; // 胶囊建成时的风格
 
     private void HotfixBarShow(float frac, string text,
         bool showTrack = true)
     {
         if (toastLayer == null) return;
+        // 风格口径与页面/按钮一致：全游戏只有一个
+        // btnStyle。胶囊首次创建后缓存，切风格后
+        // 旧胶囊还是旧配色（Hayden 2026-12-21 截图：
+        // 设置页电竞青框、胶囊国风绿金），风格变了
+        // 就销毁重建，下一次显示即新风格；四态
+        // （下载/完成/失败/已是最新）都走这里。
         bool esport = btnStyle == "esport";
+        if (hotfixBarRoot != null
+            && hotfixBarStyle != btnStyle)
+        {
+            Destroy(hotfixBarRoot);
+            hotfixBarRoot = null;
+            hotfixBarTrack = null;
+            hotfixBarFill = null;
+            hotfixBarLabel = null;
+        }
         if (hotfixBarRoot == null)
         {
             hotfixBarRoot = new GameObject("HotfixBar",
@@ -452,6 +1016,7 @@ public partial class Main
             hotfixBarLabel.raycastTarget = false;
             hotfixBarPct = -1;
             hotfixBarFrac = -1f;
+            hotfixBarStyle = btnStyle;
         }
         hotfixBarToken++;
         if (toastLayer != null)
@@ -528,18 +1093,34 @@ public partial class Main
     }
 }
 
-// AOT 原生桥反射调用：iOS __Internal P/Invoke 在热更
-// 解释代码里抛 DllNotFoundException 且 catch 拦不住、
-// 打断调用方（震动异常让设置页关不掉）。原生调用全
-// 挪到启动壳 NativeBridge（AOT），这里反射调；旧包
-// 无桥（21:18 包）找不到方法就静默降级，绝不抛错，
-// 按钮逻辑不受影响。装带桥的新包后震动恢复。
+// AOT 原生桥反射调用：iOS/WebGL __Internal P/Invoke
+// 在热更解释代码里抛 DllNotFoundException 且 catch
+// 拦不住、打断调用方（震动异常让设置页关不掉）。
+// 原生调用全挪到启动壳 NativeBridge（AOT），这里
+// 反射调；旧包无桥找不到方法就静默降级，绝不抛错，
+// 按钮逻辑不受影响。WebGL 的 jslib 调用（WebSocket/
+// 剪贴板/音频恢复等）同样经此桥，热更代码里不许再
+// 出现 DllImport。Boot 启动时直接把方法塞进下面
+// 字段（RegisterNativeBridge），Lookup 枚举程序集
+// 只是兜底。
 public static class AotNative
 {
     private static bool lookedUp;
     private static System.Reflection.MethodInfo hapticM;
     private static System.Reflection.MethodInfo radioM;
     private static System.Reflection.MethodInfo shareM;
+    private static System.Reflection.MethodInfo wsConnectM;
+    private static System.Reflection.MethodInfo wsSendM;
+    private static System.Reflection.MethodInfo wsCloseM;
+    private static System.Reflection.MethodInfo openUrlM;
+    private static System.Reflection.MethodInfo downloadTextM;
+    private static System.Reflection.MethodInfo copyTextM;
+    private static System.Reflection.MethodInfo readClipboardM;
+    private static System.Reflection.MethodInfo resumeAudioM;
+    private static System.Reflection.MethodInfo isHiddenM;
+    private static System.Reflection.MethodInfo syncPersistentM;
+    private static System.Reflection.MethodInfo verifyManifestM;
+    private static System.Reflection.MethodInfo markHealthyM;
 
     private static void Lookup()
     {
@@ -555,6 +1136,21 @@ public static class AotNative
                 hapticM = t.GetMethod("Haptic");
                 radioM = t.GetMethod("RadioTech");
                 shareM = t.GetMethod("ShareFile");
+                wsConnectM = t.GetMethod("WsConnect");
+                wsSendM = t.GetMethod("WsSend");
+                wsCloseM = t.GetMethod("WsClose");
+                openUrlM = t.GetMethod("OpenUrl");
+                downloadTextM = t.GetMethod("DownloadText");
+                copyTextM = t.GetMethod("CopyText");
+                readClipboardM = t.GetMethod("ReadClipboard");
+                resumeAudioM = t.GetMethod("ResumeAudio");
+                isHiddenM = t.GetMethod("IsHidden");
+                syncPersistentM =
+                    t.GetMethod("SyncPersistentData");
+                verifyManifestM =
+                    t.GetMethod("VerifyManifest");
+                markHealthyM =
+                    t.GetMethod("MarkHotfixHealthy");
                 break;
             }
         }
@@ -591,5 +1187,140 @@ public static class AotNative
             return r is int ? (int)r : 0;
         }
         catch (Exception) { shareM = null; return 0; }
+    }
+
+    // ---- WebGL jslib 桥（非 WebGL 壳里是空实现）----
+    // 返回连接代次，0=桥不可用（旧壳/Editor）
+    public static int WsConnect(string url)
+    {
+        Lookup();
+        if (wsConnectM == null) return 0;
+        try
+        {
+            object r = wsConnectM.Invoke(null,
+                new object[] { url });
+            return r is int ? (int)r : 0;
+        }
+        catch (Exception) { wsConnectM = null; return 0; }
+    }
+
+    public static void WsSend(string text)
+    {
+        Lookup();
+        if (wsSendM == null) return;
+        try { wsSendM.Invoke(null, new object[] { text }); }
+        catch (Exception) { wsSendM = null; }
+    }
+
+    public static void WsClose()
+    {
+        Lookup();
+        if (wsCloseM == null) return;
+        try { wsCloseM.Invoke(null, null); }
+        catch (Exception) { wsCloseM = null; }
+    }
+
+    public static void OpenUrl(string url)
+    {
+        Lookup();
+        if (openUrlM == null) return;
+        try { openUrlM.Invoke(null, new object[] { url }); }
+        catch (Exception) { openUrlM = null; }
+    }
+
+    public static void DownloadText(string filename,
+        string text)
+    {
+        Lookup();
+        if (downloadTextM == null) return;
+        try
+        {
+            downloadTextM.Invoke(null,
+                new object[] { filename, text });
+        }
+        catch (Exception) { downloadTextM = null; }
+    }
+
+    public static void CopyText(string text)
+    {
+        Lookup();
+        if (copyTextM == null) return;
+        try { copyTextM.Invoke(null, new object[] { text }); }
+        catch (Exception) { copyTextM = null; }
+    }
+
+    public static void ReadClipboard()
+    {
+        Lookup();
+        if (readClipboardM == null) return;
+        try { readClipboardM.Invoke(null, null); }
+        catch (Exception) { readClipboardM = null; }
+    }
+
+    public static void ResumeAudio()
+    {
+        Lookup();
+        if (resumeAudioM == null) return;
+        try { resumeAudioM.Invoke(null, null); }
+        catch (Exception) { resumeAudioM = null; }
+    }
+
+    // document.hidden（1=后台），桥不可用按前台 0 处理
+    public static int IsHidden()
+    {
+        Lookup();
+        if (isHiddenM == null) return 0;
+        try
+        {
+            object r = isHiddenM.Invoke(null, null);
+            return r is int ? (int)r : 0;
+        }
+        catch (Exception) { isHiddenM = null; return 0; }
+    }
+
+    // 发起 IndexedDB 同步，true=已发起（结果走
+    // Main.WebSyncPersistentDone 回调）
+    public static bool SyncPersistentData()
+    {
+        Lookup();
+        if (syncPersistentM == null) return false;
+        try
+        {
+            object r = syncPersistentM.Invoke(null, null);
+            return r is int && (int)r != 0;
+        }
+        catch (Exception) { syncPersistentM = null; return false; }
+    }
+
+    // 清单验签（H2）：1=有效 0=无效 -1=桥不可用
+    // （老壳 Boot 无 VerifyManifest，调用方按签名
+    // 纪元规则决定放行还是冻结）。验签实现只在
+    // AOT，本文件不新增密码学 TypeRef（v13 教训）。
+    public static int VerifyManifest(
+        string canonical, string sig, string keyId)
+    {
+        Lookup();
+        if (verifyManifestM == null) return -1;
+        try
+        {
+            object r = verifyManifestM.Invoke(null,
+                new object[] { canonical, sig, keyId });
+            return r is int ? (int)r : 0;
+        }
+        catch (Exception) { verifyManifestM = null; return 0; }
+    }
+
+    // 健康确认（H1）：老壳无此桥静默跳过（老 Boot
+    // 本来就没有尝试计数，不影响）。
+    public static void MarkHotfixHealthy(int version)
+    {
+        Lookup();
+        if (markHealthyM == null) return;
+        try
+        {
+            markHealthyM.Invoke(null,
+                new object[] { version });
+        }
+        catch (Exception) { markHealthyM = null; }
     }
 }

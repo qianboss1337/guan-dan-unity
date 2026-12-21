@@ -35,10 +35,22 @@ public static class BuildAndroid
             "GUANDAN_VERSION");
         bool backport = envVer == "1.0" || envVer == "1.1"
             || envVer == "1.2";
-        PlayerSettings.bundleVersion = backport ? envVer : "1.9";
+        PlayerSettings.bundleVersion = backport ? envVer : "1.9.1";
         PlayerSettings.Android.bundleVersionCode = backport
             && int.TryParse(System.Environment.GetEnvironmentVariable(
-                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 190;
+                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 191;
+
+        // 整包门禁：Builtin==HotfixCodeVersion、
+        // AppVersion 与 bundleVersion 一致、
+        // StreamingAssets 为安卓口径（见 BuildGate），
+        // 不对停构建不许只警告。补旧版包（backport）
+        // 须用对应旧代码检出，当前代码打旧版本号
+        // 会在此被拦，属预期
+        if (!BuildGate.Check("Android"))
+        {
+            EditorApplication.Exit(1);
+            return;
+        }
 
         // minSdk 26（Android 8.0）：Unity 6.3 最低支持 API 25，
         // 取 26 覆盖绝大多数现役设备且自适应图标等 API 齐全；

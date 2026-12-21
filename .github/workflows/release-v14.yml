@@ -45,7 +45,8 @@ jobs:
           make_latest: true
           overwrite_files: true
           body: |
-            • 修复已知问题和多项性能改进
+            • 修复热更新验证问题
+            • 修复已知问题
           files: |
             dist/YiQiLaiGuanDan-V1.9.2.ipa
             dist/YiQiLaiGuanDan-V1.9.2.apk

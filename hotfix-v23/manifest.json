@@ -1,0 +1,16 @@
+{
+ "version": 23,
+ "appVersion": "V1.9.1",
+ "files": [
+  {
+   "name": "HotUpdate",
+   "file": "HotUpdate.dll.bytes",
+   "kind": "dll",
+   "sha256": "6d1f8fba0294e2d76e82ad268067d5a4f6c837281ff76dee23b49da4a185a588",
+   "size": 685056
+  }
+ ],
+ "platform": "ios",
+ "keyId": "hotfix-2026-1",
+ "sig": "8s27QgthZPkRVvFuJbKc3R/ZD/HnbUTUfSghbMl7KktfRWpZL32zKWtlLol6MKnPGOkhtN8kirNe3nuw4v/nIw=="
+}

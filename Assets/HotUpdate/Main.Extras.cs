@@ -13,24 +13,6 @@
 //      未认证请求按出口 IP 限流，Hayden 实测会 rate limit 没弹窗）
 //   5) 首页漂浮牌物理 + 金色粒子拖尾（随机飘 + 可拖动，
 //      按住金色光晕描边 + 放大微弹）
-//
-// ---- 需要在 Main.cs 接的钩子（本文件不改 Main.cs 逻辑）----
-//   a) 类声明：public partial class Main
-//   b) Awake() 末尾 BuildHome(); 之后：InitExtras(canvasGo.transform);
-//   c) Update() 里屏幕尺寸/安全区处理与 FPS 统计之后、
-//      `if (state == "home")` 之前：if (UpdateExtras(dt)) return;
-//      （启动动画期间返回 true，挡住漂浮牌与对局计时；不可跳过靠
-//        launchLayer 全屏遮罩吃点击实现）
-//   d) Update() 首页分支删掉/替换旧的 UpdateFloatCards(dt);
-//      （漂浮牌物理已由 UpdateExtras 内部 StepFloatCardsExtras 接管，
-//        旧方法留着不用即可，floatVel 改按 pt 坐标 y 向下解释）
-//   e) BuildSettings() 里给检查更新留一行（高 52 + 间距 10，需相应
-//      加大面板高/下移牌桌背景网格）：
-//        BuildUpdateSettingsRow(overlayLayer, W / 2f, y + 26f, iw);
-//        y += 62f;
-//      状态变化时 UpdateExtras 会自动 BuildOverlay() 刷新该行文案。
-//   其余（回前台重查、拖牌粒子/高亮/甩出速度、FPS 胶囊位置）都在
-//   UpdateExtras 里轮询完成，不需要再改 FloatCardDrag / OnApplicationFocus。
 
 using System;
 using System.Collections;
@@ -38,7 +20,6 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
-using System.Runtime.InteropServices;
 
 public partial class Main
 {
@@ -164,13 +145,11 @@ public partial class Main
         return "流量";
     }
 
-#if UNITY_WEBGL && !UNITY_EDITOR
-    // Assets/Plugins/WebGL/OpenUrl.jslib：先试新标签，被弹窗拦截
-    // 就同页跳转。Application.OpenURL 在 WebGL 里会被 Safari 等
-    // 按弹窗拦截（点击不在浏览器手势调用栈内），点了没反应。
-    [DllImport("__Internal")]
-    private static extern void YiQiLaiGuanDanOpenUrl(string url);
-#endif
+    // Assets/Plugins/WebGL/OpenUrl.jslib（经 AOT 桥
+    // AotNative.OpenUrl）：先试新标签，被弹窗拦截就同页
+    // 跳转。Application.OpenURL 在 WebGL 里会被 Safari
+    // 等按弹窗拦截（点击不在浏览器手势调用栈内），点了
+    // 没反应。热更代码里不许 DllImport，extern 在 Boot。
 
     // 打开外链统一入口：网页版走 JS 插件防弹窗拦截，其余平台
     // 照旧 Application.OpenURL。下载 App、更新下载、许可链接共用。
@@ -190,7 +169,7 @@ public partial class Main
             return;
         url = uri.AbsoluteUri;
 #if UNITY_WEBGL && !UNITY_EDITOR
-        YiQiLaiGuanDanOpenUrl(url);
+        AotNative.OpenUrl(url);
 #else
         Application.OpenURL(url);
 #endif
@@ -282,19 +261,6 @@ public partial class Main
             color, false);
     }
 
-    // 深蓝金边面板（照 Godot 日志/公告面板：深蓝渐变 + 金边 +
-    // 内框细线），borderW 为金边宽，innerFrame=内缩 6 的金 0.45 框
-    private void NavyGoldPanel(Transform parent, float cx, float cy,
-        float w, float h, float radius, float borderW, bool innerFrame)
-    {
-        Panel(parent, cx, cy, w, h, Gold, true, false, radius);
-        GradPanel(parent, cx, cy, w - borderW * 2f, h - borderW * 2f,
-            NavyLight, NavyDeep, Mathf.Max(0f, radius - borderW));
-        if (innerFrame)
-            FrameLines(parent, cx, cy, w - 12f, h - 12f,
-                WithA(Gold, 0.45f), 1f, radius - 6f);
-    }
-
     // ------------------------------------------------------------ 透明玻璃框
     // V1.8 更新弹窗 + 更新日志页共用（定版图
     // update-changelog-transparent-2x2-v3-20261218）：半透明玻璃
@@ -309,18 +275,30 @@ public partial class Main
     private const float GlassDimAlpha = 0.25f;  // 框外遮罩（原 0.62）
     private const float GlassCoreAlpha = 0.40f; // 玻璃芯
     // 四页弹窗统一过渡（设置/规则/日志/许可）：开 0.34s、
-    // 关 0.24s，t 全程 0..1 连续，开/关中途反向不跳变。
+    // 关 0.18s 只淡出不缩放+低 alpha 截尾（Hayden 2026-
+    // 12-21 拍板 B+C：日志证实残影主因是透明玻璃全屏
+    // alpha 混合+缩放重绘掉档+淡出尾巴低 alpha 久留，
+    // 缩短并截尾、关时不缩放），t 全程 0..1 连续，
+    // 开/关中途反向不跳变。
     // 原开从 t=0.35 起跳、关把 t 压到 0.22，alpha 当帧
     // 0.56/0.35 跳变是过渡生硬主因。
     private const float OverlayOpenDur = 0.34f;
-    private const float OverlayCloseDur = 0.24f;
+    private const float OverlayCloseDur = 0.18f;
+    // 截尾点：t 降到此值（alpha≈0.086）直接收尾隐藏，
+    // 不再呈现低 alpha 淡轮廓尾巴
+    private const float OverlayCloseCutT = 0.18f;
     private const float OverlayOpenFrom = 0.06f; // 首帧微可见
     private const float OverlayScaleFrom = 0.94f;
-    private const float OverlayScaleCloseTo = 0.965f;
-    // 动画 dt 钳制：卡帧时不跳过整段过渡（慢放一帧）
+    // 动画 dt 钳制：卡帧时不跳过整段过渡。原钳 1/60：
+    // 关闭期逐帧写 34 块 alpha 本就 20ms+ 掉档，dt 再
+    // 被钳掉 1/3，0.24s 关闭被拉长到 0.30-0.36s、只剩
+    // 约 15 个呈现帧，smoothstep 尾巴拖长成残影
+    // （2026-12-21 Hayden 实测四页关闭残影）。钳 1/30
+    // 后掉帧下仍走名义时长，曲线/时长/终态不变；真
+    // 卡死帧（>33ms）仍不跳过整段。
     private static float OverlayAnimDt(float dt)
     {
-        return Mathf.Min(dt, 1f / 60f);
+        return Mathf.Min(dt, 1f / 30f);
     }
     // 面板 alpha：smoothstep，前后都柔和；遮罩同曲线
     private static float OverlayFade(float t)
@@ -335,11 +313,15 @@ public partial class Main
         float v2 = v * v;
         return 1f - v2 * v2 * v;
     }
-    private static float OverlayScaleNow(float t, bool closing)
+    // 关闭只淡出不缩放（B+C）：closing 时返回关闭开始
+    // 那帧冻结的缩放（全开关闭即 1；开一半关闭冻结当
+    // 前值不跳变），整个关闭过程缩放恒定不重绘
+    private static float OverlayScaleNow(float t, bool closing,
+        float closeScale = 1f)
     {
-        float from = closing
-            ? OverlayScaleCloseTo : OverlayScaleFrom;
-        return Mathf.Lerp(from, 1f, OverlayScaleEase(t));
+        if (closing) return closeScale;
+        return Mathf.Lerp(OverlayScaleFrom, 1f,
+            OverlayScaleEase(t));
     }
 
     private void GlassPanel(Transform parent, float cx, float cy,
@@ -1238,9 +1220,8 @@ public partial class Main
     // 挂死）。V1.6 提速：IP 源排第一（域名国内直连被拦时不
     // 干等域名）、自动与手动都只查一轮就出结果（删掉自动
     // 5/15 秒重试等待，旧最坏约 38 秒），单轮硬上限 6 秒；
-    // 服务器源（IP/域名，同为 Hayden 后端权威数据）先回时
-    // 留 0.8 秒宽限给更高版本到达即可提前判定，镜像源先回
-    // 时等至少 3 源回应且满 2 秒再判定。手动检查可立即打断
+    // 不提前判定：等全部源回来取最高版（服务器先回旧版、
+    // 镜像迟到新版不丢弃），或 6 秒硬上限。手动检查可立即打断
     // 正在跑的自动轮次。最坏手动/自动均约 6 秒出结果（不含
     // 进首页后 1.5 秒的自动触发延迟），不再长时间「检查中」；
     // 自动一轮全失败静默报 failed，回前台 60 秒节流会再查。
@@ -1333,16 +1314,9 @@ public partial class Main
     // 中止丢弃，防异常源塞大响应吃内存
     private const long UpdateJsonMaxBytes = 256L * 1024;
     private const float UpdateTimeout = 6f; // 单轮硬上限（秒）
-    // 提前判定（V1.6）：服务器源（源序 0/1，Hayden 后端权威
-    // 数据）已有合法结果时，首个合法结果到达后留 0.8 秒宽限
-    // （给另一服务器源/镜像的更高版本到达）即可判定；只有
-    // 镜像源结果时，要求至少 3 个源已回应、开查满 2 秒且首
-    // 个合法结果已到 1 秒，避免单个 CDN 缓存旧版抢先定案。
-    // 两条都不满足就等全部回来或 6 秒硬上限。
-    private const float UpdateServerGrace = 0.8f;
-    private const float UpdateEarlyDecideAfter = 2f;
-    private const float UpdateEarlyDecideValidAge = 1f;
-    private const int UpdateEarlyDecideSources = 3;
+    // 不做提前判定（原 V1.6 宽限逻辑已删）：服务器先回
+    // 旧版、镜像迟到新版会被丢弃，违多源取最高；等全部
+    // 源回来或 6 秒硬上限判定（见 UpdateRoundWatchdog）。
     private const int UpdateServerSourceCount = 2; // IP + 域名
     private const string UpdateFallbackUrl =
         "https://github.com/qianboss1337/guan-dan-unity/releases/latest";
@@ -1374,8 +1348,6 @@ public partial class Main
     private int updatePendingSources;  // 本轮还没回来的源数
     private int updateRespondedSources; // 本轮已回应的源数
     private float updateRoundStart;   // 本轮开始时刻
-    private float updateFirstValidAt = -1f; // 首个合法结果时刻
-    private float updateServerValidAt = -1f; // 服务器源合法结果时刻
     private readonly List<UnityWebRequest> updateActiveReqs =
         new List<UnityWebRequest>();
     private UpdateVersionData updateBestData; // 本轮各源中版本最高的一份
@@ -1595,8 +1567,6 @@ public partial class Main
         updatePendingSources = sources.Length;
         updateRespondedSources = 0;
         updateRoundStart = Time.realtimeSinceStartup;
-        updateFirstValidAt = -1f;
-        updateServerValidAt = -1f;
         updateInflight = true;
         StartCoroutine(UpdateRoundWatchdog(gen));
         string stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
@@ -1610,11 +1580,12 @@ public partial class Main
         }
     }
 
-    // 轮次看门狗：单轮硬上限 6 秒必出结果。提前判定两条：
-    // ①服务器源已有合法结果且其到达已满 0.8 秒宽限；
-    // ②只有镜像结果时至少 3 源回应、开查满 2 秒且首个合法
-    // 结果已到 1 秒。判定走 FinishUpdateRound（gen 作废 +
-    // 中止在途请求），慢源迟到回调不会改判。
+    // 轮次看门狗：单轮硬上限 6 秒必出结果。不做提前
+    // 判定：服务器先回的可能是旧版（仍高于当前版时
+    // 旧逻辑宽限 0.8 秒就定案），镜像迟到的更高版会被
+    // gen 作废丢弃，违多源取最高。等全部源回来（
+    // UpdateRequestRoutine 计数归零判定）或 6 秒硬上限，
+    // 慢源最坏只拖满一轮上限。
     private IEnumerator UpdateRoundWatchdog(int gen)
     {
         while (gen == updateGen && updateInflight)
@@ -1626,37 +1597,11 @@ public partial class Main
                 FinishUpdateRound(gen);
                 yield break;
             }
-            // 提前判定只许在已确认有新版时用：先回的源报旧版
-            // （CDN/后端缓存）就提前判「已是最新」会漏报后到
-            // 源的新版；没查到新版必须等全部源回来或硬超时
-            // 提前判定还须 best 带合法 sha256：服务器旧版
-            // /api/version 可能先回新版但无哈希，此时等镜像源
-            // （version-unity.json 带哈希）同版本数据到达，
-            // 否则应用内下载会被无哈希拒绝。无哈希源最终仍可
-            // 在全部回来/6 秒硬上限时定案（只许手动下载）。
-            bool foundNewer = updateBestData != null
-                && IsNewerVersion(ParseUpdateTag(updateBestData))
-                && UpdateHashScore(updateBestData) > 0;
-            bool serverReady = foundNewer
-                && updateServerValidAt >= 0f
-                && now - updateServerValidAt >= UpdateServerGrace;
-            bool mirrorReady = foundNewer
-                && elapsed >= UpdateEarlyDecideAfter
-                && updateFirstValidAt >= 0f
-                && now - updateFirstValidAt
-                    >= UpdateEarlyDecideValidAge
-                && updateRespondedSources
-                    >= UpdateEarlyDecideSources;
-            if (serverReady || mirrorReady)
-            {
-                FinishUpdateRound(gen);
-                yield break;
-            }
             yield return null;
         }
     }
 
-    // 本轮判定（全部回来 / 提前判定 / 硬超时共用，幂等）：
+    // 本轮判定（全部回来 / 硬超时共用，幂等）：
     // 先作废 gen 并中止在途请求，再按已有最高版判定；
     // 无合法结果直接报失败（一轮定案，不重试等待）
     private void FinishUpdateRound(int gen)
@@ -2042,9 +1987,6 @@ public partial class Main
         if (data != null && IsValidUpdateTag(ParseUpdateTag(data)))
         {
             NoteServerCandidate(data, sourceIdx);
-            if (sourceIdx < UpdateServerSourceCount
-                && updateServerValidAt < 0f)
-                updateServerValidAt = Time.realtimeSinceStartup;
             string tag = ParseUpdateTag(data);
             int cmp = updateBestData == null ? 1
                 : CompareVersions(tag, ParseUpdateTag(updateBestData));
@@ -2059,8 +2001,6 @@ public partial class Main
                         && sourceIdx < updateBestSourceIdx)));
             if (better)
             {
-                if (updateBestData == null)
-                    updateFirstValidAt = Time.realtimeSinceStartup;
                 updateBestData = data;
                 updateBestSourceIdx = sourceIdx;
             }
@@ -2107,7 +2047,7 @@ public partial class Main
     }
 
     // 更新源下发的链接规范化 + 白名单校验。相对直链
-    // （/download/V1.6/YiQiLaiGuanDan.apk 或 download/...）
+    // （/download/V1.6/YiQiLaiGuanDan-V1.6.apk 或 download/...）
     // 按 Hayden 服务器域名补全为绝对 URL；协议相对
     // （//host/...）补 https。校验不过返回 ""，调用方退回
     // 拼装地址/兜底地址。
@@ -2223,11 +2163,16 @@ public partial class Main
             string dlBase = "https://github.com/qianboss1337/" +
                 "guan-dan-unity/releases/download/" + tag + "/";
             updateApkUrl = NormalizeUpdateUrl(data.apk);
+            // 备用拼法带版本号：后台/GitHub 包名已统一
+            // YiQiLaiGuanDan-V<版本>.apk/.ipa，无版本号
+            // 旧名已不存在，拼了必 404
             if (updateApkUrl == "")
-                updateApkUrl = dlBase + "YiQiLaiGuanDan.apk";
+                updateApkUrl = dlBase + "YiQiLaiGuanDan-"
+                    + tag + ".apk";
             updateIpaUrl = NormalizeUpdateUrl(data.ipa);
             if (updateIpaUrl == "")
-                updateIpaUrl = dlBase + "YiQiLaiGuanDan.ipa";
+                updateIpaUrl = dlBase + "YiQiLaiGuanDan-"
+                    + tag + ".ipa";
             updateApkSha256 = NormalizeSha256(data.apk_sha256);
             updateIpaSha256 = NormalizeSha256(data.ipa_sha256);
             updateStatus = "newer";
@@ -2302,7 +2247,12 @@ public partial class Main
     // sha256；version-unity.json 与 /api/version 发布时都
     // 必须带 apk_sha256/ipa_sha256，缺失时只许手动下载）。
     // 校验不过的包一律删除，不复用坏缓存。
-    private bool ValidateUpdatePackage(string path)
+    // 同步校验本体只许在后台线程跑（见下方协程包装）：
+    // 50-64MB 包 sha256 主线程同步算会冻帧数百毫秒。
+    // expected 在主线程先取好传入，线程内不碰 Unity API
+    // 与可变字段。
+    private static bool ValidateUpdatePackageSync(string path,
+        string expected)
     {
         try
         {
@@ -2318,7 +2268,6 @@ public partial class Main
                     || magic[2] != 3 || magic[3] != 4)
                     return false;
             }
-            string expected = UpdateExpectedSha256();
             if (string.IsNullOrEmpty(expected)) return false;
             {
                 using (var fs = System.IO.File.OpenRead(path))
@@ -2334,6 +2283,27 @@ public partial class Main
             return true;
         }
         catch (Exception) { return false; }
+    }
+
+    // 校验协程包装：后台线程算 sha256，主线程逐帧轮询，
+    // 结果经回调带回。Task.Run 本文件已有同款用法（运行
+    // 日志 gzip），不引入新 AOT 类型；网页版无线程且不走
+    // 应用内下载，同步兜底防轮询永等。
+    private IEnumerator ValidateUpdatePackageRoutine(
+        string path, Action<bool> done)
+    {
+        string expected = UpdateExpectedSha256();
+#if UNITY_WEBGL && !UNITY_EDITOR
+        done(ValidateUpdatePackageSync(path, expected));
+        yield break;
+#else
+        bool result = false;
+        var task = System.Threading.Tasks.Task.Run(
+            () => { result = ValidateUpdatePackageSync(
+                path, expected); });
+        while (!task.IsCompleted) yield return null;
+        done(!task.IsFaulted && result);
+#endif
     }
 
     private static void DeleteUpdatePackage(string path)
@@ -2603,9 +2573,11 @@ public partial class Main
         return true;
     }
 
+    private bool updateValidating; // 缓存包校验中防重复点
+
     private void StartUpdateDownload()
     {
-        if (updateDownloading) return;
+        if (updateDownloading || updateValidating) return;
         if (IsWebExtras())
         {
             // 网页版降级：无文件续传，刷新页面即最新版
@@ -2625,43 +2597,63 @@ public partial class Main
         }
         updateDlCancel = false;
         string path = UpdatePackagePath();
-        // 已下好的包校验通过才复用；坏包删掉重新下，不复用
-        if (System.IO.File.Exists(path))
+        // 缓存包校验走后台线程协程（sha256 不冻主线程），
+        // 校验完再决定复用/转正/重新下载
+        updateValidating = true;
+        StartCoroutine(StartUpdateDownloadRoutine(path));
+    }
+
+    private IEnumerator StartUpdateDownloadRoutine(string path)
+    {
+        try
         {
-            if (ValidateUpdatePackage(path))
+            // 已下好的包校验通过才复用；坏包删掉重新下
+            if (System.IO.File.Exists(path))
             {
-                FinishUpdateDownload(path);
-                return;
-            }
-            DeleteUpdatePackage(path);
-        }
-        // 上次已下完但没来得及转正的 .part：元数据版本一致
-        // 且长度等于总大小、校验通过，直接转正不重下
-        long metaTotal;
-        string metaEtag, metaHost;
-        long partLen = UpdateResumeOffset(path, out metaTotal,
-            out metaEtag, out metaHost);
-        if (partLen > 0 && metaTotal > 0 && partLen == metaTotal)
-        {
-            if (ValidateUpdatePackage(UpdatePartPath(path)))
-            {
-                if (MoveUpdatePartToFinal(path))
+                bool cachedOk = false;
+                yield return ValidateUpdatePackageRoutine(path,
+                    ok => cachedOk = ok);
+                if (cachedOk)
                 {
                     FinishUpdateDownload(path);
-                    return;
+                    yield break;
                 }
+                DeleteUpdatePackage(path);
             }
-            else DiscardUpdatePart(path); // 完整但校验失败，重下
+            // 上次已下完但没来得及转正的 .part：元数据版本
+            // 一致且长度等于总大小、校验通过，直接转正
+            long metaTotal;
+            string metaEtag, metaHost;
+            long partLen = UpdateResumeOffset(path,
+                out metaTotal, out metaEtag, out metaHost);
+            if (partLen > 0 && metaTotal > 0
+                && partLen == metaTotal)
+            {
+                bool partOk = false;
+                yield return ValidateUpdatePackageRoutine(
+                    UpdatePartPath(path), ok => partOk = ok);
+                if (partOk)
+                {
+                    if (MoveUpdatePartToFinal(path))
+                    {
+                        FinishUpdateDownload(path);
+                        yield break;
+                    }
+                }
+                else DiscardUpdatePart(path); // 校验失败重下
+            }
+            string primary = Application.platform ==
+                RuntimePlatform.Android
+                ? updateApkUrl : updateIpaUrl;
+            if (string.IsNullOrEmpty(primary))
+            {
+                updateDlStatus = "没有直达下载地址，请用手动下载";
+                BuildUpdatePrompt();
+                yield break;
+            }
+            StartCoroutine(UpdateDownloadRoutine(primary, path));
         }
-        string primary = Application.platform ==
-            RuntimePlatform.Android ? updateApkUrl : updateIpaUrl;
-        if (string.IsNullOrEmpty(primary))
-        {
-            updateDlStatus = "没有直达下载地址，请用手动下载";
-            BuildUpdatePrompt();
-            return;
-        }
-        StartCoroutine(UpdateDownloadRoutine(primary, path));
+        finally { updateValidating = false; }
     }
 
     private bool MoveUpdatePartToFinal(string path)
@@ -3137,7 +3129,13 @@ public partial class Main
                     complete = true; // 无总大小信息，以请求成功为准
                 if (complete)
                 {
-                    if (ValidateUpdatePackage(partPath)
+                    // sha256 后台线程算，主线程不冻帧
+                    updateDlStatus = "正在校验更新包…";
+                    RefreshUpdateDownloadUi();
+                    bool partOk = false;
+                    yield return ValidateUpdatePackageRoutine(
+                        partPath, ok2 => partOk = ok2);
+                    if (partOk
                         && MoveUpdatePartToFinal(path))
                     {
                         ok = true;
@@ -3326,12 +3324,8 @@ public partial class Main
     // 头，只发 Hayden 服务器双源（源序同查更新：IP 明文
     // 例外在名单内时 IP 第一、域名兜底，反之域名第一）。
     // FrameLogEnabled 关（正式版）时设置行隐藏、这里短路。
-// iOS 分享文件走 AOT 桥 AotNative.ShareFile（同震动）
-#if UNITY_WEBGL && !UNITY_EDITOR
-    [DllImport("__Internal")]
-    private static extern void YiQiLaiGuanDanDownloadText(
-        string filename, string text);
-#endif
+// iOS 分享文件走 AOT 桥 AotNative.ShareFile（同震动）；
+// 网页导出走 AotNative.DownloadText（extern 在 Boot）
 
     private static string RunLogFileName()
     {
@@ -3346,7 +3340,7 @@ public partial class Main
         RunLog(LOG_SAVE, "导出运行日志 " + name);
         string text = BuildRunLogText();
 #if UNITY_WEBGL && !UNITY_EDITOR
-        YiQiLaiGuanDanDownloadText(name, text);
+        AotNative.DownloadText(name, text);
         ShowToast("运行日志已导出 " + name
             + "，在浏览器下载里找");
 #else
@@ -3570,6 +3564,9 @@ public partial class Main
     // 直接去下载；其余立即手动开查（接管正在跑的自动轮次）
     public void CheckUpdateManual()
     {
+        // 手动检查整包时顺带查热更（绕过节流，防重入
+        // 在 HotfixCheckTrigger 内；下载完胶囊提示重启）
+        HotfixCheckTrigger(2);
         if (updateStatus == "newer" && IsNewerVersion(updateTag))
         {
             // 弹更新弹窗选下载方式（应用内下载/手动下载），
@@ -4172,7 +4169,9 @@ public partial class Main
     private CanvasGroup extrasPageGroup;
     private string extrasPageKind = "";
     private float extrasOverlayT;
+    private float extrasAppliedAlpha = 1f; // 上帧已写 alpha
     private bool extrasOverlayClosing;
+    private float extrasCloseScale = 1f; // 关闭冻结缩放
     private float changelogScroll;
     private float licensesScroll;
     private RectTransform extrasPageContentRt;
@@ -4200,9 +4199,26 @@ public partial class Main
 
     private void OpenExtrasPage(string kind)
     {
+        // 设置/规则关闭中被程序打开本页：先收尾藏净，
+        // 不让它停在半透明残影（其 Update 只在 overlay
+        // 为设置/规则时推进，改名后永不收尾）
+        if (overlayClosing)
+            FinishCloseOverlay();
+        // 关一半再开同页：t 连续反向，不重置 alpha
+        bool reopenSame = overlay == kind
+            && extrasOverlayClosing;
         overlay = kind;
-        extrasOverlayT = OverlayOpenFrom;
+        if (!reopenSame)
+            extrasOverlayT = OverlayOpenFrom;
+        else
+            // 同帧关闭又重开：关闭已藏文字而 t/applied
+            // 仍为 1，Apply 早退永不写回（同 Main 处）；
+            // 清标记强制全量写回 alpha+射线
+            extrasAppliedAlpha = -1f;
         extrasOverlayClosing = false;
+        LogOverlayAnimEdge(kind, "打开开始", extrasOverlayT,
+            activeExtrasChunkGroups != null
+                ? activeExtrasChunkGroups.Count : 0);
         if (kind == "changelog") changelogScroll = 0f;
         else licensesScroll = 0f;
         long openT = FrameLogEnabled ? NowTick() : 0;
@@ -4214,6 +4230,7 @@ public partial class Main
         // BuildExtrasPage 走缓存命中整页淡入秒出
         if (!AdoptExtrasPrebuild(kind))
             BuildExtrasPage(true);
+        if (reopenSame) ApplyExtrasPageAnim();
         if (FrameLogEnabled)
         {
             LogOverlayVisual(kind,
@@ -4494,6 +4511,16 @@ public partial class Main
         }
         if (extrasOverlayClosing) return;
         extrasOverlayClosing = true; // t 连续递减，不跳变
+        extrasCloseScale = extrasPageRoot != null
+            ? extrasPageRoot.transform.localScale.x : 1f;
+        // 四页关闭先藏文字只淡面板（Hayden 拍板 v16
+        // 更新日志、v17 推广四页）：同帧写文字块
+        // alpha 0，不等下一帧 Update
+        ApplyExtrasPageAnim();
+        LogOverlayAnimEdge(extrasPageKind, "关闭开始",
+            extrasOverlayT,
+            activeExtrasChunkGroups != null
+                ? activeExtrasChunkGroups.Count : 0);
     }
 
     private Transform BeginExtrasPage(string kind)
@@ -4522,31 +4549,54 @@ public partial class Main
     private void ApplyExtrasPageAnim()
     {
         if (!extrasOverlayClosing && extrasOverlayT >= 1f
+            && extrasAppliedAlpha >= 1f
             && extrasPageRoot != null
             && extrasPageRoot.transform.localScale.x == 1f)
-            return; // 终态同值不写，免标脏
+            return; // 终态同值不写，免标脏（alpha 未写满
+                    // 1 时先补最后一笔，见 Main 同处注释）
         if (extrasPageDim != null)
         {
             float f = OverlayFade(extrasOverlayT);
             // 日志/许可透明玻璃：遮罩与更新弹窗同 GlassDimAlpha
             float dimA = GlassDimAlpha;
-            extrasPageDim.color = new Color(0f, 0f, 0f, dimA * f);
+            var dimColor = new Color(0f, 0f, 0f, dimA * f);
+            if (extrasPageDim.color != dimColor)
+                extrasPageDim.color = dimColor;
         }
         if (extrasPageRoot == null) return;
         float sc = OverlayScaleNow(extrasOverlayT,
-            extrasOverlayClosing);
-        extrasPageRoot.transform.localScale =
-            new Vector3(sc, sc, 1f);
-        if (extrasPageGroup != null)
+            extrasOverlayClosing, extrasCloseScale);
+        extrasAppliedAlpha = ExtrasAlphaNow();
+        if (extrasPageRoot.transform.localScale.x != sc)
+            extrasPageRoot.transform.localScale =
+                new Vector3(sc, sc, 1f);
+        if (extrasPageGroup != null
+            && extrasPageGroup.alpha != ExtrasAlphaNow())
             extrasPageGroup.alpha = ExtrasAlphaNow();
         // 分块子画布不继承父级 alpha，逐块同步；
         // 离屏构建期内容块保持 alpha 0
         if (extrasPendingOffscreen && extrasPageSteps != null)
             ApplyOffscreenChunks(activeExtrasChunkGroups,
                 extrasSkeletonChunks, ExtrasAlphaNow());
+        else if (extrasOverlayClosing)
+            // 四页关闭先藏文字只淡面板（Hayden 拍板
+            // v16 更新日志、v17 推广四页）：第 0 块是
+            // 玻璃面板骨架照常淡出，其余文字/标题/
+            // 按钮块 alpha 直接 0，字体拖影不再呈现。
+            // 只写 alpha 不关画布，不触发重排/图集；
+            // 关一半再开 closing 置 false 后逐块写回
+            // 全 alpha，文字自动恢复；隐藏终态
+            // SetOverlayCacheVisible 全块 alpha 归零。
+            SetClosingChunkAlpha(activeExtrasChunkGroups,
+                ExtrasAlphaNow());
         else
+        {
             SetChunkGroupsAlpha(activeExtrasChunkGroups,
                 ExtrasAlphaNow());
+            // 关闭时关掉的文字块射线重开/打开时恢复
+            SetChunkGroupsRaycast(activeExtrasChunkGroups,
+                true);
+        }
     }
 
     private void UpdateExtrasPage(float dt)
@@ -4587,8 +4637,12 @@ public partial class Main
         if (extrasOverlayClosing)
         {
             extrasOverlayT -= adt / OverlayCloseDur;
-            if (extrasOverlayT <= 0f)
+            if (extrasOverlayT <= OverlayCloseCutT) // 截尾
             {
+                LogOverlayAnimEdge(extrasPageKind, "关闭结束",
+                    extrasOverlayT,
+                    activeExtrasChunkGroups != null
+                        ? activeExtrasChunkGroups.Count : 0);
                 overlay = "";
                 extrasPageKind = "";
                 extrasPageRoot = null;
@@ -4608,6 +4662,11 @@ public partial class Main
                 extrasOverlayT + adt / OverlayOpenDur);
         }
         ApplyExtrasPageAnim();
+        if (extrasOverlayClosing || extrasOverlayT < 1f)
+            LogOverlayAnimFrame(extrasPageKind, dt,
+                extrasOverlayT, extrasOverlayClosing,
+                extrasPageGroup, activeExtrasChunkGroups,
+                extrasPageDim, extrasPageRoot);
     }
 
     // 滚动区：默认视口铺满面板内侧（面板内任意处可拖，照 Godot
@@ -4797,7 +4856,15 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.9", Current = true,
+            Version = "V1.9.1", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "修复已知问题和多项性能改进" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.9", Current = false,
             Items = new[]
             {
                 new[] { "•", "新增热更新" },
@@ -5034,8 +5101,10 @@ public partial class Main
                 float itemW = MeasureText(item[1], itemFont);
                 if (itemW > pw - 95f)
                     itemFont *= (pw - 95f) / itemW;
-                GlassText(ContentLabelLeft(ctx, item[1], itemFont,
-                    bodyC, px + 57f, itemY));
+                // 正文裸文字与规则/设置/许可统一（Hayden 拍板
+                // 去描边阴影，淡入时描边先显显得更粗更黑）
+                ContentLabelLeft(ctx, item[1], itemFont,
+                    bodyC, px + 57f, itemY);
                 itemY += 34f;
                 if (++itemInChunk >= 2)
                 {
@@ -5782,15 +5851,6 @@ public partial class Main
             foreach (var b in homeTopRoot
                 .GetComponentsInChildren<Button>(true))
                 homeBtns.Add(b);
-    }
-
-    // 点按落点是否在首页按钮上：漂浮牌射线过滤按落点判断，
-    // 落在按钮上穿透给按钮，落在牌面其余部分照常拖动。
-    // 原先整张牌与按钮矩形重叠就关射线，模式卡面积大，
-    // 压在上面的牌整张拖不了。
-    public bool HomeBtnContains(Vector2 screenPos)
-    {
-        return HomeBtnAt(screenPos) != null;
     }
 
     // 落点下的首页按钮（后登记的在上层，取最后一个命中）：

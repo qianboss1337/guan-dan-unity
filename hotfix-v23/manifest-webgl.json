@@ -1,0 +1,16 @@
+{
+ "version": 23,
+ "appVersion": "V1.9.1",
+ "files": [
+  {
+   "name": "HotUpdate",
+   "file": "HotUpdate-webgl.dll.bytes",
+   "kind": "dll",
+   "sha256": "654cd0b6aea096419d6c44122c6dd01598fdc3559c60e0af86541f81f0ff4450",
+   "size": 678400
+  }
+ ],
+ "platform": "webgl",
+ "keyId": "hotfix-2026-1",
+ "sig": "g0DWzBcpXCvHKkbUBW9gIlYGfLxRoYikEdXTbluArFHMGSHSougpIKnzDR17Smha8VxGUGOalWwUisVN2jeyhQ=="
+}

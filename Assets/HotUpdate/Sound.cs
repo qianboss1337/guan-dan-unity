@@ -38,9 +38,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
-#if (UNITY_IOS || UNITY_WEBGL) && !UNITY_EDITOR
-using System.Runtime.InteropServices;
-#endif
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -78,17 +75,15 @@ public class GuandanSound : MonoBehaviour
     bool _webglBgmNeedsResume;
     float _webglWatchdogAt; // Update 看门狗节流（realtime）
 
-#if UNITY_WEBGL && !UNITY_EDITOR
-    // Assets/Plugins/WebGL/CopyText.jslib：resume AudioContext
-    // 并挂 visibilitychange/pageshow/focus/手势监听。
-    [DllImport("__Internal")]
-    static extern void YiQiLaiGuanDanResumeAudio();
-    // document.hidden（1=页面在后台）。不要用 Application.isFocused
-    // 判前后台：iOS Safari 网页版 canvas 没拿到焦点时它长期为
-    // false，第三版拿它当硬门槛导致恢复路径全被挡死、直接无声。
-    [DllImport("__Internal")]
-    static extern int YiQiLaiGuanDanIsHidden();
-#endif
+    // 网页音频恢复/前后台经 AOT 桥 AotNative.ResumeAudio/
+    // IsHidden（extern 在 Boot，热更代码里不许
+    // DllImport）。ResumeAudio：resume AudioContext 并挂
+    // visibilitychange/pageshow/focus/手势监听
+    // （CopyText.jslib）。IsHidden=document.hidden
+    // （1=页面在后台）。不要用 Application.isFocused 判
+    // 前后台：iOS Safari 网页版 canvas 没拿到焦点时它
+    // 长期为 false，第三版拿它当硬门槛导致恢复路径全
+    // 被挡死、直接无声。
 
     readonly Dictionary<string, AudioClip> _clipCache = new Dictionary<string, AudioClip>();
     readonly Dictionary<string, AudioSource[]> _pools = new Dictionary<string, AudioSource[]>();
@@ -283,7 +278,7 @@ public class GuandanSound : MonoBehaviour
     {
         if (Time.realtimeSinceStartup < _webglWatchdogAt) return;
         _webglWatchdogAt = Time.realtimeSinceStartup + 1f;
-        if (YiQiLaiGuanDanIsHidden() != 0) return; // 还在后台，别偷播
+        if (AotNative.IsHidden() != 0) return; // 还在后台，别偷播
         // 回前台回调若丢了，_appInBackground 会卡 true 挡住一切
         // 恢复路径；页面没 hidden 就是已回前台，纠正它。
         if (_appInBackground)
@@ -294,20 +289,20 @@ public class GuandanSound : MonoBehaviour
         if (AudioListener.pause) AudioListener.pause = false;
         // BGM 关着也要救音效/语音：上下文 interrupted 时顺手 resume
         // （JS 侧 state=running 直接跳过，每秒调用无副作用）。
-        YiQiLaiGuanDanResumeAudio();
+        AotNative.ResumeAudio();
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null) return;
         EnsurePlayers();
         if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
         if (_webglBgmNeedsResume)
         {
             _webglBgmNeedsResume = false;
-            YiQiLaiGuanDanResumeAudio();
+            AotNative.ResumeAudio();
             _bgmPlayer.Stop();
             _bgmPlayer.Play();
         }
         else if (!_bgmPlayer.isPlaying)
         {
-            YiQiLaiGuanDanResumeAudio();
+            AotNative.ResumeAudio();
             _bgmPlayer.Play();
         }
     }
@@ -320,11 +315,11 @@ public class GuandanSound : MonoBehaviour
         // 本方法由点击/Focus 回调触发时页面必然在前台，旧版在
         // isFocused=false 时直接 return 且不 resume 上下文，之后
         // 每次点击都走同一条死路，BGM+音效全哑。
-        if (YiQiLaiGuanDanIsHidden() != 0)
+        if (AotNative.IsHidden() != 0)
         { _webglBgmNeedsResume = true; return; }
         _appInBackground = false;
         if (AudioListener.pause) AudioListener.pause = false;
-        YiQiLaiGuanDanResumeAudio();
+        AotNative.ResumeAudio();
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null)
         {
             _webglBgmNeedsResume = BgmOn; // clip 还没加载完，看门狗补
@@ -418,7 +413,7 @@ public class GuandanSound : MonoBehaviour
             return;
         }
         if (AudioListener.pause) AudioListener.pause = false;
-        YiQiLaiGuanDanResumeAudio(); // 首次手势解锁上下文
+        AotNative.ResumeAudio(); // 首次手势解锁上下文
 #endif
         MaybeStartBgm();
         PreloadVoice();
@@ -633,7 +628,7 @@ public class GuandanSound : MonoBehaviour
         else
         {
             if (AudioListener.pause) AudioListener.pause = false;
-            YiQiLaiGuanDanResumeAudio();
+            AotNative.ResumeAudio();
             MaybeStartBgm();
         }
 #endif
@@ -900,8 +895,6 @@ public class GuandanSound : MonoBehaviour
             _voiceData.Add(new Dictionary<string, object>());
         foreach (var c in chunks) _voiceChunks.Enqueue(c);
     }
-
-    public bool VoiceReady() { return _voiceState == 2; }
 
     /// <summary>播一句人物语音。seat 为座位 0..3，key 为 VoiceData 键
     /// （如 "buchu"、"zha6"、"tonghuashun"）。说话人在入队时按当前

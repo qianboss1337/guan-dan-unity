@@ -24,7 +24,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.9";
+    private const string AppVersion = "V1.9.1";
     private const float DealTotal = 4.90f; // 发牌总长，不可跳过（试玩空间扇形节奏+级牌提示）
     private const float TurnSeconds = 30f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，
@@ -849,6 +849,58 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             + " 状态=" + (done ? "完成" : "继续"));
     }
 
+    // 浮层开/关过渡逐帧日志（2026-12-21 残影定位补）：
+    // dt/t/根 alpha/chunk alpha min-max/遮罩/缩放逐帧
+    // 记录，查 chunk 与根 alpha 是否同步、尾段低 alpha
+    // 停留多久。只在 FrameLogEnabled 时记，过渡期
+    // 每页约 15-30 行。注意：不许在此直接引用
+    // ProfilerRecorder/FrameTimingManager 等未保留的
+    // 引擎类型，v13 红屏即因此（AOT 元数据已裁剪）。
+    private void LogOverlayAnimFrame(string name, float dt,
+        float t, bool closing, CanvasGroup rootGroup,
+        List<CanvasGroup> chunks, Image dim, GameObject root)
+    {
+        if (!FrameLogEnabled) return;
+        float minA = 1f, maxA = 0f;
+        int n = 0;
+        if (chunks != null)
+            foreach (var g in chunks)
+            {
+                if (g == null) continue;
+                n++;
+                if (g.alpha < minA) minA = g.alpha;
+                if (g.alpha > maxA) maxA = g.alpha;
+            }
+        RunLog(LOG_OVERLAY_BUILD, name
+            + (closing ? " 关闭帧" : " 打开帧")
+            + " t=" + F2(t)
+            + " dt=" + F1(dt * 1000f) + "ms"
+            + " frame=" + Time.frameCount
+            + " 根alpha=" + (rootGroup != null
+                ? F2(rootGroup.alpha) : "-")
+            + " chunkAlpha=" + (n > 0
+                ? F2(minA) + "-" + F2(maxA) : "-")
+            + " 块=" + n
+            + " 遮罩=" + (dim != null
+                ? F2(dim.color.a) : "-")
+            + " 缩放=" + (root != null
+                ? F2(root.transform.localScale.x) : "-"));
+    }
+
+    // 浮层开/关起止日志：精确 t+frame+时刻，与逐帧
+    // 日志对齐算实际过渡时长/呈现帧数
+    private void LogOverlayAnimEdge(string name, string edge,
+        float t, int chunks)
+    {
+        if (!FrameLogEnabled) return;
+        RunLog(LOG_OVERLAY_BUILD, name + " " + edge
+            + " t=" + F2(t)
+            + " frame=" + Time.frameCount
+            + " 时刻=" + Time.realtimeSinceStartup
+                .ToString("0.000")
+            + " 块=" + chunks);
+    }
+
     // 浮层首帧可见：打开时登记，willRenderCanvases（重建后、
     // 呈现前）打点，即该浮层第一次进画面那一帧。
     private string pendingVisibleName = "";
@@ -1200,28 +1252,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 s.GcDelta / 1024, s.Post, s.Canvas, s.Render);
         }
         return sb.ToString();
-    }
-
-    private void CopyFrameLog()
-    {
-        if (spikeCount == 0)
-        {
-            ShowToast("还没有尖峰记录，先打一局再复制");
-            return;
-        }
-        string text = BuildFrameLogText();
-#if UNITY_WEBGL && !UNITY_EDITOR
-        YiQiLaiGuanDanCopyText(text);
-        ShowToast("帧时日志已生成 " + spikeCount
-            + " 条，粘贴发回即可");
-#else
-        GUIUtility.systemCopyBuffer = text;
-        if (GUIUtility.systemCopyBuffer == text)
-            ShowToast("帧时日志已复制 " + spikeCount
-                + " 条，粘贴发回即可");
-        else
-            ShowToast("复制失败，再点一次试试");
-#endif
     }
 
 
@@ -1619,7 +1649,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         string text = BuildRunLogText();
 #if UNITY_WEBGL && !UNITY_EDITOR
-        YiQiLaiGuanDanCopyText(text);
+        AotNative.CopyText(text);
         ShowToast("运行日志已生成，粘贴发回即可");
 #else
         GUIUtility.systemCopyBuffer = text;
@@ -1651,7 +1681,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private int firstMarkSeat = -1;
     private float dealT;
     private int dealCountShown = -1;
-    private bool dealHandShown;
     private float tributeT = -1f;
     private float settleDelay = -1f;
     private float countdown = TurnSeconds;
@@ -1885,21 +1914,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Text fxLabel;
     private float fxLabelBaseScale = 1f;
     private float fxT = -1f;
-    private readonly List<RectTransform> dealBacks = new List<RectTransform>();
     // 发牌性能：CanvasGroup 缓存（免每帧 GetComponent）+ 落定标记
     // （落定/未出场的牌不再每帧重算重设，效果时长不变）
-    private readonly List<CanvasGroup> dealBackGroups =
-        new List<CanvasGroup>();
     private readonly List<CanvasGroup> dealMyGroups =
-        new List<CanvasGroup>();
-    private readonly List<CanvasGroup> dealPileGroups =
-        new List<CanvasGroup>();
-    private readonly List<CanvasGroup> dealDeckGroups =
         new List<CanvasGroup>();
     private readonly List<bool> dealMyDone = new List<bool>();
     private readonly List<bool> dealMyPlateau = new List<bool>();
-    private Image dealRingImg;
-    private readonly List<bool> dealPileDone = new List<bool>();
     private GameObject firstMarkRoot;
     private GameObject firstMarkObj;
     private RectTransform firstMarkInner;
@@ -2022,7 +2042,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private readonly List<Image> fxSparkPool = new List<Image>();
     private readonly List<FxPart> fxPartPool = new List<FxPart>();
     private float overlayT = 1f;
+    private float overlayAppliedAlpha = 1f; // 上帧已写 alpha
     private bool overlayClosing;
+    private float overlayCloseScale = 1f; // 关闭冻结缩放
     private GameObject overlayRoot;
     private CanvasGroup overlayGroup;
     private Image overlayDim;
@@ -2175,10 +2197,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform styleHomeNewStatic;
     private readonly List<RectTransform> dealMyCards =
         new List<RectTransform>();
-    private readonly List<RectTransform> dealPiles =
-        new List<RectTransform>();
-    private readonly List<RectTransform> dealDeck =
-        new List<RectTransform>();
     private readonly List<RectTransform> dealFan =
         new List<RectTransform>();
     private readonly List<CanvasGroup> dealFanGroups =
@@ -2203,7 +2221,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // 徽章「剩X张」标签登记：发牌期落牌计数原地改字，
     // 不再每落4张 RefreshStatic 重建四家徽章（周期性卡顿）
     private readonly Text[] badgeCountLabels = new Text[4];
-    private RectTransform dealRing;
     private CanvasGroup dealPillGroup;
     private RectTransform dealLevelPrompt;
     private CanvasGroup dealLevelGroup;
@@ -2522,6 +2539,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void OnApplicationPause(bool paused)
     {
         if (paused) FlushSettingsSave();
+        // 切回前台顺带查热更（防重入+5 分钟节流在
+        // HotfixCheckTrigger 内，冷启动刚查过不重复）
+        else HotfixCheckTrigger(1);
     }
 
     private void OnApplicationQuit()
@@ -2542,7 +2562,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         ApplyOrientation();
         StartCoroutine(ReapplyAfterSplash());
-        StartCoroutine(HotfixCheckRemote());
+        HotfixCheckTrigger(0);
     }
 
     private System.Collections.IEnumerator ReapplyAfterSplash()
@@ -9690,11 +9710,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             lastShakeX = 0f;
             tableRt.anchoredPosition = Vector2.zero;
         }
-        dealBacks.Clear();
         dealFan.Clear();
         dealMyCards.Clear();
-        dealPiles.Clear();
-        dealDeck.Clear();
         // dealBlocker/发牌池保留，下一局复用不重建
         // 首出标记只隐藏不销毁：整件保留到下一局，座位/名字
         // 变化走 TryUpdateFirstMarkInPlace 原地更新，风格/
@@ -9772,7 +9789,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         firstMarkSeat = leader;
         dealT = 0f;
         dealCountShown = -1;
-        dealHandShown = false;
         dealHandReady = false;
         dealHandShownCount = 0;
         phase = "dealing";
@@ -9786,7 +9802,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             tableRt.anchoredPosition = Vector2.zero;
         }
         broadcast = "发牌中…";
-        dealPrevT = 0f;
         BuildDealLayer();
         RefreshTable();
         LanOnStartRound();
@@ -9890,41 +9905,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             return Mathf.Lerp(v2, v3, span <= 0f ? 1f : (t - t2) / span);
         }
         return v3;
-    }
-
-    private static float Kf5(float t, float v0, float v1, float v2,
-        float v3, float v4, float t0, float t1, float t2, float t3,
-        float t4)
-    {
-        if (t <= t0) return v0;
-        if (t <= t1)
-        {
-            float span = t1 - t0;
-            return Mathf.Lerp(v0, v1, span <= 0f ? 1f : (t - t0) / span);
-        }
-        if (t <= t2)
-        {
-            float span = t2 - t1;
-            return Mathf.Lerp(v1, v2, span <= 0f ? 1f : (t - t1) / span);
-        }
-        if (t <= t3)
-        {
-            float span = t3 - t2;
-            return Mathf.Lerp(v2, v3, span <= 0f ? 1f : (t - t2) / span);
-        }
-        if (t <= t4)
-        {
-            float span = t4 - t3;
-            return Mathf.Lerp(v3, v4, span <= 0f ? 1f : (t - t3) / span);
-        }
-        return v4;
-    }
-
-    private static Vector2 Bezier(Vector2 a, Vector2 c, Vector2 b,
-        float t)
-    {
-        float u = 1f - t;
-        return a * (u * u) + c * (2f * u * t) + b * (t * t);
     }
 
     private static float EaseInOut(float t)
@@ -10207,20 +10187,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void BuildDealLayer()
     {
-        dealBacks.Clear();
         dealFan.Clear();
         dealMyCards.Clear();
-        dealPiles.Clear();
-        dealDeck.Clear();
         dealMyGroups.Clear();
-        dealPileGroups.Clear();
-        dealDeckGroups.Clear();
         dealFanGroups.Clear();
         dealFanLifted.Clear();
         dealMyDone.Clear();
         dealMyPlateau.Clear();
-        dealRing = null;
-        dealRingImg = null;
         Vector2 deck = new Vector2(W / 2f, H / 2f - FanUpShift);
         float cw = CardW();
         // 池失效判定：外部 Clear 销毁（假 null）/牌宽变化
@@ -10608,11 +10581,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         for (int seat = 0; seat < 4; seat++)
             counts[seat] = hands[seat].Count;
         HideDealPool(); // 池保留下一局复用，不整层销毁
-        dealBacks.Clear();
         dealFan.Clear();
         dealMyCards.Clear();
-        dealPiles.Clear();
-        dealDeck.Clear();
         // dealBlocker 引用保留（已随池隐藏）：原先在此置空，
         // 下一局 BuildDealLayer 池判定必失效、整池销毁重建
         // 63 张牌，发牌池化等于没做（后续局首帧 46-49ms 主源）
@@ -12624,9 +12594,36 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         SetPeek(false); // 浮层下手牌/操作组不能残留透明隐藏
         settingsScrollY = 0f;
         settingsContentRt = null;
+        // 日志/许可关闭中被程序打开本页：先把 extras 页
+        // 收尾藏净，不让它停在半透明残影（其 Update 只
+        // 在 overlay 为日志/许可时推进，改名后永不收尾）
+        if (extrasOverlayClosing)
+        {
+            extrasOverlayClosing = false;
+            extrasPageKind = "";
+            extrasPageRoot = null;
+            extrasPageGroup = null;
+            extrasPageDim = null;
+            extrasPageContentRt = null;
+            extrasPageContainer = null;
+            HideOverlayCaches();
+        }
+        // 关一半再开同页：t 连续反向，不重置到 0.06
+        // 让 alpha 瞬间归零再淡入（残影跳变）
+        bool reopenSame = overlay == name && overlayClosing;
         overlay = name;
-        overlayT = OverlayOpenFrom; // 首帧微可见，连续淡入
+        if (!reopenSame)
+            overlayT = OverlayOpenFrom; // 首帧微可见，连续淡入
+        else
+            // 同帧关闭又重开：关闭已同帧藏文字（alpha 0）
+            // 而 t/appliedAlpha 仍为 1，Apply 会早退永不
+            // 写回、文字永久不可见。清 applied 标记强制
+            // 下一次 Apply 全量写回 alpha+射线。
+            overlayAppliedAlpha = -1f;
         overlayClosing = false;
+        LogOverlayAnimEdge(name, "打开开始", overlayT,
+            activeOverlayChunkGroups != null
+                ? activeOverlayChunkGroups.Count : 0);
         long openT = FrameLogEnabled ? NowTick() : 0;
         OverlayCache preCache;
         bool cacheHit = (name == "settings" || name == "rules")
@@ -12640,6 +12637,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             && AdoptMainPrebuild(name)))
             BuildOverlay();
         deferOverlayBuild = false;
+        // 重开同页同帧写回文字 alpha（BuildOverlay 待建
+        // 同名早退路径不调 Apply，不补这笔要等下一帧）
+        if (reopenSame) ApplyOverlayAnim();
         if (FrameLogEnabled)
         {
             GameObject container = pendingOverlayContainer;
@@ -12675,10 +12675,24 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         if (overlay == "lan") { LanCloseLobby(); return; }
         if (overlay == "lanReturn") { LanCancelReturnToRoom(); return; }
-        if ((overlay == "settings" || overlay == "rules") &&
-            !overlayClosing)
+        if (overlay == "settings" || overlay == "rules")
         {
-            overlayClosing = true; // t 连续递减，不跳变
+            // 关闭中再点关闭/遮罩不许瞬间 Finish：原落入
+            // FinishCloseOverlay 从 alpha 中途一帧消失，
+            // 与日志/许可的 closing 守卫对齐（残影跳变）
+            if (!overlayClosing)
+            {
+                overlayClosing = true; // t 连续递减，不跳变
+                overlayCloseScale = overlayRoot != null
+                    ? overlayRoot.transform.localScale.x : 1f;
+                // 四页关闭先藏文字只淡面板（v17）：同帧
+                // 写文字块 alpha 0，不等下一帧 Update
+                ApplyOverlayAnim();
+                LogOverlayAnimEdge(overlay, "关闭开始",
+                    overlayT,
+                    activeOverlayChunkGroups != null
+                        ? activeOverlayChunkGroups.Count : 0);
+            }
             return;
         }
         FinishCloseOverlay();
@@ -12757,6 +12771,21 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 if (!visible && group.alpha != 0f)
                     group.alpha = 0f;
             }
+        if (!visible)
+        {
+            // 隐藏终态全复位：根 alpha/遮罩/缩放不留尾值
+            // （原停在 alpha≈0.002、scale≈0.97，靠画布关
+            // 不渲染；任何绕过画布开关的路径都会把尾值
+            // 残影露出来）。重开时 Apply*Anim/交叉过渡在
+            // 同调用栈写回全套，无中间帧。
+            if (cache.Group != null && cache.Group.alpha != 0f)
+                cache.Group.alpha = 0f;
+            if (cache.Dim != null && cache.Dim.color.a != 0f)
+                cache.Dim.color = new Color(0f, 0f, 0f, 0f);
+            if (cache.Root != null
+                && cache.Root.transform.localScale != Vector3.one)
+                cache.Root.transform.localScale = Vector3.one;
+        }
     }
 
     private void HideOverlayCaches(
@@ -12779,6 +12808,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void FinishCloseOverlay()
     {
+        LogOverlayAnimEdge(overlay, "关闭结束", overlayT,
+            activeOverlayChunkGroups != null
+                ? activeOverlayChunkGroups.Count : 0);
         // 内容还没补齐就关闭：取消待建并销毁骨架容器，
         // 不留半成品缓存（下次打开重新分帧构建）
         if (pendingOverlayContainer != null)
@@ -12911,6 +12943,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return go.transform;
     }
 
+    // 分块 alpha 同步：与根 alpha 同帧同值全写，不许
+    // 交错/跳写制造 chunk 间 alpha 不同步（2026-12-21
+    // 运行日志：关闭尖峰脚本段≤0.7ms、重排 0-0.6ms，
+    // 渲染余占 84-96%，瓶颈是透明玻璃全屏混合+缩放
+    // 重绘掉 vsync，不是逐块重建；交错半写省不出
+    // 帧时、反而让半页 alpha 落后一帧成尾巴）。同值
+    // 不写免标脏是唯一保留的守卫。
     private static void SetChunkGroupsAlpha(
         List<CanvasGroup> groups, float alpha)
     {
@@ -12918,6 +12957,44 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         for (int i = 0; i < groups.Count; i++)
             if (groups[i] != null && groups[i].alpha != alpha)
                 groups[i].alpha = alpha; // 同值不写，免标脏重排
+    }
+
+    // 四页关闭先藏文字只淡面板（Hayden 拍板 v16 更新
+    // 日志、v17 推广规则/设置/许可）：四页第 0 块逐页
+    // 核对均为玻璃面板骨架（预建/分帧骨架或同步建框
+    // 首块，设置/规则首块另含透明挡板），照常淡出；
+    // 其余文字/标题/按钮块 alpha 直接 0。只写 alpha
+    // 不关画布，不触发重排/图集；关一半再开 closing
+    // 置 false 后 SetChunkGroupsAlpha 写回全 alpha
+    // 文字自动恢复；隐藏终态全块 alpha 归零复位。
+    private static void SetClosingChunkAlpha(
+        List<CanvasGroup> groups, float alpha)
+    {
+        if (groups == null) return;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            var g = groups[i];
+            if (g == null) continue;
+            float target = i == 0 ? alpha : 0f;
+            if (g.alpha != target) g.alpha = target;
+            // 关闭动画中文字/按钮块已不可见，不许再吃
+            // 点击（盲点触发设置项/关闭钮）；第 0 块
+            // 面板骨架含透明挡板，保留射线挡住遮罩误关，
+            // 遮罩区点击照常走 dim。重开时 Apply 的
+            // 非关闭分支 SetChunkGroupsRaycast 恢复。
+            if (i > 0 && g.blocksRaycasts)
+                g.blocksRaycasts = false;
+        }
+    }
+
+    private static void SetChunkGroupsRaycast(
+        List<CanvasGroup> groups, bool on)
+    {
+        if (groups == null) return;
+        for (int i = 0; i < groups.Count; i++)
+            if (groups[i] != null
+                && groups[i].blocksRaycasts != on)
+                groups[i].blocksRaycasts = on;
     }
 
     // 离屏构建期逐块显隐：骨架块随动画 alpha，内容块
@@ -13012,10 +13089,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void ApplyOverlayAnim()
     {
-        // 开动画已达终态（t=1 且非关闭）：遮罩全暗、缩放 1、
-        // alpha 1 都是新建默认值，不再每帧同值写根画布。
-        // 关闭过程 overlayClosing=true 不跳过；重开 t 从 0 走。
-        if (!overlayClosing && overlayT >= 1f) return;
+        // 开动画已达终态（t=1 且非关闭）且 alpha 已写满
+        // 1：不再每帧同值写根画布。t 刚到 1 的那帧
+        // alpha 还差最后一笔（交错半写时半数块落后一
+        // 帧），必须补写满 1 再早退，否则面板长期停在
+        // 0.96-0.99。关闭过程不跳过；重开 t 从 0 走。
+        if (!overlayClosing && overlayT >= 1f
+            && overlayAppliedAlpha >= 1f) return;
         // 遮罩随弹窗淡入/淡出：开 easeOutCubic，关按 0.22s 进度
         if (overlayDim != null)
         {
@@ -13026,37 +13106,68 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             // 交叉过渡期 ApplyStyleFade 接管（新全量旧清零）
             bool oldOwnsDim = replacedOverlayCache != null
                 && styleFadeT < 0f;
-            overlayDim.color = new Color(0f, 0f, 0f,
+            var dimColor = new Color(0f, 0f, 0f,
                 oldOwnsDim ? 0f : dimA * f);
-            if (oldOwnsDim && replacedOverlayCache.Dim != null)
+            if (overlayDim.color != dimColor)
+                overlayDim.color = dimColor;
+            if (oldOwnsDim && replacedOverlayCache.Dim != null
+                && replacedOverlayCache.Dim.color.a != dimA * f)
                 replacedOverlayCache.Dim.color =
                     new Color(0f, 0f, 0f, dimA * f);
         }
-        float sc = OverlayScaleNow(overlayT, overlayClosing);
+        float sc = OverlayScaleNow(overlayT, overlayClosing,
+            overlayCloseScale);
         float alpha = OverlayAlphaNow();
-        if (overlayRoot != null)
+        overlayAppliedAlpha = alpha;
+        if (overlayRoot != null
+            && overlayRoot.transform.localScale.x != sc)
             overlayRoot.transform.localScale =
                 new Vector3(sc, sc, 1f);
-        if (overlayGroup != null) overlayGroup.alpha = alpha;
+        if (overlayGroup != null
+            && overlayGroup.alpha != alpha)
+            overlayGroup.alpha = alpha;
         // 分块子画布不继承父级 alpha，逐块同步同一值；
         // 离屏构建期内容块保持 alpha 0（见字段注释）
         if (pendingOverlayOffscreen
             && pendingOverlayContainer != null)
             ApplyOffscreenChunks(activeOverlayChunkGroups,
                 pendingSkeletonChunks, alpha);
+        else if (overlayClosing)
+            SetClosingChunkAlpha(activeOverlayChunkGroups,
+                alpha);
         else
+        {
             SetChunkGroupsAlpha(activeOverlayChunkGroups, alpha);
+            // 关闭时关掉的文字块射线在重开/打开时恢复
+            SetChunkGroupsRaycast(activeOverlayChunkGroups,
+                true);
+        }
         // 重建期间留顶的旧面板与新面板同动画，关时一起淡出；
         // 切主题交叉过渡期由 ApplyStyleFade 独占两边 alpha
         if (replacedOverlayCache != null && styleFadeT < 0f)
         {
-            if (replacedOverlayCache.Root != null)
+            // 关闭不缩放：旧页缩放冻结当前值不写（写 sc
+            // 会让交叉过渡中的旧页跳变）；打开期照常同步
+            if (!overlayClosing
+                && replacedOverlayCache.Root != null
+                && replacedOverlayCache.Root.transform
+                    .localScale.x != sc)
                 replacedOverlayCache.Root.transform.localScale =
                     new Vector3(sc, sc, 1f);
-            if (replacedOverlayCache.Group != null)
+            if (replacedOverlayCache.Group != null
+                && replacedOverlayCache.Group.alpha != alpha)
                 replacedOverlayCache.Group.alpha = alpha;
-            SetChunkGroupsAlpha(replacedOverlayCache.ChunkGroups,
-                alpha);
+            // 切主题交叉中关闭：旧页同样先藏文字只淡面板
+            if (overlayClosing)
+                SetClosingChunkAlpha(
+                    replacedOverlayCache.ChunkGroups, alpha);
+            else
+            {
+                SetChunkGroupsAlpha(
+                    replacedOverlayCache.ChunkGroups, alpha);
+                SetChunkGroupsRaycast(
+                    replacedOverlayCache.ChunkGroups, true);
+            }
             // 遮罩已在上方单层处理，不再复制成双层
         }
     }
@@ -13128,7 +13239,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // ApplyOverlayAnim 会早退，过渡独立走这里）
         if (styleFadeT >= 0f)
         {
-            if (replacedOverlayCache == null || overlayClosing
+            if (overlayClosing && replacedOverlayCache != null
+                && (overlay == "settings" || overlay == "rules"))
+            {
+                // 交叉过渡中关闭：不立即停放旧页（两页 alpha
+                // 都是 1、玻璃透明，旧页一帧抽走成断层残
+                // 影）。结束交叉，ApplyOverlayAnim 把新旧两
+                // 页同 alpha/scale 一起淡出（旧遮罩接管单
+                // 层），FinishCloseOverlay 时再停放旧页。
+                styleFadeT = -1f;
+            }
+            else if (replacedOverlayCache == null
                 || (overlay != "settings" && overlay != "rules"))
             {
                 DestroyReplacedOverlay();
@@ -13198,7 +13319,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (overlayClosing)
         {
             overlayT -= adt / OverlayCloseDur;
-            if (overlayT <= 0f) { FinishCloseOverlay(); return; }
+            // 截尾：低 alpha 尾巴不呈现，直接收尾隐藏
+            if (overlayT <= OverlayCloseCutT)
+            { FinishCloseOverlay(); return; }
         }
         else if (!(pendingOverlayOffscreen
             && pendingOverlayContainer != null))
@@ -13206,6 +13329,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             overlayT = Mathf.Min(1f, overlayT + adt / OverlayOpenDur);
         }
         ApplyOverlayAnim();
+        if (overlayClosing || overlayT < 1f)
+            LogOverlayAnimFrame(overlay, dt, overlayT,
+                overlayClosing, overlayGroup,
+                activeOverlayChunkGroups, overlayDim,
+                overlayRoot);
     }
 
     // 弹窗统一变暗遮罩：单层、放大到屏外、建在缩放根之外，
@@ -13622,7 +13750,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             ScrollRt = settingsContentRt,
             LogLabel = settingsLogLabel,
             ChunkGroups = pendingChunkGroups,
-            SyncActions = name == "settings"
+            // 同步构建路径没有 name 局部变量，裸 name 是
+            // MonoBehaviour 的 GameObject 名、恒不等于
+            // "settings"，会把同步委托误登记为 null；
+            // 与另两处登记一致用当前浮层名判定
+            SyncActions = overlay == "settings"
                 ? settingsSyncActions : null,
         };
         pendingChunkGroups = null;
@@ -15306,35 +15438,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             if (!labelsOk) RefreshStatic();
         }
         if (dealT >= DealTotal) FinishDeal();
-    }
-
-    private void UpdateFloatCards(float dt)
-    {
-        for (int i = 0; i < floatCards.Count; i++)
-        {
-            var rt = floatCards[i];
-            if (rt == null) continue;
-            var drag = rt.GetComponent<FloatCardDrag>();
-            if (drag != null && drag.Dragging) continue;
-            Vector2 pos = rt.anchoredPosition + floatVel[i] * dt;
-            Vector2 vel = floatVel[i];
-            float maxX = W / 2f - 44f;
-            float maxY = H / 2f - 52f;
-            if (pos.x < -maxX || pos.x > maxX)
-            {
-                vel.x = -vel.x;
-                pos.x = Mathf.Clamp(pos.x, -maxX, maxX);
-            }
-            if (pos.y < -maxY || pos.y > maxY)
-            {
-                vel.y = -vel.y;
-                pos.y = Mathf.Clamp(pos.y, -maxY, maxY);
-            }
-            floatVel[i] = vel;
-            rt.anchoredPosition = pos;
-            rt.localRotation = Quaternion.Euler(0f, 0f,
-                rt.localEulerAngles.z + vel.x * dt * 0.06f);
-        }
     }
 }
 

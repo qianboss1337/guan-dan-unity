@@ -255,7 +255,7 @@
   var loading = document.getElementById('loading');
   // Build 文件带版本串防缓存混版（旧 index 配新 Build 或反之会
   // Script error）；发新网页版时同步改这个版本号
-  var BUILD_VER = '20261220v19';
+  var BUILD_VER = '20261221v191';
   var RETRY_KEY = 'guandan-load-retry';
   // 重试只换防缓存 v 参数，保留 ?room= 等原参数（邀请链接
   // 加载失败重试后不能丢房间号）
@@ -295,9 +295,12 @@
     frameworkUrl: "Build/WebGL.framework.js.unityweb?v=" + BUILD_VER,
     codeUrl: "Build/WebGL.wasm.unityweb?v=" + BUILD_VER,
     streamingAssetsUrl: "StreamingAssets",
+    // 热更 DLL/清单落 persistentDataPath（IndexedDB）：
+    // 自动同步回浏览器存储，刷新/关页面不丢下载的热更
+    autoSyncPersistentDataPath: true,
     companyName: "qianboss1337",
     productName: "一起来掼蛋",
-    productVersion: "V1.9",
+    productVersion: "V1.9.1",
     matchWebGLToCanvasSize: true,
     devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.5), // 限1.5兼顾画质帧率
     // 拦截 Unity 英文错误弹窗，改中文提示+自动重试

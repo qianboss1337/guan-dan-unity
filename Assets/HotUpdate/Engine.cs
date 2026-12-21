@@ -2164,7 +2164,13 @@ public static class GuandanEngine
             if (s > maxSingle) maxSingle = s;
             // 对子：同点两张，或一张+逢人配（逢人配本身是级牌，
             // 与级牌成对强度 90 已被同点两张覆盖口径内）
-            if ((unseen[r] >= 2 || unseenWild > 0) && s > maxPair)
+            // 逢人配本身是级牌、已计在 unseen[level] 里：
+            // 级牌成对只看 unseen[level]>=2，非级牌才可
+            // 一张+逢人配（原写法级牌只剩一张逢人配也
+            // 误报有对）
+            if ((unseen[r] >= 2
+                    || (r != level && unseenWild > 0))
+                && s > maxPair)
                 maxPair = s;
         }
         if (unseenSmall > 0) maxSingle = Math.Max(maxSingle, 99);
@@ -2174,13 +2180,16 @@ public static class GuandanEngine
         info.MaxUnseenSingle = maxSingle;
         info.MaxUnseenPair = maxPair;
         // 外面可能的最大炸弹：某点未见张数+未见逢人配（逢人配
-        // 可补炸弹），同花顺威力 5.5 只要外面还有成顺可能就
+        // 可补炸弹；但逢人配是级牌、已计在 unseen[level]，
+        // 级牌炸不再加 unseenWild，防重复计数高估外面炸弹），
+        // 同花顺威力 5.5 只要外面还有成顺可能就
         // 保守计入（未见牌 ≥5 张且逢人配/同花未绝），天王炸
         // 需四张王全在外面才可能。
         double biggest = 0.0;
         for (int r = 2; r < 15; r++)
         {
-            int n = Math.Max(0, unseen[r]) + unseenWild;
+            int n = Math.Max(0, unseen[r])
+                + (r == level ? 0 : unseenWild);
             if (n >= 4 && n > biggest) biggest = n;
         }
         int unseenTotal = unseenSmall + unseenBig;
@@ -2808,11 +2817,20 @@ public static class GuandanEngine
 
     // ---------------------------------------------------------------- AI 决策
 
-    // 残局精确算牌（V1.8）：剩余 ≤10 张时递归求最少出完手数
-    // （候选生成+记忆化，节点预算兜底防爆炸）。理牌组数只是
-    // 一种分法，最少手数能发现理牌没分出的两手走完路线。
+    // 残局算牌（V1.8）：剩余 ≤10 张时递归估最少出完手数
+    // （候选生成+记忆化，节点预算兜底防爆炸）。注意不是
+    // 精确最少：候选走 IntactCandidates 不拆炸弹/同花顺/
+    // 天王炸，拆炸能少一手的路线发现不了，结果是上界
+    // （高估难度）；单张剪枝与每层试 24 个候选上限同样
+    // 可能漏最优。截断过的节点不入记忆化（见 exact），
+    // 防把上界当精确值缓存复用。理牌组数只是
+    // 一种分法，此估算能发现理牌没分出的两手走完路线。
+    // exact 全树共享：任一节点截断/剪枝置 false，整棵
+    // 树都不入记忆化（子节点上界会污染父节点 best，
+    // 只看本节点穷尽不够）
     private static int MinTurns(List<ICard> cards, int level,
-        Dictionary<string, int> memo, ref int budget)
+        Dictionary<string, int> memo, ref int budget,
+        ref bool exact)
     {
         if (cards.Count == 0) return 0;
         if (ClassifyI(cards, level) != null) return 1;
@@ -2835,23 +2853,28 @@ public static class GuandanEngine
         int tried = 0;
         foreach (Cand c in cands)
         {
-            if (tried >= 24 || budget <= 0) break;
+            if (tried >= 24 || budget <= 0)
+            { exact = false; break; }
             HashSet<int> used = new HashSet<int>();
             foreach (ICard x in c.Cards) used.Add(x.Id);
             List<ICard> rest = cards.FindAll(x => !used.Contains(x.Id));
             if (c.Cards.Count == 1 && rest.Count > 0
-                && ClassifyI(rest, level) == null) continue;
+                && ClassifyI(rest, level) == null)
+            { exact = false; continue; }
             List<int> restIds = new List<int>();
             foreach (ICard x in rest) restIds.Add(x.Id);
             restIds.Sort();
             string restKey = string.Join(",", restIds);
             if (!triedRest.Add(restKey)) continue;
             tried++;
-            int val = 1 + MinTurns(rest, level, memo, ref budget);
+            int val = 1 + MinTurns(rest, level, memo,
+                ref budget, ref exact);
             if (val < best) best = val;
             if (best <= 2) break;
         }
-        if (budget > 0) memo[key] = best;
+        // 只缓存穷尽节点：截断/剪枝得的上界入缓存会让
+        // 同手牌在别的分支被当精确值，系统性高估
+        if (exact && budget > 0) memo[key] = best;
         return best;
     }
 
@@ -2972,8 +2995,10 @@ public static class GuandanEngine
         if (remaining.Count <= 10)
         {
             int budget = 500;
+            bool exact = true;
             int turns = MinTurns(remaining, level,
-                new Dictionary<string, int>(), ref budget);
+                new Dictionary<string, int>(), ref budget,
+                ref exact);
             if (turns < 9)
                 look += turns * 1500.0 - groups.Count * 300.0;
         }

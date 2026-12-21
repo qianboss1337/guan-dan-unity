@@ -210,7 +210,7 @@ public class GuandanSound : MonoBehaviour
             {
                 Main.RunLog(Main.LOG_AUDIO, "BGM 加载失败 第"
                     + _bgmLoadAttempts + "次");
-                yield return new WaitForSecondsRealtime(2f);
+                yield return new WaitForSeconds(2f);
             }
         }
         if (_bgmClip != null)

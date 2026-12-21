@@ -92,6 +92,11 @@ jobs:
       - name: List APK
         run: ls -lh build/Android/YiQiLaiGuanDan.apk
       - uses: actions/upload-artifact@v4
+        if: inputs.version == 'current'
+        with:
+          name: HotUpdate-android-dll
+          path: Assets/StreamingAssets/HotUpdate.dll.bytes
+      - uses: actions/upload-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
           path: build/Android/YiQiLaiGuanDan.apk

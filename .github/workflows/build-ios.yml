@@ -1,7 +1,8 @@
 name: build-ios
 on:
   push:
-    tags: ['build-v*']
+    branches: [main]
+    paths: ['ci/trigger-ios.txt']
   workflow_dispatch:
 jobs:
   build:

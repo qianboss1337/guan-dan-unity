@@ -1,7 +1,8 @@
 name: build-android
 on:
   push:
-    tags: ['build-v*']
+    branches: [main]
+    paths: ['ci/trigger-android.txt']
   workflow_dispatch:
     inputs:
       arch:

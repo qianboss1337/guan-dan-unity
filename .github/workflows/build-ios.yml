@@ -1,5 +1,7 @@
 name: build-ios
 on:
+  push:
+    tags: ['build-v*']
   workflow_dispatch:
 jobs:
   build:

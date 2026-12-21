@@ -1,5 +1,7 @@
 name: build-android
 on:
+  push:
+    tags: ['build-v*']
   workflow_dispatch:
     inputs:
       arch:
@@ -24,10 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version == 'current' && 'main' || inputs.version }}
+          ref: ${{ (inputs.version == 'current' || inputs.version == '') && 'main' || inputs.version }}
           fetch-depth: 0
       - name: Overlay Android adaptation for old versions
-        if: inputs.version != 'current'
+        if: inputs.version != 'current' && inputs.version != ''
         run: |
           git fetch origin main
           git checkout origin/main -- Assets/Editor/BuildAndroid.cs Assets/Editor/AndroidPostProcess.cs Assets/Editor/iOSPostProcess.cs Packages/manifest.json ci/android-keystore.enc.b64 ci/android-backport.py
@@ -71,13 +73,13 @@ jobs:
           fi
       - uses: buildalon/unity-action@v4
         name: HybridCLR Prepare Android
-        if: inputs.version == 'current'
+        if: inputs.version == 'current' || inputs.version == ''
         with:
           build-target: Android
           log-name: Hybrid-Prepare-Android
           args: -quit -batchmode -nographics -executeMethod HybridBuild.PrepareAndroid
       - uses: actions/upload-artifact@v4
-        if: inputs.version == 'current'
+        if: inputs.version == 'current' || inputs.version == ''
         with:
           name: HotUpdate-android-dll
           path: Assets/StreamingAssets/HotUpdate.dll.bytes
@@ -86,8 +88,8 @@ jobs:
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
-          GUANDAN_VERSION: ${{ inputs.version == 'current' && '1.9.2' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
-          GUANDAN_VERSION_CODE: ${{ inputs.version == 'current' && '192' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
+          GUANDAN_VERSION: ${{ (inputs.version == 'current' || inputs.version == '') && '1.9.2' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
+          GUANDAN_VERSION_CODE: ${{ (inputs.version == 'current' || inputs.version == '') && '192' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:

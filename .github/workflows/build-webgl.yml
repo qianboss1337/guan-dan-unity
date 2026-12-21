@@ -34,6 +34,10 @@ jobs:
           build-target: WebGL
           log-name: Hybrid-Prepare-WebGL
           args: -quit -batchmode -nographics -executeMethod HybridBuild.PrepareWebGL
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HotUpdate-webgl-dll
+          path: Assets/StreamingAssets/HotUpdate.dll.bytes
       - uses: buildalon/unity-action@v4
         name: Build WebGL
         with:
@@ -51,10 +55,6 @@ jobs:
           base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-512.png.b64 > build/WebGL/icon-512.png
           cp Assets/WebGLTemplates/YiQiLaiGuanDan/manifest.json build/WebGL/
           ls -lh build/WebGL/icon-180.png build/WebGL/icon-192.png build/WebGL/icon-512.png build/WebGL/manifest.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: HotUpdate-webgl-dll
-          path: Assets/StreamingAssets/HotUpdate.dll.bytes
       - uses: actions/upload-artifact@v4
         with:
           name: YiQiLaiGuanDan-webgl

@@ -76,6 +76,11 @@ jobs:
           build-target: Android
           log-name: Hybrid-Prepare-Android
           args: -quit -batchmode -nographics -executeMethod HybridBuild.PrepareAndroid
+      - uses: actions/upload-artifact@v4
+        if: inputs.version == 'current'
+        with:
+          name: HotUpdate-android-dll
+          path: Assets/StreamingAssets/HotUpdate.dll.bytes
       - uses: buildalon/unity-action@v4
         name: Build Android APK
         env:
@@ -91,11 +96,6 @@ jobs:
           args: -quit -batchmode -nographics -executeMethod BuildAndroid.Build
       - name: List APK
         run: ls -lh build/Android/YiQiLaiGuanDan.apk
-      - uses: actions/upload-artifact@v4
-        if: inputs.version == 'current'
-        with:
-          name: HotUpdate-android-dll
-          path: Assets/StreamingAssets/HotUpdate.dll.bytes
       - uses: actions/upload-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk

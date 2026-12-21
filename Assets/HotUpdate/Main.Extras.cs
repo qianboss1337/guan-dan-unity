@@ -4859,6 +4859,7 @@ public partial class Main
             Version = "V1.9.2", Current = true,
             Items = new[]
             {
+                new[] { "•", "修复热更新验证问题" },
                 new[] { "•", "修复已知问题" },
             },
         },

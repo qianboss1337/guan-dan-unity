@@ -1,5 +1,8 @@
 name: build-webgl
 on:
+  push:
+    branches: [main]
+    paths: ['ci/trigger-webgl.txt']
   workflow_dispatch:
 permissions:
   contents: read

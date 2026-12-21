@@ -1,0 +1,16 @@
+{
+ "version": 24,
+ "appVersion": "V1.9.1",
+ "files": [
+  {
+   "name": "HotUpdate",
+   "file": "HotUpdate-android.dll.bytes",
+   "kind": "dll",
+   "sha256": "ebdb67fa4e6bb1b155d129b885353f3b506aa536f69a12be9d501b0de43086dc",
+   "size": 691200
+  }
+ ],
+ "platform": "android",
+ "keyId": "hotfix-2026-1",
+ "sig": "O4/s1JHccZRGQ4OjyTct2pJnUid2lLhl6bW/h3bOdHeMYswWLYgDiNdYjvg6CrGuvI2ztBmoruJEPP+2ZWlhuQ=="
+}

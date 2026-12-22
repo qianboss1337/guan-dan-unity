@@ -3231,9 +3231,13 @@ public partial class Main
             BuildUpdatePrompt();
         }
 #elif UNITY_IOS && !UNITY_EDITOR
+        // Hayden 2026-12-22：下载完安装包自动弹出系统
+        // 分享页，方便直接导入签名工具；文件同时已在
+        // 「文件」> 我的 iPhone > 一起来掼蛋
         updateDlStatus = "已保存到「文件」> 我的 iPhone > 一起来掼蛋";
         BuildUpdatePrompt();
-        ShowToast("更新包已下载，在「文件」App 里用侧载工具安装");
+        if (AotNative.ShareFile(path) == 0)
+            ShowToast("更新包已下载，在「文件」App 里用侧载工具安装");
 #else
         updateDlStatus = "下载完成";
         BuildUpdatePrompt();
@@ -4860,6 +4864,7 @@ public partial class Main
             Items = new[]
             {
                 new[] { "•", "修复热更新验证问题" },
+                new[] { "•", "苹果版下载完安装包自动弹出分享页" },
                 new[] { "•", "修复已知问题" },
             },
         },

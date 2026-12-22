@@ -1,1 +1,1 @@
-V1.9.2 build trigger
+hotfix v25 build trigger 20261222

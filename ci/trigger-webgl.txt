@@ -1,2 +1,1 @@
-V1.9.2 build trigger
-V1.9.2 webgl BUILD_VER bump
+hotfix v25 build trigger 20261222

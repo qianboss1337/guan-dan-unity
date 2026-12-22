@@ -24,14 +24,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: ${{ inputs.ios_run_id || '50927363956' }}
+          run-id: ${{ inputs.ios_run_id || '51024720376' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: ${{ inputs.android_run_id || '50927363953' }}
+          run-id: ${{ inputs.android_run_id || '51018155007' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: List and rename files
@@ -49,6 +49,7 @@ jobs:
           overwrite_files: true
           body: |
             • 修复热更新验证问题
+            • 苹果版下载完安装包自动弹出分享页
             • 修复已知问题
           files: |
             dist/YiQiLaiGuanDan-V1.9.2.ipa

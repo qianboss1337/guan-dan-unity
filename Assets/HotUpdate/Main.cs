@@ -24,7 +24,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // ------------------------------------------------------------ 常量/配色
     private const float W = 956f;          // pt 宽（全屏基准）
     private const float H = 440f;          // pt 高
-    private const string AppVersion = "V1.9.1";
+    private const string AppVersion = "V1.9.2";
     private const float DealTotal = 4.90f; // 发牌总长，不可跳过（试玩空间扇形节奏+级牌提示）
     private const float TurnSeconds = 30f; // 每回合倒计时
     // 所有弹窗统一：弹窗外画面变暗（单层黑遮罩，置于缩放根之外，

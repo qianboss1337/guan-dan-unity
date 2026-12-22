@@ -3231,9 +3231,13 @@ public partial class Main
             BuildUpdatePrompt();
         }
 #elif UNITY_IOS && !UNITY_EDITOR
+        // Hayden 2026-12-22：下载完安装包自动弹出系统
+        // 分享页，方便直接导入签名工具；文件同时已在
+        // 「文件」> 我的 iPhone > 一起来掼蛋
         updateDlStatus = "已保存到「文件」> 我的 iPhone > 一起来掼蛋";
         BuildUpdatePrompt();
-        ShowToast("更新包已下载，在「文件」App 里用侧载工具安装");
+        if (AotNative.ShareFile(path) == 0)
+            ShowToast("更新包已下载，在「文件」App 里用侧载工具安装");
 #else
         updateDlStatus = "下载完成";
         BuildUpdatePrompt();
@@ -4856,7 +4860,17 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.9.1", Current = true,
+            Version = "V1.9.2", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "修复热更新验证问题" },
+                new[] { "•", "苹果版下载完安装包自动弹出分享页" },
+                new[] { "•", "修复已知问题" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.9.1", Current = false,
             Items = new[]
             {
                 new[] { "•", "修复已知问题和多项性能改进" },
@@ -5524,7 +5538,7 @@ public partial class Main
         // 条目多时（V1.5 起 12 条）压缩行高/字号并加高加宽面板，
         // 否则条目会溢出面板盖住按钮；少条目保持原版式
         bool compact = items.Length > 6;
-        // 非 compact 排版（预览定版）：标题 hy、条目整块居中
+        // 非 compact 排版（预览定版）：标题 hy、条目固定靠左
         // 行距 38、祝福语在末行下方拉开、◆◆◆、按钮，互不重叠。
         // 条目 5~6 条时行距自动收紧，祝福语位置不变。
         float firstItemY = compact ? 96f : 118f;
@@ -5548,8 +5562,10 @@ public partial class Main
             foreach (var it in items)
             {
                 float tw = MeasureText(it[1], itemFont);
-                if (tw > pw - 125f)
-                    itemFont *= (pw - 125f) / tw;
+                // 条目起始写死 pcx-149，文字可用宽到面板右内边距
+                float availW = pw / 2f + 149f - 19f - 36f;
+                if (tw > availW)
+                    itemFont *= availW / tw;
             }
         float px = (W - pw) / 2f;
         float py = (SafeH - ph) / 2f;
@@ -5607,14 +5623,13 @@ public partial class Main
         GlassText(LabelLeft(root, "新版本来啦", 13.5f, bodyC,
             pcx, hy + 25f));
 
-        // 条目整块居中：按最宽一条定块宽，圆点列与文字左对齐，
-        // 不再贴左、右边空一大片（预览定版）
-        float blockW = 0f;
-        foreach (var it in items)
-            blockW = Mathf.Max(blockW,
-                MeasureText(it[1], itemFont));
-        blockW = Mathf.Min(blockW + 19f, pw - 72f);
-        float blockX = pcx - blockW / 2f;
+        // 条目位置固定死、以后都不要变（Hayden 2026-12-22 定规矩）：
+        // 起始与 V1.9 公告对齐——V1.9 最长条目「重新设计并更换了
+        // 经典牌面，选牌更顺手」18 字 ×15.5pt≈279，块宽≈298，
+        // 整块居中时起始=pcx-149。现写死此起始，不随条目长短/
+        // 条数漂移，compact 同样固定（长条目靠缩字号防溢出右边）。
+        // 祝福语、标题、按钮、背景位置同样不动。
+        float blockX = pcx - 149f;
         for (int idx = 0; idx < items.Length; idx++)
         {
             float iy = py + firstItemY + idx * rowH;

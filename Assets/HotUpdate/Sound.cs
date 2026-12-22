@@ -66,6 +66,8 @@ public class GuandanSound : MonoBehaviour
     AudioSource _bgmPlayer;
     AudioClip _bgmClip;
     bool _bgmLoadRequested;
+    int _bgmLoadAttempts;      // LoadBgm 重试计数（上限 5）
+    float _bgmStateLogAt;      // 看门狗 BGM 状态日志节流
     bool _bgmWasPlayingBeforeFocusLoss;
     bool _appInBackground; // 后台状态机，Focus/Pause 重复回调幂等
     // WebGL 专用：切后台后置位，回前台/下一次点击强制重播 BGM。
@@ -192,15 +194,38 @@ public class GuandanSound : MonoBehaviour
 
     IEnumerator LoadBgm()
     {
-        var req = Resources.LoadAsync<AudioClip>("BGM");
-        yield return req;
-        _bgmClip = req.asset as AudioClip;
+        // 失败不再静默：打日志+限次重试。WebGL 下 Resources
+        // 异步加载回来的 clip 可能还没加载音频数据（默认导入
+        // 无 .meta 时 preload 不保证），直接 Play 无声且
+        // isPlaying 照常——显式 LoadAudioData 后再开播。
+        while (_bgmClip == null && _bgmLoadAttempts < 5)
+        {
+            _bgmLoadAttempts++;
+            var req = Resources.LoadAsync<AudioClip>("BGM");
+            yield return req;
+            _bgmClip = req.asset as AudioClip;
+            if (_bgmClip == null && _bgmLoadAttempts >= 3)
+                _bgmClip = Resources.Load<AudioClip>("BGM");
+            if (_bgmClip == null)
+            {
+                Main.RunLog(Main.LOG_AUDIO, "BGM 加载失败 第"
+                    + _bgmLoadAttempts + "次");
+                yield return new WaitForSeconds(2f);
+            }
+        }
         if (_bgmClip != null)
         {
+            _bgmClip.LoadAudioData();
+            Main.RunLog(Main.LOG_AUDIO, "BGM 加载成功 时长="
+                + _bgmClip.length.ToString("0.0") + "s 声道="
+                + _bgmClip.channels + " 采样率=" + _bgmClip.frequency
+                + " 尝试=" + _bgmLoadAttempts);
+            EnsurePlayers();
             _bgmPlayer.clip = _bgmClip;
             MaybeStartBgm();
         }
-        // 缺失则静默降级
+        else Main.RunLog(Main.LOG_AUDIO, "BGM 加载放弃 已重试"
+            + _bgmLoadAttempts + "次");
     }
 
     void Update()
@@ -290,6 +315,20 @@ public class GuandanSound : MonoBehaviour
         // BGM 关着也要救音效/语音：上下文 interrupted 时顺手 resume
         // （JS 侧 state=running 直接跳过，每秒调用无副作用）。
         AotNative.ResumeAudio();
+        // BGM 状态日志（30 秒节流）：无声时一眼定位是开关/
+        // 未解锁/clip 没加载/isPlaying 假播哪一环，不再静默。
+        if (Time.realtimeSinceStartup >= _bgmStateLogAt)
+        {
+            _bgmStateLogAt = Time.realtimeSinceStartup + 30f;
+            Main.RunLog(Main.LOG_AUDIO, "BGM 状态 开=" + BgmOn
+                + " 解锁=" + _gestureUnlocked
+                + " clip=" + (_bgmClip == null ? "空"
+                    : _bgmClip.length.ToString("0.0") + "s")
+                + " 尝试=" + _bgmLoadAttempts
+                + " 在播=" + (_bgmPlayer != null
+                    && _bgmPlayer.isPlaying)
+                + " 音量=" + BgmVol.ToString("0.00"));
+        }
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null) return;
         EnsurePlayers();
         if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;

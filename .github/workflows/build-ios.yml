@@ -1,5 +1,8 @@
 name: build-ios
 on:
+  push:
+    branches: [main]
+    paths: ['ci/trigger-ios.txt']
   workflow_dispatch:
 jobs:
   build:
@@ -23,6 +26,10 @@ jobs:
           build-target: iOS
           log-name: Hybrid-Prepare-iOS
           args: -quit -batchmode -nographics -executeMethod HybridBuild.PrepareiOS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HotUpdate-ios-dll
+          path: Assets/StreamingAssets/HotUpdate.dll.bytes
       - uses: buildalon/unity-action@v4
         name: Build iOS Xcode project
         with:

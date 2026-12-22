@@ -5464,10 +5464,27 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (overlay != "lan") HideRoomPage();
         state = "table";
         homeLayer.gameObject.SetActive(false);
-        // 发牌首帧只激活背景+发牌层：静态段/手牌/操作/
-        // 时钟/气泡整层同帧激活是渲染余 37ms 主源，静态
-        // 段随发牌展开分帧激活（RefreshStaticInner 步进），
-        // 其余落定 RefreshTable 非发牌分支统一激活
+        ArmDealStaticFraming();
+        tableLayer.gameObject.SetActive(true);
+        RefreshTableBg();
+        // 不在此 RefreshTable：两个调用方（StartGame/联机
+        // 开局）紧接着 StartRound，同帧以发牌状态 RefreshTable
+        // 一次即可。原先先按上一局残留状态整表刷一遍（徽章/
+        // 手牌重建）再被发牌状态覆盖，纯浪费在发牌首帧。
+    }
+
+    // 发牌静态层分帧布防：发牌首帧只激活背景+发牌层，
+    // 静态段/手牌/操作/时钟/气泡整层同帧激活是渲染余
+    // 37ms 主源，静态段随发牌展开一帧一段激活
+    // （RefreshStaticInner 步进），其余落定 RefreshTable
+    // 非发牌分支统一激活。首页开局/联机开局经 ShowTable
+    // 布防；重开/下一局/再来一局不经 ShowTable、上一局
+    // 各段还露着，原先 dealStaticStep=-1 全量同帧刷新，
+    // 现 StartRound 统一布防补齐（重复布防全是同值守卫
+    // 空转，不叠开销）
+    private void ArmDealStaticFraming()
+    {
+        if (state != "table") return;
         dealStaticStep = 0;
         foreach (var layer in AllStaticSections())
             if (layer != null)
@@ -5479,12 +5496,6 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         SetActiveIfChanged(actionLayer.gameObject, false);
         SetActiveIfChanged(clockLayer.gameObject, false);
         SetActiveIfChanged(bubbleLayer.gameObject, false);
-        tableLayer.gameObject.SetActive(true);
-        RefreshTableBg();
-        // 不在此 RefreshTable：两个调用方（StartGame/联机
-        // 开局）紧接着 StartRound，同帧以发牌状态 RefreshTable
-        // 一次即可。原先先按上一局残留状态整表刷一遍（徽章/
-        // 手牌重建）再被发牌状态覆盖，纯浪费在发牌首帧。
     }
 
     private void RefreshTableBg()
@@ -9802,6 +9813,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             tableRt.anchoredPosition = Vector2.zero;
         }
         broadcast = "发牌中…";
+        // 重开/下一局补发牌静态层分帧（见
+        // ArmDealStaticFraming）：布防后 RefreshTable
+        // 首帧 dealT=0 一段不刷，展开期一帧一段
+        ArmDealStaticFraming();
         BuildDealLayer();
         RefreshTable();
         LanOnStartRound();
@@ -13235,6 +13250,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void UpdateOverlayAnim(float dt)
     {
+        // 本帧进来时切主题交叉过渡还在走：后景重建整帧
+        // 让路（见下方 styleBehindSteps 门控），过渡收尾
+        // 帧（停放旧页）也不叠后景步，下一帧才开工
+        bool styleTransitionActive = styleFadeT >= 0f;
         // 切主题交叉过渡推进（浮层开动画已终态时
         // ApplyOverlayAnim 会早退，过渡独立走这里）
         if (styleFadeT >= 0f)
@@ -13307,10 +13326,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
         }
         else if (styleBehindSteps != null
-            && extrasPageSteps == null)
+            && extrasPageSteps == null
+            && !styleTransitionActive && styleFadeT < 0f
+            && !overlayClosing && overlayT >= 1f)
         {
-            // 换风格后景分帧：浮层内容优先建完才轮到后景，
-            // 每帧只推一步；日志/许可在建时同样让路
+            // 换风格后景分帧：浮层内容建完、且切主题交叉
+            // 过渡（及开/关动画）全结束才轮到后景，每帧
+            // 只推一步；日志/许可在建时同样让路。原先过渡
+            // 0.32s 内后景步与双页缩放同帧抢帧，是切主题
+            // 掉帧来源之一，后景在遮罩下晚 0.32s 无感。
+            // 关页后 overlayT 复位 1、closing 清零，门控
+            // 自动放行，不会把后景饿死
             if (!styleBehindSteps.MoveNext())
                 styleBehindSteps = null;
         }

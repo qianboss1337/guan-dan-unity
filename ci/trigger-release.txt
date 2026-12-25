@@ -1,1 +1,1 @@
-V1.9.2 repack release ios=51024720376 android=51018155007
+V1.9.3 release ios=51811019677 android=51811019710

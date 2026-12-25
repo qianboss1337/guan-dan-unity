@@ -1,4 +1,4 @@
-name: release-v192
+name: release-v193
 on:
   push:
     branches: [main]
@@ -37,20 +37,20 @@ jobs:
       - name: List and rename files
         run: |
           ls -lh dist
-          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.2.apk
-          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.2.ipa
+          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.3.apk
+          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.3.ipa
           ls -lh dist
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: V1.9.2
-          name: 一起来掼蛋 V1.9.2
+          tag_name: V1.9.3
+          name: 一起来掼蛋 V1.9.3
           make_latest: true
           overwrite_files: true
           body: |
-            • 修复热更新验证问题
-            • 苹果版下载完安装包自动弹出分享页
-            • 修复已知问题
+            • 新增国风启动画面
+            • 优化 AI 出牌逻辑
+            • 流畅度优化，修复已知问题
           files: |
-            dist/YiQiLaiGuanDan-V1.9.2.ipa
-            dist/YiQiLaiGuanDan-V1.9.2.apk
+            dist/YiQiLaiGuanDan-V1.9.3.ipa
+            dist/YiQiLaiGuanDan-V1.9.3.apk

@@ -2221,7 +2221,10 @@ public static class GuandanEngine
         {
             PartnerRemaining = partnerRemaining,
             NextOpponent = nextOpponentRemaining,
-            OpponentMin = 27,
+            // OpponentMin 至少取下家张数：下家剩 1 时领出不送
+            // 单张守卫（LeadFrom 看 OpponentMin）才生效，
+            // 旧写死 27 绕过守卫
+            OpponentMin = nextOpponentRemaining,
             Seat = -1,
             LastSeat = -1,
             PartnerFinished = partnerRemaining == 0,
@@ -2263,7 +2266,9 @@ public static class GuandanEngine
         // 正是此情形）。送单也不拆炸弹，与提示同口径；无不
         // 拆炸弹单张时落到普通领出。
         if (ctx.PartnerRemaining > 0 && ctx.PartnerRemaining <= 2
-            && ctx.NextOpponent != 1)
+            && ctx.NextOpponent != 1
+            && (ctx.PartnerRemaining == 1
+                || ctx.OpponentMin != 1))
         {
             List<Cand> singles = IntactCandidates(
                 cands.FindAll(c => c.Info.Type == "single"),
@@ -2331,6 +2336,39 @@ public static class GuandanEngine
             List<Cand> noSingle = pool.FindAll(
                 c => c.Info.Type != "single");
             if (noSingle.Count > 0) pool = noSingle;
+            else
+            {
+                // 不拆组池只剩单张（如散单+炸弹）：扩到全部
+                // 非单张候选（整组炸弹/拆组对子等），宁可拆
+                // 组/炸也不领小单把剩 1 张的对手送走；拆组
+                // 取张数最少的非炸弹组合（拆炸弹组出对子留
+                // 一对，好过拆三张只剩单张）；实在只有单张
+                // 可选时领最大单张封堵，不领小单
+                List<Cand> expanded = cands.FindAll(
+                    c => c.Info.Type != "single");
+                if (expanded.Count > 0)
+                {
+                    List<Cand> nonBombExp = expanded.FindAll(
+                        c => !c.Info.IsBomb);
+                    if (nonBombExp.Count > 0)
+                    {
+                        int fewest = int.MaxValue;
+                        foreach (Cand c in nonBombExp)
+                            fewest = Math.Min(fewest,
+                                c.Cards.Count);
+                        expanded = nonBombExp.FindAll(
+                            c => c.Cards.Count == fewest);
+                    }
+                    return BestByCost(expanded, grouped, level,
+                        true).Cards;
+                }
+                Cand biggestSingle = pool[0];
+                foreach (Cand c in pool)
+                    if (c.Info.MainRank
+                        > biggestSingle.Info.MainRank)
+                        biggestSingle = c;
+                return biggestSingle.Cards;
+            }
         }
         else if (ctx.OpponentMin == 2)
         {
@@ -2389,6 +2427,49 @@ public static class GuandanEngine
                 return new List<ICard>();
         }
         else cands = intact;
+        // 下家对手剩 1 张、桌面是单张：绝不用最小单张跟
+        // （下家打掉就走完），过牌同样送他打桌面单张。
+        // 封堵口径：不拆组的大单已是级牌/王或记牌确认外面
+        // 管不住用最大单；否则有炸弹用最小炸弹封死（封堵
+        // 候选看全部能管的牌，含拆组拼的炸弹/大单，不受
+        // 不拆组过滤限制，下家走完代价高于拆组）；无炸弹
+        // 用最大单张。桌面已是大王（100，下家管不住）才
+        // 照常。队友正赢也一样封堵，不让下家打掉队友的
+        // 小单走完
+        if (last.Type == "single" && ctx.NextOpponent == 1
+            && last.MainRank < 100)
+        {
+            List<Cand> beatAll = allCands.FindAll(
+                c => CanBeatI(c.Info, last));
+            List<Cand> singles = cands.FindAll(
+                c => c.Info.Type == "single" && !c.Info.IsBomb);
+            List<Cand> singlesAll = beatAll.FindAll(
+                c => c.Info.Type == "single" && !c.Info.IsBomb);
+            List<Cand> bombs = beatAll.FindAll(
+                c => c.Info.IsBomb);
+            Cand biggest = null;
+            foreach (Cand c in singles)
+                if (biggest == null
+                    || c.Info.MainRank > biggest.Info.MainRank)
+                    biggest = c;
+            Cand biggestAll = null;
+            foreach (Cand c in singlesAll)
+                if (biggestAll == null
+                    || c.Info.MainRank
+                        > biggestAll.Info.MainRank)
+                    biggestAll = c;
+            if (biggest != null
+                && (biggest.Info.MainRank >= 90
+                    || (seen != null && seen.Known
+                        && biggest.Info.MainRank
+                            >= seen.MaxUnseenSingle)))
+                return biggest.Cards;
+            if (bombs.Count > 0)
+                return BestByCost(bombs, grouped, level,
+                    false).Cards;
+            if (biggestAll != null) return biggestAll.Cards;
+            return new List<ICard>();
+        }
         if (ctx.PartnerWinning)
         {
             // 队友已走完且其最后一手不大：便宜管上抢先手接风，
@@ -3039,7 +3120,9 @@ public static class GuandanEngine
             // 领出配合：队友剩 3~5 张领小单/小对/小三带二给
             // 队友上牌抢先手（剩 ≤2 的送单走门槛定案）
             if (ctx.PartnerRemaining >= 3 && ctx.PartnerRemaining <= 5
-                && !ctx.PartnerFinished)
+                && !ctx.PartnerFinished
+                && ctx.NextOpponent != 1
+                && ctx.OpponentMin != 1)
             {
                 if ((info.Type == "single" || info.Type == "pair")
                     && info.MainRank <= 11)
@@ -3055,6 +3138,8 @@ public static class GuandanEngine
             // 队友剩 6~8 张也适度领小牌给队友上牌机会
             if (ctx.PartnerRemaining >= 6 && ctx.PartnerRemaining <= 8
                 && !ctx.PartnerFinished
+                && ctx.NextOpponent != 1
+                && ctx.OpponentMin != 1
                 && (info.Type == "single" || info.Type == "pair")
                 && info.MainRank <= 10) adj -= 700.0;
             // 不送对手：对手剩 2 张小对子送走（池已过滤，兜底罚）；
@@ -3068,6 +3153,8 @@ public static class GuandanEngine
                 && info.MainRank <= 11) adj += 1800.0;
             if (ctx.OpponentMin == 6 && info.Type == "pairSeq"
                 && info.MainRank <= 11) adj += 1500.0;
+            if (ctx.OpponentMin == 1 && info.Type == "single")
+                adj += 6000.0; // 兜底罚：池已过滤，防前瞻选回小单
             if (ctx.OpponentMin <= 3 && info.Type == "single"
                 && info.MainRank <= 10 && ctx.PartnerRemaining > 5
                 && !ctx.PartnerFinished) adj += 900.0;
@@ -3192,7 +3279,9 @@ public static class GuandanEngine
             && handI.Count > 1
             && ctx.PartnerRemaining >= 1
             && ctx.PartnerRemaining <= 4
-            && ctx.NextOpponent != 1;
+            && ctx.NextOpponent != 1
+            && (ctx.PartnerRemaining == 1
+                || ctx.OpponentMin != 1);
         if (baseCards.Count == 0 || allCands.Count == 0
             || baseCards.Count >= handI.Count || partnerFeed)
         {
@@ -3239,12 +3328,62 @@ public static class GuandanEngine
         {
             List<Cand> noSingle = pool.FindAll(c => c.Info.Type != "single");
             if (noSingle.Count > 0) pool = noSingle;
+            else
+            {
+                // 与 LeadFrom 同口径：不拆组池只剩单张时扩到
+                // 全部非单张（炸弹/拆组对子，拆组取张数最少
+                // 的非炸弹组合），实在只有单张时只留最大单
+                // 张，防前瞻把门槛结论选回小单送走
+                List<Cand> expanded = FilterLeadCandidates(
+                    allCands, level).FindAll(
+                    c => c.Info.Type != "single");
+                if (expanded.Count > 0)
+                {
+                    List<Cand> nonBombExp = expanded.FindAll(
+                        c => !c.Info.IsBomb);
+                    if (nonBombExp.Count > 0)
+                    {
+                        int fewest = int.MaxValue;
+                        foreach (Cand c in nonBombExp)
+                            fewest = Math.Min(fewest,
+                                c.Cards.Count);
+                        expanded = nonBombExp.FindAll(
+                            c => c.Cards.Count == fewest);
+                    }
+                    pool = expanded;
+                }
+                else if (pool.Count > 0)
+                {
+                    int top = int.MinValue;
+                    foreach (Cand c in pool)
+                        top = Math.Max(top, c.Info.MainRank);
+                    pool = pool.FindAll(
+                        c => c.Info.MainRank == top);
+                }
+            }
         }
         else if (last == null && ctx.OpponentMin == 2)
         {
             List<Cand> noSmallPair = pool.FindAll(c =>
                 !(c.Info.Type == "pair" && c.Info.MainRank < 90));
             if (noSmallPair.Count > 0) pool = noSmallPair;
+        }
+        // 下家剩 1 张跟单张封堵（与 FollowFrom 同口径）：
+        // 前瞻池只留最大单张，防评分把最大单封堵选回最小
+        // 单送走
+        if (last != null && last.Type == "single"
+            && ctx.NextOpponent == 1 && !baseIsBomb)
+        {
+            List<Cand> poolSingles = pool.FindAll(
+                c => c.Info.Type == "single");
+            if (poolSingles.Count > 0)
+            {
+                int top = int.MinValue;
+                foreach (Cand c in poolSingles)
+                    top = Math.Max(top, c.Info.MainRank);
+                pool = poolSingles.FindAll(
+                    c => c.Info.MainRank == top);
+            }
         }
 
         // 同牌型/同 main/同张数只留代价最低，取靠前 16；

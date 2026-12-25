@@ -45,7 +45,7 @@ jobs:
       - name: Stub ProjectSettings for Android SDK check
         run: |
           if [ ! -f ProjectSettings/ProjectSettings.asset ]; then
-            printf '%s\n' '%YAML 1.1' '%TAG !u! tag:unity3d.com,2011:' '--- !u!129 &1' 'PlayerSettings:' '  m_ObjectHideFlags: 0' '  serializedVersion: 26' '  productGUID: 0123456789abcdef0123456789abcdef' '  companyName: qianboss1337' '  productName: YiQiLaiGuanDan' '  AndroidMinSdkVersion: 26' '  AndroidTargetSdkVersion: 0' '  AndroidBundleVersionCode: 192' '  activeInputHandler: 0' > ProjectSettings/ProjectSettings.asset
+            printf '%s\n' '%YAML 1.1' '%TAG !u! tag:unity3d.com,2011:' '--- !u!129 &1' 'PlayerSettings:' '  m_ObjectHideFlags: 0' '  serializedVersion: 26' '  productGUID: 0123456789abcdef0123456789abcdef' '  companyName: qianboss1337' '  productName: YiQiLaiGuanDan' '  AndroidMinSdkVersion: 26' '  AndroidTargetSdkVersion: 0' '  AndroidBundleVersionCode: 193' '  activeInputHandler: 0' > ProjectSettings/ProjectSettings.asset
           fi
           cat ProjectSettings/ProjectSettings.asset
       - uses: buildalon/unity-setup@v3
@@ -89,8 +89,8 @@ jobs:
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
-          GUANDAN_VERSION: ${{ (inputs.version == 'current' || inputs.version == '') && '1.9.2' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
-          GUANDAN_VERSION_CODE: ${{ (inputs.version == 'current' || inputs.version == '') && '192' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
+          GUANDAN_VERSION: ${{ (inputs.version == 'current' || inputs.version == '') && '1.9.3' || (inputs.version == 'V1.0' && '1.0' || (inputs.version == 'V1.1' && '1.1' || '1.2')) }}
+          GUANDAN_VERSION_CODE: ${{ (inputs.version == 'current' || inputs.version == '') && '193' || (inputs.version == 'V1.0' && '100' || (inputs.version == 'V1.1' && '110' || '120')) }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         with:

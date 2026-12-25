@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 26;
+    public const int HotfixCodeVersion = 27;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -426,9 +426,13 @@ public partial class Main
 
     // 热更检查触发（Hayden 2026-12-21 追加：冷启动之外，
     // 切回前台和设置页手动检查也要查）。kind: 0 冷启动
-    // 1 切回前台 2 手动。防重入：查/下载中不重复开；
-    // 节流：非手动两次触发至少间隔 5 分钟（冷启动刚查
-    // 过切后台再回来不重复刷清单），手动绕过节流。
+    // 1 切回前台 2 手动 3 CG 启动门（V1.9.3：启动立即
+    // 查、发现新版等用户点「立即下载」、进度/完成回调
+    // CG 界面，见 Main.Extras.cs 状态机）。防重入：查/
+    // 下载中不重复开；节流：非手动非门两次触发至少
+    // 间隔 5 分钟（冷启动刚查过切后台再回来不重复刷
+    // 清单），手动与门绕过节流。CG 门期间冷启动/切前
+    // 台触发一律让位给门（门即冷启动检查，不双开）。
     private bool hotfixCheckRunning;
     private int hotfixRunningKind = -1; // 在跑的触发类型
     private bool hotfixManualPending; // 手动检查排队等让位
@@ -439,6 +443,12 @@ public partial class Main
     private void HotfixCheckTrigger(int kind)
     {
         if (!HotfixEnabled) return;
+        // CG 启动门未进首页前，冷启动(Start 里 kind 0)与
+        // 切回前台(kind 1)不另开检查：门已在查/等下载/
+        // 下载中，另开会双拉清单甚至双下载同版
+        if ((kind == 0 || kind == 1)
+            && gateStarted && !launchDone)
+            return;
         if (hotfixCheckRunning)
         {
             // 手动检查不被非手动轮次的防重入挡死：排队，
@@ -449,7 +459,7 @@ public partial class Main
             return;
         }
         float now = Time.realtimeSinceStartup;
-        if (kind != 2
+        if (kind != 2 && kind != 3
             && now - hotfixLastCheckAt < HotfixRecheckInterval)
             return;
         hotfixLastCheckAt = now;
@@ -473,53 +483,56 @@ public partial class Main
         }
     }
 
-    // 「已是最新」胶囊显示时机：手动立即弹；冷启动
-    // 等启动动画结束、首页完全显示（无浮层/公告/更新
-    // 弹窗）再弹——此前冷启动约 2.5s 查完就弹，启动
-    // 动画未结束，3 秒收起用户错过（Hayden 2026-12-21
-    // 拍板延迟到首页显示再弹）。独立协程等待，不占
-    // 检查防重入、不挡手动检查；等待期间手动检查已
-    // 触发则放弃，避免双提示。等满 10 分钟放弃。
+    // 「已是最新」胶囊：V1.9.3 起首页胶囊去掉（Hayden
+    // 定版 CG 启动门后冷启动在门内查、切前台静默查，
+    // 都不再弹胶囊/进度条，只记日志）；只有设置页手
+    // 动检查(kind 2)保留原胶囊提示。CG 门(kind 3)的
+    // 结果走 GateOnReady 等回调，不经胶囊。
     private void ShowLatestCapsule(int triggerKind,
         string text)
     {
-        if (triggerKind == 1 || updateShow || updatePending)
+        if (triggerKind != 2 || updateShow || updatePending)
             return;
-        if (triggerKind == 0)
-            StartCoroutine(ShowLatestCapsuleWhenHome(text));
-        else
-            HotfixBarFinish(1f, text, false);
-    }
-
-    private IEnumerator ShowLatestCapsuleWhenHome(
-        string text)
-    {
-        float deadline = Time.realtimeSinceStartup + 600f;
-        while (!launchDone || state != "home"
-            || overlay != "" || announceShow
-            || updateShow || updatePending)
-        {
-            // 手动检查已排队/在跑：让位给手动轮次
-            if (hotfixManualPending
-                || (hotfixCheckRunning
-                    && hotfixRunningKind == 2))
-                yield break;
-            if (Time.realtimeSinceStartup >= deadline)
-                yield break;
-            yield return new WaitForSeconds(0.5f);
-        }
         HotfixBarFinish(1f, text, false);
     }
 
+    // 下载进度分发：CG 门回调门内金色进度条，手动检
+    // 查走首页胶囊，冷启动/切前台静默下载不显示
+    private void HotfixProgress(int triggerKind, float frac)
+    {
+        if (triggerKind == 3)
+            GateOnProgress(frac);
+        else if (triggerKind == 2)
+            HotfixBarSet(frac, "热更新下载中 "
+                + Mathf.RoundToInt(
+                    Mathf.Clamp01(frac) * 100f) + "%");
+    }
+
+    // 下载/落盘失败分发：CG 门显示检查失败+重试+开始
+    // 游戏（不断网锁死），手动检查胶囊提示，自动检
+    // 查只记日志（调用方已记）
+    private void HotfixDownloadFailed(int triggerKind,
+        float frac)
+    {
+        if (triggerKind == 3)
+            GateOnFailed();
+        else if (triggerKind == 2)
+            HotfixBarFinish(frac,
+                "热更新下载失败，下次启动重试");
+    }
+
     // 冷启动延迟到首页空闲再查，不抢启动/发牌帧；切回
-    // 前台等回首页再查（对局中不下载抢帧）；手动立即查。
-    // 下载完提示重启生效，不中途换资源。
+    // 前台等回首页再查（对局中不下载抢帧）；手动与 CG
+    // 启动门立即查（门不等首页，查完才放行开始游戏）。
+    // 下载完提示重启生效，不中途换资源。清单选择/验
+    // 签/下载落盘四种触发共用本函数同一套逻辑，门只
+    // 在发现新版处等用户点下载、结果回调门界面。
     private IEnumerator HotfixCheckRemoteInner(int triggerKind)
     {
         if (!HotfixEnabled) yield break;
         if (triggerKind == 0)
             yield return new WaitForSeconds(6f);
-        if (triggerKind != 2)
+        if (triggerKind != 2 && triggerKind != 3)
         {
             // 等回首页有上限：对局久留不无限占防重入挡
             // 手动检查。手动排队立即让位；等满 10 分钟
@@ -544,9 +557,11 @@ public partial class Main
         }
 
         // 健康确认（H1）：冷启动已到首页空闲，证明本版
-        // 代码真能跑，经桥清 Boot 未确认尝试计数。
-        // 传生效版（清单版，含回滚清单指向旧代码时
-        // 生效版=清单版，与 Boot attemptVersion 对齐）。
+        // 代码真能跑，经桥清 Boot 未确认尝试计数。CG 门
+        // 的健康确认在点开始游戏进首页时打（UpdateExtras
+        // 放行处），不在门内提前打。传生效版（清单版，
+        // 含回滚清单指向旧代码时生效版=清单版，与 Boot
+        // attemptVersion 对齐）。
         if (triggerKind == 0)
             AotNative.MarkHotfixHealthy(
                 hotfixAppliedVersion);
@@ -678,17 +693,21 @@ public partial class Main
         }
         if (root == null)
         {
-            // 没反应最难判断：清单拉不到明确提示一次；
-            // 切回前台的自动检查失败只记日志不打扰
-            // 整包更新弹窗已待弹/在屏时不再叠热更提示，
-            // 双提示同屏只留整包弹窗（失败已记日志）
+            // 清单拉不到：CG 门显示检查失败+重试，同时
+            // 放行开始游戏（断网不锁死）；手动检查明确
+            // 提示一次；冷启动/切前台自动检查只记日志
+            // 不打扰。整包更新弹窗已待弹/在屏时手动也
+            // 不再叠提示，双提示同屏只留整包弹窗。
             if (sawCurrentOrOlder)
             {
                 // 同版/已是最新只是被挡下，不算检查失败
-                ShowLatestCapsule(triggerKind,
+                if (triggerKind == 3) GateOnReady();
+                else ShowLatestCapsule(triggerKind,
                     "当前已是最新版本");
             }
-            else if (triggerKind != 1 && !updateShow
+            else if (triggerKind == 3)
+                GateOnFailed();
+            else if (triggerKind == 2 && !updateShow
                 && !updatePending)
                 ShowToast("热更新检查失败，请检查网络");
             yield break;
@@ -705,16 +724,18 @@ public partial class Main
                     > hotfixAppliedVersion
                     ? " 已下待重启 v"
                         + hotfixDownloadedVersion : ""));
-            // Hayden 2026-12-20 要求：已是最新也要有提示条，
-            // 不然查没查、是不是最新看不出来；但最新提示
-            // 不要进度条，只显示文字胶囊，停留 3 秒收起。
-            // 切回前台自动检查已是最新不弹，免频繁打扰；
-            // 已下待重启时提醒重启（不重复下载同版）。
-            ShowLatestCapsule(triggerKind,
-                hotfixDownloadedVersion
-                    > hotfixAppliedVersion
-                    ? "热更新已下载，重启游戏生效"
-                    : "当前已是最新版本");
+            // 已是最新（含已下载待重启版）：CG 门直接
+            // 放行开始游戏，不再提示下载；手动检查文字
+            // 胶囊提示（不要进度条，停留 3 秒收起，已下
+            // 待重启时提醒重启）；自动检查静默只记日志。
+            if (triggerKind == 3)
+                GateOnReady();
+            else
+                ShowLatestCapsule(triggerKind,
+                    hotfixDownloadedVersion
+                        > hotfixAppliedVersion
+                        ? "热更新已下载，重启游戏生效"
+                        : "当前已是最新版本");
             yield break;
         }
         // 坏版隔离标记（H1）：Boot 隔离过的版本不再
@@ -724,7 +745,10 @@ public partial class Main
         {
             RunLog(LOG_UPDATE, "热更新 v" + version
                 + " 已被隔离，等待更高版本");
-            if (triggerKind == 2)
+            // 坏版隔离版不提示下载：CG 门按无新版放行
+            if (triggerKind == 3)
+                GateOnReady();
+            else if (triggerKind == 2)
                 ShowToast("该热更新版本已被隔离，等待新版本");
             yield break;
         }
@@ -732,7 +756,12 @@ public partial class Main
             ? fv as List<object> : null;
         if (files == null || files.Count == 0 ||
             files.Count > HotfixMaxFiles)
+        {
+            RunLog(LOG_UPDATE, "热更新清单文件表无效 v"
+                + version);
+            if (triggerKind == 3) GateOnFailed();
             yield break;
+        }
 
         string dir = HotfixDir();
         string tmpDir = Path.Combine(dir, "tmp");
@@ -740,7 +769,11 @@ public partial class Main
         {
             Directory.CreateDirectory(tmpDir);
         }
-        catch (Exception) { yield break; }
+        catch (Exception)
+        {
+            if (triggerKind == 3) GateOnFailed();
+            yield break;
+        }
 
         // 进度条：按全部文件总字节算百分比
         long totalBytes = 0;
@@ -751,7 +784,20 @@ public partial class Main
                 totalBytes += GuandanJson.GetInt(f0, "size", 0);
         }
         long doneBytes = 0;
-        HotfixBarShow(0f, "热更新下载中 0%");
+        if (triggerKind == 3)
+        {
+            // CG 门：先弹「发现新资源/约 X MB/立即下载」
+            // 等用户手动点，全程不显示开始游戏；点下后
+            // 才进入下载（校验/落盘与其它触发完全一致）
+            gateDownloadApproved = false;
+            GateOnFound(totalBytes);
+            while (!gateDownloadApproved)
+                yield return null;
+            GateOnProgress(0f);
+        }
+        else if (triggerKind == 2)
+            HotfixBarShow(0f, "热更新下载中 0%");
+        // 冷启动/切前台：静默下载，只记日志不弹胶囊
 
         // 全部下载校验成功才落盘，任一失败整批放弃保旧版。
         // staged 存落盘名：kind=dll 统一改名
@@ -805,10 +851,7 @@ public partial class Main
                             float frac = (doneBytes
                                 + (long)req.downloadedBytes)
                                 / (float)totalBytes;
-                            HotfixBarSet(frac, "热更新下载中 "
-                                + Mathf.RoundToInt(
-                                    Mathf.Clamp01(frac) * 100f)
-                                + "%");
+                            HotfixProgress(triggerKind, frac);
                         }
                         yield return null;
                     }
@@ -827,12 +870,8 @@ public partial class Main
             }
             doneBytes += size;
             if (totalBytes > 0)
-            {
-                float frac = doneBytes / (float)totalBytes;
-                HotfixBarSet(frac, "热更新下载中 "
-                    + Mathf.RoundToInt(
-                        Mathf.Clamp01(frac) * 100f) + "%");
-            }
+                HotfixProgress(triggerKind,
+                    doneBytes / (float)totalBytes);
             if (data == null)
             {
                 RunLog(LOG_UPDATE, "热更新文件校验失败 "
@@ -852,9 +891,8 @@ public partial class Main
         {
             try { Directory.Delete(tmpDir, true); }
             catch (Exception) { }
-            HotfixBarFinish(totalBytes > 0
-                ? doneBytes / (float)totalBytes : 0f,
-                "热更新下载失败，下次启动重试");
+            HotfixDownloadFailed(triggerKind, totalBytes > 0
+                ? doneBytes / (float)totalBytes : 0f);
             yield break;
         }
 
@@ -894,7 +932,7 @@ public partial class Main
         {
             RunLog(LOG_UPDATE, "热更新落盘失败 "
                 + e.GetType().Name);
-            HotfixBarFinish(1f, "热更新下载失败，下次启动重试");
+            HotfixDownloadFailed(triggerKind, 1f);
             yield break;
         }
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -903,7 +941,10 @@ public partial class Main
         // 模板 autoSyncPersistentDataPath 已开做兜底，
         // 这里显式同步拿确认；失败按下载失败提示，
         // 下次启动本地清单版本对不上会重新下载。
-        HotfixBarSet(1f, "热更新同步中…");
+        if (triggerKind == 3)
+            GateOnProgress(1f);
+        else if (triggerKind == 2)
+            HotfixBarSet(1f, "热更新同步中…");
         hotfixSyncDone = false;
         hotfixSyncOk = false;
         bool syncStarted = AotNative.SyncPersistentData();
@@ -914,14 +955,20 @@ public partial class Main
         if (!syncStarted || !hotfixSyncDone || !hotfixSyncOk)
         {
             RunLog(LOG_UPDATE, "热更新同步 IndexedDB 失败");
-            HotfixBarFinish(1f, "热更新下载失败，下次启动重试");
+            HotfixDownloadFailed(triggerKind, 1f);
             yield break;
         }
 #endif
         hotfixDownloadedVersion = version;
         RunLog(LOG_UPDATE, "热更新下载完成 v" + version
             + " 文件=" + staged.Count + " 重启生效");
-        HotfixBarFinish(1f, "热更新已下载 100%，重启游戏生效");
+        // CG 门：只显「更新完成」+「退出游戏」，重启
+        // 后新版生效；手动检查胶囊提示；自动静默记日志
+        if (triggerKind == 3)
+            GateOnDone();
+        else if (triggerKind == 2)
+            HotfixBarFinish(1f,
+                "热更新已下载 100%，重启游戏生效");
     }
 
     // WebGL syncfs 回调（jslib SendMessage 到
@@ -935,7 +982,9 @@ public partial class Main
     }
 
     // ---- 热更新下载进度条（Hayden 2026-12-20 要求）----
-    // 底部居中胶囊：标题百分比 + 轨道填充，双风格跟随设置。
+    // V1.9.3 起只供设置页手动检查（首页胶囊去掉，冷
+    // 启动走 CG 门、切前台静默）。底部居中胶囊：标题
+    // 百分比 + 轨道填充，双风格跟随设置。
     // 确认有新版开始下载时出现进度；已是最新只显示文字
     // 胶囊「当前已是最新版本」、不带进度条（Hayden
     // 2026-12-20 明确）；下完显示 100% 与重启提示停留

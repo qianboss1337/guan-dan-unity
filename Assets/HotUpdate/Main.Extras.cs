@@ -1,5 +1,7 @@
 // 「一起来掼蛋」Unity 版 Main 的扩展部分（partial）：
-//   1) 启动动画 2.3s 不可跳过（照 Godot main.gd _draw_launch / intro_t）
+//   1) CG 启动门（V1.9.3 Hayden 定版）：全屏国风 CG 推镜+
+//      金色标题，启动先查更新、查完无新版才显开始游戏
+//      （状态机见 BuildLaunch 节）；预建在门期间分帧跑完
 //      + 首页入场静态层 alpha/下移 13pt 0.45s easeOutCubic
 //   2) 左上状态栏：时间 / WiFi / 真实电量+充电（照 _draw_status_bar，
 //      电量走 SystemInfo.batteryLevel / batteryStatus，不造假；
@@ -514,6 +516,9 @@ public partial class Main
         EnsureHomeTopButtons();
         BuildLaunch();
         UpdateLaunchVisual();
+        // CG 启动门：启动立即查更新（kind 3），查完无
+        // 新版才显示开始游戏（见门状态机注释）
+        StartGateCheck();
     }
 
     // 每帧调用；返回 true = 启动动画进行中，Main.Update 应直接 return
@@ -539,17 +544,21 @@ public partial class Main
         if (!launchDone)
         {
             launchT += dt;
-            // 启动期把四页浮层全建好藏着（Hayden 16:15
-            // 拍板）：动画期间分帧预建，播完还没建齐就
-            // 停在末帧等，上限多等约六秒（Hayden：进入游戏前全部初始化好）；超时未建齐的
-            // 转首页空闲续建，不无限卡启动
+            // CG 门期间预建照常分帧跑（Hayden：进入游戏
+            // 前全部初始化好）：四页浮层等全建好藏着，
+            // 没建齐开始游戏不显示，上限 LaunchSeconds
+            // +6 秒（同原启动动画超时口径），超时未建齐
+            // 的转首页空闲续建，不无限卡启动
             LaunchPrebuildTick();
-            if (launchT >= LaunchSeconds
-                && (LaunchPrebuildAllDone()
-                    || launchT >= LaunchSeconds + 6f))
+            if (gateEntered && GatePrebuildReady())
             {
                 launchDone = true;
-                RunLog(LOG_BOOT, "启动动画结束 t="
+                // 健康确认（H1）：已进首页证明本版代码真
+                // 能跑，清 Boot 未确认尝试计数（原冷启动
+                // 到首页空闲打，CG 门后改在此处打）
+                AotNative.MarkHotfixHealthy(
+                    hotfixAppliedVersion);
+                RunLog(LOG_BOOT, "CG启动门进入首页 t="
                     + Time.realtimeSinceStartup.ToString("0.0")
                     + " 启动全建(四页/牌桌发牌/局域+在线入口/房间设置/房间结算观战表情)"
                     + (LaunchPrebuildAllDone()
@@ -574,11 +583,11 @@ public partial class Main
             }
             else
             {
-                // 末帧等待期 launchT 超过动画长，视觉钳在
-                // 终态不回跳（UpdateLaunchVisual 全钳制）
+                // 门内（检查/等下载/下载中/等点开始游戏）：
+                // 推镜+标题渐显+状态显隐，首页不露出
                 UpdateLaunchVisual();
                 extrasStatusLayer.gameObject.SetActive(false);
-                return true; // 不可跳过：期间不跑漂浮牌/对局计时
+                return true; // 门未放行：期间不跑漂浮牌/对局计时
             }
         }
         if (homeEnterT < 1f)
@@ -748,10 +757,26 @@ public partial class Main
         return false;
     }
 
-    // ------------------------------------------------------------ 启动动画
-    // 照 _draw_launch：扇形 7 张牌依次展开 + 标题/副标题/版本渐显，
-    // 动画长 2.3s（intro_t），全程不可点按跳过；四页浮层
-    // 预建没建齐时末帧多等，上限 +1s（见 UpdateExtras）。
+    // ------------------------------------------------------------ CG 启动门
+    // V1.9.3（Hayden 定版，预览 v3）：全屏国风 CG 背景
+    // 缓慢推镜 + 金色标题；启动先查更新，检查中只显
+    // 「正在检查更新…」、完全不显示开始游戏；有新版弹
+    // 国风金边透明弹窗「发现新资源/约 X MB/立即下载」
+    // 手动点才下，全程无开始游戏；下载中「正在更新资
+    // 源…」+金色进度条百分比；完成只显「更新完成」+
+    // 「退出游戏」，点退出重启生效（网页刷新页面）；
+    // 查完无新版（含已下载待重启/坏版隔离）才显示开始
+    // 游戏红金按钮，点进首页。无底部白字、无扇形牌。
+    // 检查失败（断网）：弹窗「检查失败」+重试，同时
+    // 显示开始游戏可进，不锁死。开始游戏可点条件=
+    // 查完无新版（或检查失败）且预建完成（或超时上限
+    // LaunchSeconds+6，同原启动动画口径）。
+    // 状态机 gateState：0 检查中 1 发现新版等点下载
+    // 2 下载中 3 更新完成等退出 4 无新版等点开始
+    // 5 检查失败（重试/开始）。检查/验签/下载落盘全
+    // 走 Main.Hotfix.cs kind 3 同一套逻辑，本节只管
+    // 界面与回调。安全区翻转 BuildLaunch 重建界面，
+    // 状态全在字段里不丢。
     private const float LaunchSeconds = 2.3f;
     private float launchT;
     private bool launchDone;
@@ -759,104 +784,392 @@ public partial class Main
     private bool homeEnterSettled;
     private RectTransform homeRtCache;
     private CanvasGroup homeCanvasGroup;
-    private readonly List<RectTransform> launchCards =
-        new List<RectTransform>();
-    private readonly List<CanvasGroup> launchCardAlphas =
-        new List<CanvasGroup>();
-    private Text launchTitleShadow;
-    private Text launchTitle;
-    private Text launchSub;
-    private Text launchVersion;
+    private int gateState;
+    private bool gateStarted;
+    private bool gateEntered;
+    private bool gateDownloadApproved;
+    private long gateSizeBytes;
+    private float gateFrac;
+    private int gateVisualSig = -1;
+    private RectTransform gateBgRt;
+    private Text gateTitleShadow;
+    private Text gateTitle;
+    private Text gateStatusLabel;
+    private readonly List<GameObject> gateDialogObjs =
+        new List<GameObject>();
+    private Text gateDialogTitle;
+    private Text gateDialogSub;
+    private readonly List<GameObject> gateBarObjs =
+        new List<GameObject>();
+    private Image gateBarFill;
+    private Text gatePctLabel;
+    private GameObject gateDownloadBtn;
+    private GameObject gateExitBtn;
+    private GameObject gateRetryBtn;
+    private GameObject gateStartBtn;
 
     public bool LaunchDone { get { return launchDone; } }
     public bool LaunchActive { get { return extrasInited && !launchDone; } }
+
+    private bool GatePrebuildReady()
+    {
+        return LaunchPrebuildAllDone()
+            || launchT >= LaunchSeconds + 6f;
+    }
+
+    private void StartGateCheck()
+    {
+        gateStarted = true;
+        gateEntered = false;
+        gateDownloadApproved = false;
+        gateFrac = 0f;
+        if (!HotfixEnabled)
+        {
+            gateState = 4;
+            ApplyGateVisual();
+            return;
+        }
+        gateState = 0;
+        ApplyGateVisual();
+        RunLog(LOG_BOOT, "CG启动门开始检查更新");
+        HotfixCheckTrigger(3);
+    }
+
+    // ---- Hotfix kind 3 回调（清单/验签/下载在 Hotfix）----
+    private void GateOnFound(long totalBytes)
+    {
+        if (launchDone) return;
+        gateSizeBytes = totalBytes;
+        gateState = 1;
+        RunLog(LOG_BOOT, "CG启动门发现新资源 "
+            + GateSizeText());
+        ApplyGateVisual();
+    }
+
+    private void GateOnProgress(float frac)
+    {
+        if (launchDone) return;
+        gateFrac = Mathf.Clamp01(frac);
+        if (gateState == 1) gateState = 2;
+        ApplyGateVisual();
+    }
+
+    private void GateOnDone()
+    {
+        if (launchDone) return;
+        gateFrac = 1f;
+        gateState = 3;
+        RunLog(LOG_BOOT, "CG启动门更新完成，等退出游戏");
+        ApplyGateVisual();
+    }
+
+    private void GateOnReady()
+    {
+        if (launchDone || gateState == 3) return;
+        gateState = 4;
+        RunLog(LOG_BOOT, "CG启动门无新版，放行开始游戏");
+        ApplyGateVisual();
+    }
+
+    private void GateOnFailed()
+    {
+        if (launchDone || gateState == 3) return;
+        gateState = 5;
+        RunLog(LOG_BOOT, "CG启动门检查失败，可重试或开始游戏");
+        ApplyGateVisual();
+    }
+
+    private string GateSizeText()
+    {
+        double mb = gateSizeBytes / 1048576.0;
+        if (mb >= 0.01)
+            return "约 " + mb.ToString("0.00") + " MB";
+        return "约 " + Mathf.Max(1,
+            Mathf.RoundToInt(gateSizeBytes / 1024f)) + " KB";
+    }
+
+    private void GateDownloadClicked()
+    {
+        if (gateState != 1) return;
+        gateFrac = 0f;
+        gateState = 2;
+        gateDownloadApproved = true;
+        ApplyGateVisual();
+    }
+
+    private void GateRetryClicked()
+    {
+        if (gateState != 5) return;
+        gateDownloadApproved = false;
+        gateFrac = 0f;
+        gateState = 0;
+        ApplyGateVisual();
+        HotfixCheckTrigger(3);
+    }
+
+    private void GateStartClicked()
+    {
+        if (gateState != 4 && gateState != 5) return;
+        if (!GatePrebuildReady()) return;
+        gateEntered = true;
+    }
+
+    private void GateExitClicked()
+    {
+        if (gateState != 3) return;
+        RunLog(LOG_BOOT, "CG启动门点退出游戏，重启生效");
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 网页版刷新页面即新版生效：同址重开（新标签或
+        // 被拦截时同页跳转，见 OpenUrl.jslib）；地址读
+        // 不到退回 Quit，不停在完成页
+        string page = Application.absoluteURL ?? "";
+        if (page != "") AotNative.OpenUrl(page);
+        else Application.Quit();
+#else
+        Application.Quit();
+#endif
+    }
 
     private void BuildLaunch()
     {
         Clear(extrasLaunchLayer);
         extrasLaunchLayer.gameObject.SetActive(true);
-        launchCards.Clear();
-        launchCardAlphas.Clear();
+        gateDialogObjs.Clear();
+        gateBarObjs.Clear();
+        gateVisualSig = -1;
 
-        // 背景 = 本次冷启动随机到的首页背景（照 _draw_home_bg）
-        string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
-        var bgTex = Tex(homeBgs[Mathf.Clamp(homeBgIdx, 0, 2)]);
+        // 全屏 CG 背景（LaunchBg，CI 由 .b64 解出 jpg）；
+        // 放大一圈给缓慢推镜留边，缺图退回首页背景/藏蓝
+        var bgTex = Tex("LaunchBg");
+        if (bgTex == null)
+        {
+            string[] homeBgs = { "HomeBg1", "HomeBg2", "HomeBg4" };
+            bgTex = Tex(homeBgs[Mathf.Clamp(homeBgIdx, 0, 2)]);
+        }
         if (bgTex != null)
-            TexImage(extrasLaunchLayer, bgTex, W / 2f, H / 2f, W, H, true);
+        {
+            var bg = TexImage(extrasLaunchLayer, bgTex,
+                W / 2f, H / 2f, W * 1.10f, H * 1.10f, true);
+            gateBgRt = bg.GetComponent<RectTransform>();
+        }
         else
-            Panel(extrasLaunchLayer, W / 2f, H / 2f, W, H, Navy, false);
-        // 全屏透明遮罩吃掉一切点击（不可跳过），牌/文字本身不吃点击
-        var blocker = Panel(extrasLaunchLayer, W / 2f, H / 2f, W, H,
-            new Color(0f, 0f, 0f, 0f), false, true);
+        {
+            var bgPanel = Panel(extrasLaunchLayer, W / 2f,
+                H / 2f, W, H, Navy, false);
+            gateBgRt = bgPanel.rectTransform;
+        }
+        // 全屏透明遮罩吃掉空白处点击，按钮在其上层
+        var blocker = Panel(extrasLaunchLayer, W / 2f, H / 2f,
+            W, H, new Color(0f, 0f, 0f, 0f), false, true);
         blocker.raycastTarget = true;
 
-        // 经典造型整图（与手牌同一 CardView：J/Q/K 经典双头人物、
-        // 大小王同人物红黑/黑白、数字牌红黑经典）；启动扇形不叠
-        // 级牌/逢人配角标
-        string[] ranks = { "小王", "A", "K", "Q", "J", "10", "大王" };
-        string[] suits = { "", "♠", "♥", "♦", "♣", "♥", "" };
-        float cw = Mathf.Min(86f, W * 0.115f);
-        for (int i = 0; i < 7; i++)
+        // 金色标题（预览：顶部居中，阴影下移 3）
+        gateTitleShadow = Label(extrasLaunchLayer, "一起来掼蛋",
+            42, new Color(0f, 0f, 0f, 0f), W / 2f, 59f,
+            460, 54);
+        gateTitle = Label(extrasLaunchLayer, "一起来掼蛋", 42,
+            WithA(GoldLight, 0f), W / 2f, 56f, 460, 54);
+
+        // 检查中/加载中状态字（金奶油色带阴影，非底部白字）
+        gateStatusLabel = GlassText(Label(extrasLaunchLayer,
+            "正在检查更新…", 19, Cream, W / 2f,
+            SafeH - 96f, 460, 26));
+
+        // 国风金边透明弹窗（预览居中偏下）：半透明深芯+
+        // 金描边环+内细线+四角金点，内容按状态切换
+        float dlgCy = SafeH * 0.55f;
+        float dlgW = 436f, dlgH = 192f;
+        var core = GradPanel(extrasLaunchLayer, W / 2f, dlgCy,
+            dlgW - 4f, dlgH - 4f,
+            new Color(0.02f, 0.10f, 0.14f, 0.38f),
+            new Color(0.01f, 0.05f, 0.08f, 0.48f), 12f);
+        gateDialogObjs.Add(core.gameObject);
+        var edge = Panel(extrasLaunchLayer, W / 2f, dlgCy,
+            dlgW, dlgH, Color.Lerp(GoldLight, GoldDark, 0.3f),
+            false);
+        edge.sprite = RoundedRingSprite(14f, 1.6f);
+        edge.type = Image.Type.Sliced;
+        gateDialogObjs.Add(edge.gameObject);
+        var inner = Panel(extrasLaunchLayer, W / 2f, dlgCy,
+            dlgW - 14f, dlgH - 14f,
+            new Color(0.98f, 0.82f, 0.45f, 0.45f), false);
+        inner.sprite = RoundedRingSprite(10f, 1f);
+        inner.type = Image.Type.Sliced;
+        gateDialogObjs.Add(inner.gameObject);
+        foreach (var cpos in new[]
         {
-            var go = CardView(extrasLaunchLayer,
-                new Card(ranks[i], suits[i]), W / 2f, SafeH * 0.37f, cw,
-                false, false, null, false);
-            if (suits[i] == "") // 王牌金边（Godot 传 selected=true）
-                go.GetComponent<Image>().color = Gold;
-            var cg = go.AddComponent<CanvasGroup>();
-            cg.alpha = 0f;
-            cg.blocksRaycasts = false;
-            cg.interactable = false;
-            launchCards.Add(go.GetComponent<RectTransform>());
-            launchCardAlphas.Add(cg);
+            new Vector2(W / 2f - dlgW / 2f + 15f,
+                dlgCy - dlgH / 2f + 15f),
+            new Vector2(W / 2f + dlgW / 2f - 15f,
+                dlgCy - dlgH / 2f + 15f),
+            new Vector2(W / 2f - dlgW / 2f + 15f,
+                dlgCy + dlgH / 2f - 15f),
+            new Vector2(W / 2f + dlgW / 2f - 15f,
+                dlgCy + dlgH / 2f - 15f),
+        })
+        {
+            var dot = Panel(extrasLaunchLayer, cpos.x, cpos.y,
+                5f, 5f, new Color(0.98f, 0.82f, 0.45f, 0.9f),
+                true, false, 2.5f);
+            gateDialogObjs.Add(dot.gameObject);
+        }
+        gateDialogTitle = GlassText(Label(extrasLaunchLayer, "",
+            26, GoldLight, W / 2f, dlgCy - 52f, 400, 36));
+        gateDialogSub = GlassText(Label(extrasLaunchLayer, "",
+            17, Cream, W / 2f, dlgCy - 16f, 400, 24));
+        gateDialogObjs.Add(gateDialogTitle.gameObject);
+        gateDialogObjs.Add(gateDialogSub.gameObject);
+
+        // 下载进度：金边轨道+金色填充+百分比（预览同位）
+        float barCy = dlgCy + 14f;
+        var track = Panel(extrasLaunchLayer, W / 2f, barCy,
+            300f, 14f, new Color(0f, 0f, 0f, 0.35f),
+            true, false, 7f);
+        gateBarObjs.Add(track.gameObject);
+        var trackEdge = Panel(extrasLaunchLayer, W / 2f, barCy,
+            300f, 14f, new Color(0.98f, 0.82f, 0.45f, 0.8f),
+            false);
+        trackEdge.sprite = RoundedRingSprite(7f, 1.2f);
+        trackEdge.type = Image.Type.Sliced;
+        gateBarObjs.Add(trackEdge.gameObject);
+        gateBarFill = Panel(extrasLaunchLayer, W / 2f - 148f,
+            barCy, 4f, 10f, Gold, true, false, 5f);
+        gateBarObjs.Add(gateBarFill.gameObject);
+        gatePctLabel = GlassText(Label(extrasLaunchLayer, "0%",
+            19, Cream, W / 2f, dlgCy + 46f, 200, 26));
+        gateBarObjs.Add(gatePctLabel.gameObject);
+
+        // 弹窗按钮与开始游戏：红金主按钮，固定国风不跟
+        // 随设置风格（CG 门定版国风）。三弹窗钮同位按
+        // 状态显一，开始游戏在底部（预览同位）。
+        float btnCy = dlgCy + 42f;
+        gateDownloadBtn = Btn(extrasLaunchLayer, "立即下载",
+            W / 2f, btnCy, 208f, 44f, true, 20f,
+            GateDownloadClicked, forceStyle: "guofeng")
+            .gameObject;
+        gateExitBtn = Btn(extrasLaunchLayer, "退出游戏",
+            W / 2f, btnCy, 208f, 44f, true, 20f,
+            GateExitClicked, forceStyle: "guofeng")
+            .gameObject;
+        gateRetryBtn = Btn(extrasLaunchLayer, "重试",
+            W / 2f, btnCy, 208f, 44f, true, 20f,
+            GateRetryClicked, forceStyle: "guofeng")
+            .gameObject;
+        gateStartBtn = Btn(extrasLaunchLayer, "开始游戏",
+            W / 2f, SafeH - 54f, 228f, 46f, true, 21f,
+            GateStartClicked, forceStyle: "guofeng")
+            .gameObject;
+
+        ApplyGateVisual();
+        UpdateLaunchVisual();
+    }
+
+    // 按状态机显隐（签名不变不重写，逐帧调用无成本）；
+    // 开始游戏只在无新版/检查失败且预建就绪时出现，
+    // 检查中/发现新版/下载中/完成全程不显示
+    private void ApplyGateVisual()
+    {
+        if (gateStatusLabel == null) return;
+        bool prebuildReady = GatePrebuildReady();
+        int pct = Mathf.RoundToInt(gateFrac * 100f);
+        int sig = gateState * 1000 + pct * 2
+            + (prebuildReady ? 1 : 0);
+        if (sig == gateVisualSig) return;
+        gateVisualSig = sig;
+
+        bool dialog = gateState == 1 || gateState == 2
+            || gateState == 3 || gateState == 5;
+        for (int i = 0; i < gateDialogObjs.Count; i++)
+            SetActiveIfChanged(gateDialogObjs[i], dialog);
+        for (int i = 0; i < gateBarObjs.Count; i++)
+            SetActiveIfChanged(gateBarObjs[i], gateState == 2);
+
+        string title = "", sub = "";
+        if (gateState == 1)
+        {
+            title = "发现新资源";
+            sub = GateSizeText();
+        }
+        else if (gateState == 2)
+            title = "正在更新资源…";
+        else if (gateState == 3)
+            title = "更新完成";
+        else if (gateState == 5)
+        {
+            title = "检查失败";
+            sub = "网络连接失败，请重试";
+        }
+        if (gateDialogTitle.text != title)
+            gateDialogTitle.text = title;
+        if (gateDialogSub.text != sub)
+            gateDialogSub.text = sub;
+        // 下载中标题下移贴进度条（预览：标题/条/百分比
+        // 三行居中），其余状态标题+副标题+按钮三行。
+        // 只改 anchoredPosition：SetRectAbs 会把 StyleText
+        // 超采样缩放重置为 1、字号翻倍（胶囊同坑）
+        float dlgCy = SafeH * 0.55f;
+        var titlePos = new Vector2(0f, H / 2f
+            - (gateState == 2 || gateState == 3
+                ? dlgCy - 40f : dlgCy - 52f));
+        if (gateDialogTitle.rectTransform.anchoredPosition
+            != titlePos)
+            gateDialogTitle.rectTransform.anchoredPosition
+                = titlePos;
+
+        if (gateState == 2)
+        {
+            float fw = Mathf.Max(4f, 296f * gateFrac);
+            SetRectAbs(gateBarFill.rectTransform,
+                W / 2f - 148f + fw / 2f, dlgCy + 14f, fw, 10f);
+            string pctText = pct + "%";
+            if (gatePctLabel.text != pctText)
+                gatePctLabel.text = pctText;
         }
 
-        float fanY = SafeH * 0.37f;
-        float ch = cw * 1.42f;
-        // 标题单字重不加粗（Label 已无加粗），阴影下移 3
-        launchTitleShadow = Label(extrasLaunchLayer, "一起来掼蛋", 52,
-            new Color(0f, 0f, 0f, 0f), W / 2f, fanY + ch * 0.5f + 61f,
-            460, 64);
-        launchTitle = Label(extrasLaunchLayer, "一起来掼蛋", 52,
-            WithA(GoldLight, 0f), W / 2f, fanY + ch * 0.5f + 58f,
-            460, 64);
-        launchSub = Label(extrasLaunchLayer, "◆ 两副牌 · 逢人配 · 升级打 A ◆",
-            14, WithA(Cream, 0f), W / 2f, fanY + ch * 0.5f + 98f, 460, 20);
-        launchVersion = Label(extrasLaunchLayer, AppVersion, 13,
-            WithA(GoldLight, 0f), W / 2f, SafeH - 16f, 120, 18);
+        SetActiveIfChanged(gateDownloadBtn, gateState == 1);
+        SetActiveIfChanged(gateExitBtn, gateState == 3);
+        SetActiveIfChanged(gateRetryBtn, gateState == 5);
+        SetActiveIfChanged(gateStartBtn,
+            (gateState == 4 || gateState == 5)
+            && prebuildReady);
+
+        bool status = gateState == 0
+            || (gateState == 4 && !prebuildReady);
+        SetActiveIfChanged(gateStatusLabel.gameObject, status);
+        if (status)
+        {
+            string text = gateState == 0
+                ? "正在检查更新…" : "正在加载…";
+            if (gateStatusLabel.text != text)
+                gateStatusLabel.text = text;
+        }
     }
 
     private void UpdateLaunchVisual()
     {
-        float t = launchT;
-        float cw = Mathf.Min(86f, W * 0.115f);
-        float fanY = SafeH * 0.37f;
-        for (int i = 0; i < launchCards.Count; i++)
+        // 缓慢推镜：16 秒 easeOut 推近约 4.5% 后停住，
+        // 背景已放大 10% 不露边；标题 0.7 秒渐显
+        if (gateBgRt != null)
         {
-            float spread = i - 3f;
-            float p = Mathf.Clamp01((t - 0.15f - i * 0.07f) / 0.75f);
-            p = 1f - Mathf.Pow(1f - p, 3f); // easeOutCubic
-            float cx = W / 2f + spread * cw * 0.60f * p;
-            float cy = fanY + spread * spread * 3.2f + (1f - p) * 96f;
-            var rt = launchCards[i];
-            rt.anchoredPosition = new Vector2(cx - W / 2f, H / 2f - cy);
-            float sc = 0.55f + 0.45f * p;
-            rt.localScale = new Vector3(sc, sc, 1f);
-            // Godot rot 顺时针为正，Unity z 轴逆时针为正，取负
-            rt.localRotation = Quaternion.Euler(0f, 0f, -spread * 13f * p);
-            launchCardAlphas[i].alpha =
-                Mathf.Clamp01((t - 0.15f - i * 0.07f) / 0.3f);
+            float zoom = 1f + 0.045f * EaseOutCubic(
+                Mathf.Clamp01(launchT / 16f));
+            var sc = new Vector3(zoom, zoom, 1f);
+            if (gateBgRt.localScale != sc)
+                gateBgRt.localScale = sc;
         }
-        float ta = Mathf.Clamp01((t - 0.85f) / 0.5f);
-        if (launchTitle != null)
+        if (gateTitle != null)
         {
-            launchTitle.color = WithA(GoldLight, ta);
-            launchTitleShadow.color = new Color(0f, 0f, 0f, 0.6f * ta);
-            launchSub.color = WithA(Cream,
-                0.85f * Mathf.Clamp01((t - 1.05f) / 0.45f));
-            launchVersion.color = WithA(GoldLight,
-                0.85f * Mathf.Clamp01((t - 1.2f) / 0.5f));
+            float ta = Mathf.Clamp01(launchT / 0.7f);
+            var tc = WithA(GoldLight, ta);
+            if (gateTitle.color != tc)
+            {
+                gateTitle.color = tc;
+                gateTitleShadow.color =
+                    new Color(0f, 0f, 0f, 0.6f * ta);
+            }
         }
+        // 预建就绪/进度变化时刷新显隐（签名守卫）
+        ApplyGateVisual();
     }
     // ------------------------------------------------------------ 状态栏
     // 照 _draw_status_bar：左上胶囊（黑 0.45 金边 0.35 圆角 12，
@@ -1245,12 +1558,12 @@ public partial class Main
     // 系统明文例外拦，排前面只会白等）。同版本取源序靠前者。
     private static readonly string[] UpdateMirrorSources =
     {
-        "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
-        "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
-        "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan@main/version-unity.json",
-        "https://cdn.statically.io/gh/qianboss1337/guan-dan/main/version-unity.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
-        "https://raw.githubusercontent.com/qianboss1337/guan-dan/main/version-unity.json",
+        "https://cdn.jsdelivr.net/gh/qianboss1337/guan-dan-unity@main/version-unity.json",
+        "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan-unity@main/version-unity.json",
+        "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan-unity@main/version-unity.json",
+        "https://cdn.statically.io/gh/qianboss1337/guan-dan-unity/main/version-unity.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/qianboss1337/guan-dan-unity/main/version-unity.json",
+        "https://raw.githubusercontent.com/qianboss1337/guan-dan-unity/main/version-unity.json",
     };
     private static string[] BuildUpdateSources()
     {
@@ -4860,7 +5173,17 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.9.2", Current = true,
+            Version = "V1.9.3", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "新增国风启动画面" },
+                new[] { "•", "优化 AI 出牌逻辑" },
+                new[] { "•", "流畅度优化，修复已知问题" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.9.2", Current = false,
             Items = new[]
             {
                 new[] { "•", "修复热更新验证问题" },

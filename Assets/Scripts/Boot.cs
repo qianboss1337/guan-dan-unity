@@ -59,7 +59,7 @@ public class Boot : MonoBehaviour
     // 拒收，不再下错平台 DLL 中毒。V1.9.1 包内置
     // 已是 v23，清单 v23 不大于内置、Boot 忽略下载
     // DLL 用内置同号代码，后续热更从 v24 起。
-    private const int BuiltinHotfixVersion = 25;
+    private const int BuiltinHotfixVersion = 27;
     // 首个必须带签名的清单版本：发布工具从此版起每份
     // 清单都签名，低于此版的旧清单（老包时代）不验签
     // 照常接受，兼容已落盘的旧缓存。整包发布时本值
@@ -404,7 +404,7 @@ public class Boot : MonoBehaviour
             if (!File.Exists(dll) ||
                 !File.Exists(manifest)) return null;
             string text = File.ReadAllText(manifest);
-            if (!text.Contains("\"V1.9.2\"")) return null;
+            if (!text.Contains("\"V1.9.3\"")) return null;
             int at = text.IndexOf("HotUpdate.dll.bytes",
                 StringComparison.Ordinal);
             if (at < 0) return null;
@@ -495,7 +495,7 @@ public class Boot : MonoBehaviour
                         text, "keyId");
                 string canonical = platform == null ? null
                     : ManifestSig.CanonicalFromText(
-                        text, manifestVersion, "V1.9.2",
+                        text, manifestVersion, "V1.9.3",
                         platform);
                 if (sig == null
                     || platform != ManifestSig.OwnPlatform

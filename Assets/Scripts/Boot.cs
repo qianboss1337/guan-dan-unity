@@ -37,6 +37,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.Video;
 #if !UNITY_EDITOR
 using UnityEngine.Networking;
 #endif
@@ -59,7 +61,7 @@ public class Boot : MonoBehaviour
     // 拒收，不再下错平台 DLL 中毒。V1.9.1 包内置
     // 已是 v23，清单 v23 不大于内置、Boot 忽略下载
     // DLL 用内置同号代码，后续热更从 v24 起。
-    private const int BuiltinHotfixVersion = 27;
+    private const int BuiltinHotfixVersion = 28;
     // 首个必须带签名的清单版本：发布工具从此版起每份
     // 清单都签名，低于此版的旧清单（老包时代）不验签
     // 照常接受，兼容已落盘的旧缓存。整包发布时本值
@@ -1215,6 +1217,74 @@ public static class NativeBridge
                 ? 1 : 0;
         }
         catch (Exception) { return 0; }
+    }
+
+    // CG 启动视频桥（V1.9.3 修订，Hayden 实机指出
+    // CG 是图片不是视频）：VideoPlayer 只在 AOT 引用，
+    // 热更侧经反射传 RawImage 的 GameObject，不给热
+    // 更 DLL 新增 TypeRef（防裁剪红屏，v13 教训）。
+    // 素材 StreamingAssets/LaunchCg.mp4（H.264+AAC，
+    // 游戏 BGM 前 16 秒已混入、音量 0.45 首尾淡化，
+    // 16 秒往返循环，三端同格式）；准备好才把纹理
+    // 挂上并显形，失败保持下层 LaunchBg 图片兜底，
+    // 门流程不受影响。进首页 StopLaunchVideo 释放。
+    private static VideoPlayer launchVideo;
+    private static RenderTexture launchVideoRt;
+
+    public static int PlayLaunchVideo(GameObject target)
+    {
+        try
+        {
+            StopLaunchVideo();
+            if (target == null) return 0;
+            var raw = target.GetComponent<RawImage>();
+            if (raw == null) return 0;
+            launchVideoRt = new RenderTexture(1280, 720, 0);
+            launchVideo = target.AddComponent<VideoPlayer>();
+            launchVideo.playOnAwake = false;
+            launchVideo.isLooping = true;
+            launchVideo.renderMode =
+                VideoRenderMode.RenderTexture;
+            launchVideo.targetTexture = launchVideoRt;
+            launchVideo.audioOutputMode =
+                VideoAudioOutputMode.Direct;
+            launchVideo.SetDirectAudioVolume(0, 1f);
+            launchVideo.url = Application.streamingAssetsPath
+                + "/LaunchCg.mp4";
+            launchVideo.prepareCompleted += vp =>
+            {
+                raw.texture = launchVideoRt;
+                raw.color = Color.white;
+                vp.Play();
+            };
+            launchVideo.errorReceived += (vp, msg) =>
+            {
+                raw.color = new Color(1f, 1f, 1f, 0f);
+            };
+            launchVideo.Prepare();
+            return 1;
+        }
+        catch (Exception) { return 0; }
+    }
+
+    public static void StopLaunchVideo()
+    {
+        try
+        {
+            if (launchVideo != null)
+            {
+                launchVideo.Stop();
+                UnityEngine.Object.Destroy(launchVideo);
+                launchVideo = null;
+            }
+            if (launchVideoRt != null)
+            {
+                launchVideoRt.Release();
+                UnityEngine.Object.Destroy(launchVideoRt);
+                launchVideoRt = null;
+            }
+        }
+        catch (Exception) { }
     }
 
     // 健康确认桥（H1）：Main 到首页空闲后调用，

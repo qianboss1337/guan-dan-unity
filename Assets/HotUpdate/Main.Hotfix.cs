@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 27;
+    public const int HotfixCodeVersion = 28;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -1170,6 +1170,8 @@ public static class AotNative
     private static System.Reflection.MethodInfo syncPersistentM;
     private static System.Reflection.MethodInfo verifyManifestM;
     private static System.Reflection.MethodInfo markHealthyM;
+    private static System.Reflection.MethodInfo playLaunchVideoM;
+    private static System.Reflection.MethodInfo stopLaunchVideoM;
 
     private static void Lookup()
     {
@@ -1200,10 +1202,35 @@ public static class AotNative
                     t.GetMethod("VerifyManifest");
                 markHealthyM =
                     t.GetMethod("MarkHotfixHealthy");
+                playLaunchVideoM =
+                    t.GetMethod("PlayLaunchVideo");
+                stopLaunchVideoM =
+                    t.GetMethod("StopLaunchVideo");
                 break;
             }
         }
         catch (Exception) { }
+    }
+
+    // CG 启动视频（AOT 桥，旧壳无此法静默退回图片）
+    public static void PlayLaunchVideo(GameObject target)
+    {
+        Lookup();
+        if (playLaunchVideoM == null) return;
+        try
+        {
+            playLaunchVideoM.Invoke(null,
+                new object[] { target });
+        }
+        catch (Exception) { playLaunchVideoM = null; }
+    }
+
+    public static void StopLaunchVideo()
+    {
+        Lookup();
+        if (stopLaunchVideoM == null) return;
+        try { stopLaunchVideoM.Invoke(null, null); }
+        catch (Exception) { stopLaunchVideoM = null; }
     }
 
     public static void Haptic(int durationMs)

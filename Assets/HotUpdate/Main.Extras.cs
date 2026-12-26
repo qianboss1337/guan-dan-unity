@@ -571,6 +571,7 @@ public partial class Main
                 // 预解码同帧叠加。启动层只停用不销毁（隐藏
                 // 对象不绘制，留着无成本），首页 alpha 一次
                 // 置 1，入场只剩上浮位移（变换不重建画布）
+                AotNative.StopLaunchVideo();
                 extrasLaunchLayer.gameObject.SetActive(false);
                 if (homeCanvasGroup != null
                     && homeCanvasGroup.alpha != 1f)
@@ -792,6 +793,7 @@ public partial class Main
     private float gateFrac;
     private int gateVisualSig = -1;
     private RectTransform gateBgRt;
+    private RectTransform gateVideoRt;
     private Text gateTitleShadow;
     private Text gateTitle;
     private Text gateStatusLabel;
@@ -958,6 +960,20 @@ public partial class Main
                 H / 2f, W, H, Navy, false);
             gateBgRt = bgPanel.rectTransform;
         }
+        // CG 视频层（V1.9.3 修订）：盖在图片上全屏循环
+        // 播放，准备好前透明露图片兜底；与图片同尺寸
+        // 同推镜。播放走 AOT 桥（VideoPlayer 不进热更
+        // DLL 的 TypeRef）。安全区翻转重建时重新挂。
+        var videoGo = new GameObject("LaunchCgVideo",
+            typeof(RectTransform), typeof(RawImage));
+        videoGo.transform.SetParent(extrasLaunchLayer, false);
+        Place(videoGo, W / 2f, H / 2f, W * 1.10f, H * 1.10f);
+        var videoRaw = videoGo.GetComponent<RawImage>();
+        videoRaw.color = new Color(1f, 1f, 1f, 0f);
+        videoRaw.raycastTarget = false;
+        gateVideoRt = videoGo.GetComponent<RectTransform>();
+        AotNative.PlayLaunchVideo(videoGo);
+
         // 全屏透明遮罩吃掉空白处点击，按钮在其上层
         var blocker = Panel(extrasLaunchLayer, W / 2f, H / 2f,
             W, H, new Color(0f, 0f, 0f, 0f), false, true);
@@ -1156,6 +1172,9 @@ public partial class Main
             var sc = new Vector3(zoom, zoom, 1f);
             if (gateBgRt.localScale != sc)
                 gateBgRt.localScale = sc;
+            if (gateVideoRt != null
+                && gateVideoRt.localScale != sc)
+                gateVideoRt.localScale = sc;
         }
         if (gateTitle != null)
         {

@@ -24,14 +24,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: ${{ inputs.ios_run_id || '51811019677' }}
+          run-id: ${{ inputs.ios_run_id || '51872095168' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: ${{ inputs.android_run_id || '51811019710' }}
+          run-id: ${{ inputs.android_run_id || '51872095089' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: List and rename files

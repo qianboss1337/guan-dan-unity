@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 28;
+    public const int HotfixCodeVersion = 29;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -1212,17 +1212,30 @@ public static class AotNative
         catch (Exception) { }
     }
 
-    // CG 启动视频（AOT 桥，旧壳无此法静默退回图片）
+    // CG 启动视频（AOT 桥；旧壳无此法退回图片，但要
+    // 记日志——2026-12-26 Hayden 实机仍是图片，就是
+    // 旧包+热更新拿不到桥和 mp4，静默回退查无证据）
     public static void PlayLaunchVideo(GameObject target)
     {
         Lookup();
-        if (playLaunchVideoM == null) return;
+        if (playLaunchVideoM == null)
+        {
+            Debug.LogError("BOOT_CG bridge missing "
+                + "(old shell, image fallback)");
+            return;
+        }
         try
         {
-            playLaunchVideoM.Invoke(null,
+            object r = playLaunchVideoM.Invoke(null,
                 new object[] { target });
+            Debug.Log("BOOT_CG bridge result=" + r);
         }
-        catch (Exception) { playLaunchVideoM = null; }
+        catch (Exception e)
+        {
+            Debug.LogError("BOOT_CG bridge invoke failed "
+                + e.GetType().Name);
+            playLaunchVideoM = null;
+        }
     }
 
     public static void StopLaunchVideo()

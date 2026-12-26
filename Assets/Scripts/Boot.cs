@@ -61,7 +61,7 @@ public class Boot : MonoBehaviour
     // 拒收，不再下错平台 DLL 中毒。V1.9.1 包内置
     // 已是 v23，清单 v23 不大于内置、Boot 忽略下载
     // DLL 用内置同号代码，后续热更从 v24 起。
-    private const int BuiltinHotfixVersion = 28;
+    private const int BuiltinHotfixVersion = 29;
     // 首个必须带签名的清单版本：发布工具从此版起每份
     // 清单都签名，低于此版的旧清单（老包时代）不验签
     // 照常接受，兼容已落盘的旧缓存。整包发布时本值
@@ -1224,10 +1224,12 @@ public static class NativeBridge
     // 热更侧经反射传 RawImage 的 GameObject，不给热
     // 更 DLL 新增 TypeRef（防裁剪红屏，v13 教训）。
     // 素材 StreamingAssets/LaunchCg.mp4（H.264+AAC，
-    // 游戏 BGM 前 16 秒已混入、音量 0.45 首尾淡化，
-    // 16 秒往返循环，三端同格式）；准备好才把纹理
-    // 挂上并显形，失败保持下层 LaunchBg 图片兜底，
-    // 门流程不受影响。进首页 StopLaunchVideo 释放。
+    // CG 专属国风配乐、不用游戏 BGM，16 秒无缝循环，
+    // 三端同格式）；首帧真渲染出来才把纹理挂上并显形，
+    // 失败保持下层 LaunchBg 图片兜底，门流程不受影响。
+    // 进首页 StopLaunchVideo 释放。注意：本桥与 mp4 都
+    // 在整包里，旧包靠热更新拿不到（反射找不到方法时
+    // 热更侧静默退回图片），必须装新整包才有视频 CG。
     private static VideoPlayer launchVideo;
     private static RenderTexture launchVideoRt;
 
@@ -1236,35 +1238,74 @@ public static class NativeBridge
         try
         {
             StopLaunchVideo();
-            if (target == null) return 0;
+            if (target == null)
+            {
+                Debug.LogError("BOOT_CG no target");
+                return 0;
+            }
             var raw = target.GetComponent<RawImage>();
-            if (raw == null) return 0;
-            launchVideoRt = new RenderTexture(1280, 720, 0);
-            launchVideo = target.AddComponent<VideoPlayer>();
-            launchVideo.playOnAwake = false;
-            launchVideo.isLooping = true;
-            launchVideo.renderMode =
-                VideoRenderMode.RenderTexture;
-            launchVideo.targetTexture = launchVideoRt;
-            launchVideo.audioOutputMode =
-                VideoAudioOutputMode.Direct;
-            launchVideo.SetDirectAudioVolume(0, 1f);
-            launchVideo.url = Application.streamingAssetsPath
+            if (raw == null)
+            {
+                Debug.LogError("BOOT_CG no RawImage");
+                return 0;
+            }
+            var rt = new RenderTexture(1280, 720, 0);
+            rt.Create();
+            launchVideoRt = rt;
+            var vp = target.AddComponent<VideoPlayer>();
+            launchVideo = vp;
+            vp.playOnAwake = false;
+            vp.isLooping = true;
+            vp.waitForFirstFrame = true;
+            vp.skipOnDrop = true;
+            // 源显式切 URL（默认 VideoClip），不靠 url
+            // setter 自动切换，消除一处不确定因素
+            vp.source = VideoSource.Url;
+            vp.renderMode = VideoRenderMode.RenderTexture;
+            vp.targetTexture = rt;
+            vp.audioOutputMode = VideoAudioOutputMode.Direct;
+            vp.controlledAudioTrackCount = 1;
+            vp.EnableAudioTrack(0, true);
+            vp.SetDirectAudioVolume(0, 1f);
+            vp.url = Application.streamingAssetsPath
                 + "/LaunchCg.mp4";
-            launchVideo.prepareCompleted += vp =>
+            vp.prepareCompleted += p =>
             {
-                raw.texture = launchVideoRt;
-                raw.color = Color.white;
-                vp.Play();
+                if (launchVideo != p) return;
+                Debug.Log("BOOT_CG prepared "
+                    + p.width + "x" + p.height
+                    + " audioTracks=" + p.audioTrackCount);
+                p.Play();
             };
-            launchVideo.errorReceived += (vp, msg) =>
+            // 首帧真出来才显形：prepare 完成不等于画面
+            // 已进 RT，提前显形会闪黑/停在图片看不出区别
+            vp.frameReady += (p, frame) =>
             {
-                raw.color = new Color(1f, 1f, 1f, 0f);
+                if (launchVideo != p || raw == null) return;
+                if (raw.texture != rt)
+                {
+                    raw.texture = rt;
+                    raw.color = Color.white;
+                    Debug.Log("BOOT_CG first frame "
+                        + frame + " shown");
+                }
             };
-            launchVideo.Prepare();
+            vp.errorReceived += (p, msg) =>
+            {
+                Debug.LogError("BOOT_CG error " + msg
+                    + " url=" + p.url);
+                if (raw != null)
+                    raw.color = new Color(1f, 1f, 1f, 0f);
+            };
+            Debug.Log("BOOT_CG prepare " + vp.url);
+            vp.Prepare();
             return 1;
         }
-        catch (Exception) { return 0; }
+        catch (Exception e)
+        {
+            Debug.LogError("BOOT_CG failed " + e);
+            return 0;
+        }
     }
 
     public static void StopLaunchVideo()

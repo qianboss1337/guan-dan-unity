@@ -54,6 +54,10 @@ public class GuandanSound : MonoBehaviour
 
     public bool SfxOn = true;
     public bool BgmOn = true;
+    // CG 启动门持有：启动即 true，门期间只播 CG 配乐，
+    // 游戏 BGM 不开播（组件在门前创建、原生端 Awake 会
+    // 自动开播，必须先持有）；进首页 ReleaseBgmGate 放行。
+    public static bool BgmGateHold = true;
     public bool VibOn = true;
     // 三项音量（0–1，设置页滑杆，PlayerPrefs 保存于 Main）：
     // BGM 以原 0.40 为满格基准，音效/人物语音以 1.0 为满格。
@@ -329,6 +333,7 @@ public class GuandanSound : MonoBehaviour
                     && _bgmPlayer.isPlaying)
                 + " 音量=" + BgmVol.ToString("0.00"));
         }
+        if (BgmGateHold) return; // CG 门期间不播游戏 BGM
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null) return;
         EnsurePlayers();
         if (_bgmPlayer.clip == null) _bgmPlayer.clip = _bgmClip;
@@ -359,6 +364,7 @@ public class GuandanSound : MonoBehaviour
         _appInBackground = false;
         if (AudioListener.pause) AudioListener.pause = false;
         AotNative.ResumeAudio();
+        if (BgmGateHold) return; // CG 门期间不播游戏 BGM
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null)
         {
             _webglBgmNeedsResume = BgmOn; // clip 还没加载完，看门狗补
@@ -404,7 +410,7 @@ public class GuandanSound : MonoBehaviour
 #else
             if (!_appInBackground) return;
             _appInBackground = false;
-            if (BgmOn && _bgmPlayer != null)
+            if (BgmOn && !BgmGateHold && _bgmPlayer != null)
             {
                 if (_bgmWasPlayingBeforeFocusLoss) _bgmPlayer.UnPause();
                 // 后台期间才加载完/才打开开关的，回到前台补开播
@@ -458,8 +464,20 @@ public class GuandanSound : MonoBehaviour
         PreloadVoice();
     }
 
+    /// <summary>进首页放行游戏 BGM（CG 门期间持有）。
+    /// 停 CG 视频后调用，按开关/解锁状态开播。</summary>
+    public void ReleaseBgmGate()
+    {
+        bool wasHeld = BgmGateHold;
+        BgmGateHold = false;
+        if (wasHeld)
+            Main.RunLog(Main.LOG_AUDIO, "CG门放行游戏BGM 开=" + BgmOn);
+        MaybeStartBgm();
+    }
+
     void MaybeStartBgm()
     {
+        if (BgmGateHold) return; // CG 门期间只播 CG 配乐
         if (!BgmOn || !_gestureUnlocked || _bgmPlayer == null) return;
         if (_appInBackground) return; // 后台不偷播，回前台由 Focus 恢复
         if (_bgmClip == null) return; // 等 LoadBgm 完成再开播

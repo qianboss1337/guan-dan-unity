@@ -1,1 +1,1 @@
-v193-cg-fix-build193-20261226
+v193-cg-bgm-gate-ios-20261226

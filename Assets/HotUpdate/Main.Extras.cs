@@ -572,6 +572,10 @@ public partial class Main
                 // 对象不绘制，留着无成本），首页 alpha 一次
                 // 置 1，入场只剩上浮位移（变换不重建画布）
                 AotNative.StopLaunchVideo();
+                // CG 配乐停了才放行游戏 BGM，门期间不叠播；
+                // 组件为空也先解持有，防 BGM 永久锁死
+                GuandanSound.BgmGateHold = false;
+                if (lanSound != null) lanSound.ReleaseBgmGate();
                 extrasLaunchLayer.gameObject.SetActive(false);
                 if (homeCanvasGroup != null
                     && homeCanvasGroup.alpha != 1f)

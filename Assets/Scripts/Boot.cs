@@ -346,6 +346,7 @@ public class Boot : MonoBehaviour
                 // （2026-12-26 Hayden 删旧装新仍图片根因）
                 { "playLaunchVideoM", "PlayLaunchVideo" },
                 { "stopLaunchVideoM", "StopLaunchVideo" },
+                { "resumeLaunchVideoM", "ResumeLaunchVideo" },
             };
             for (int i = 0; i < pairs.GetLength(0); i++)
             {
@@ -1238,12 +1239,23 @@ public static class NativeBridge
     // 热更侧静默退回图片），必须装新整包才有视频 CG。
     private static VideoPlayer launchVideo;
     private static RenderTexture launchVideoRt;
+    private static RawImage launchRaw;
+    private static GameObject launchHost;
+    private static bool launchVideoFailed;
+
+    // CG 配乐音量跟设置走：关 BGM 或音量拉低时 CG
+    // 不许自己满音量（审计 2026-12-26）
+    private static float LaunchCgVolume()
+    {
+        if (PlayerPrefs.GetInt("set_bgm", 1) == 0) return 0f;
+        return Mathf.Clamp01(
+            PlayerPrefs.GetFloat("set_vol_bgm", 100f) / 100f);
+    }
 
     public static int PlayLaunchVideo(GameObject target)
     {
         try
         {
-            StopLaunchVideo();
             if (target == null)
             {
                 Debug.LogError("BOOT_CG no target");
@@ -1255,10 +1267,33 @@ public static class NativeBridge
                 Debug.LogError("BOOT_CG no RawImage");
                 return 0;
             }
+            // 界面重建（安全区翻转）只换贴图目标，不重启
+            // 视频/配乐：播放器挂常驻宿主，不随界面销毁
+            if (launchVideo != null && !launchVideoFailed
+                && launchVideoRt != null)
+            {
+                launchRaw = raw;
+                if (launchVideo.isPrepared)
+                {
+                    raw.texture = launchVideoRt;
+                    raw.color = Color.white;
+                }
+                if (!launchVideo.isPlaying
+                    && launchVideo.isPrepared)
+                    launchVideo.Play();
+                Debug.Log("BOOT_CG reattach playing="
+                    + launchVideo.isPlaying);
+                return 1;
+            }
+            StopLaunchVideo();
+            launchVideoFailed = false;
+            launchRaw = raw;
             var rt = new RenderTexture(1280, 720, 0);
             rt.Create();
             launchVideoRt = rt;
-            var vp = target.AddComponent<VideoPlayer>();
+            launchHost = new GameObject("LaunchCgHost");
+            UnityEngine.Object.DontDestroyOnLoad(launchHost);
+            var vp = launchHost.AddComponent<VideoPlayer>();
             launchVideo = vp;
             vp.playOnAwake = false;
             vp.isLooping = true;
@@ -1277,7 +1312,7 @@ public static class NativeBridge
             vp.audioOutputMode = VideoAudioOutputMode.Direct;
             vp.controlledAudioTrackCount = 1;
             vp.EnableAudioTrack(0, true);
-            vp.SetDirectAudioVolume(0, 1f);
+            vp.SetDirectAudioVolume(0, LaunchCgVolume());
             vp.url = Application.streamingAssetsPath
                 + "/LaunchCg.mp4";
             vp.prepareCompleted += p =>
@@ -1294,11 +1329,12 @@ public static class NativeBridge
             // 已进 RT，提前显形会闪黑/停在图片看不出区别
             vp.frameReady += (p, frame) =>
             {
-                if (launchVideo != p || raw == null) return;
-                if (raw.texture != rt)
+                if (launchVideo != p || launchRaw == null)
+                    return;
+                if (launchRaw.texture != rt)
                 {
-                    raw.texture = rt;
-                    raw.color = Color.white;
+                    launchRaw.texture = rt;
+                    launchRaw.color = Color.white;
                     p.sendFrameReadyEvents = false;
                     Debug.Log("BOOT_CG first frame "
                         + frame + " shown");
@@ -1306,10 +1342,12 @@ public static class NativeBridge
             };
             vp.errorReceived += (p, msg) =>
             {
+                launchVideoFailed = true;
                 Debug.LogError("BOOT_CG error " + msg
                     + " url=" + p.url);
-                if (raw != null)
-                    raw.color = new Color(1f, 1f, 1f, 0f);
+                if (launchRaw != null)
+                    launchRaw.color =
+                        new Color(1f, 1f, 1f, 0f);
             };
             Debug.Log("BOOT_CG prepare " + vp.url);
             vp.Prepare();
@@ -1322,6 +1360,26 @@ public static class NativeBridge
         }
     }
 
+    // 门内任意点击恢复播放：网页自动播放策略可能拦下
+    // 带声视频首播，点击手势内再 Play 才放行；切后台
+    // 回来同理。已在播只刷新音量设置。
+    public static void ResumeLaunchVideo()
+    {
+        try
+        {
+            if (launchVideo == null) return;
+            launchVideo.SetDirectAudioVolume(
+                0, LaunchCgVolume());
+            if (launchVideo.isPlaying) return;
+            launchVideoFailed = false;
+            if (launchVideo.isPrepared) launchVideo.Play();
+            else launchVideo.Prepare();
+            Debug.Log("BOOT_CG resume isPlaying="
+                + launchVideo.isPlaying);
+        }
+        catch (Exception) { }
+    }
+
     public static void StopLaunchVideo()
     {
         try
@@ -1332,12 +1390,18 @@ public static class NativeBridge
                 UnityEngine.Object.Destroy(launchVideo);
                 launchVideo = null;
             }
+            if (launchHost != null)
+            {
+                UnityEngine.Object.Destroy(launchHost);
+                launchHost = null;
+            }
             if (launchVideoRt != null)
             {
                 launchVideoRt.Release();
                 UnityEngine.Object.Destroy(launchVideoRt);
                 launchVideoRt = null;
             }
+            launchRaw = null;
         }
         catch (Exception) { }
     }

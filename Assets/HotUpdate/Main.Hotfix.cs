@@ -1172,6 +1172,7 @@ public static class AotNative
     private static System.Reflection.MethodInfo markHealthyM;
     private static System.Reflection.MethodInfo playLaunchVideoM;
     private static System.Reflection.MethodInfo stopLaunchVideoM;
+    private static System.Reflection.MethodInfo resumeLaunchVideoM;
 
     private static void Lookup()
     {
@@ -1206,6 +1207,8 @@ public static class AotNative
                     t.GetMethod("PlayLaunchVideo");
                 stopLaunchVideoM =
                     t.GetMethod("StopLaunchVideo");
+                resumeLaunchVideoM =
+                    t.GetMethod("ResumeLaunchVideo");
                 break;
             }
         }
@@ -1244,6 +1247,15 @@ public static class AotNative
         if (stopLaunchVideoM == null) return;
         try { stopLaunchVideoM.Invoke(null, null); }
         catch (Exception) { stopLaunchVideoM = null; }
+    }
+
+    // 门内点击恢复 CG 播放（网页自动播放拦截兜底）
+    public static void ResumeLaunchVideo()
+    {
+        Lookup();
+        if (resumeLaunchVideoM == null) return;
+        try { resumeLaunchVideoM.Invoke(null, null); }
+        catch (Exception) { resumeLaunchVideoM = null; }
     }
 
     public static void Haptic(int durationMs)

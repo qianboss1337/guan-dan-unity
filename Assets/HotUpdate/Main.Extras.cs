@@ -543,6 +543,10 @@ public partial class Main
 
         if (!launchDone)
         {
+            // 门内任意点击恢复 CG 播放（网页自动播放
+            // 策略拦带声首播时，手势内 Play 才放行）
+            if (Input.GetMouseButtonDown(0))
+                AotNative.ResumeLaunchVideo();
             launchT += dt;
             // CG 门期间预建照常分帧跑（Hayden：进入游戏
             // 前全部初始化好）：四页浮层等全建好藏着，
@@ -917,6 +921,9 @@ public partial class Main
     {
         if (gateState != 4 && gateState != 5) return;
         if (!GatePrebuildReady()) return;
+        // 开始点击即手势：先解锁声音（网页），进首页
+        // 放行 BGM 时能直接开播，不等下一次点击
+        if (lanSound != null) lanSound.StartBgm();
         gateEntered = true;
     }
 
@@ -929,6 +936,8 @@ public partial class Main
         // 被拦截时同页跳转，见 OpenUrl.jslib）；地址读
         // 不到退回 Quit，不停在完成页
         string page = Application.absoluteURL ?? "";
+        // 先停本页 CG 再开新页，防两页配乐叠播
+        AotNative.StopLaunchVideo();
         if (page != "") AotNative.OpenUrl(page);
         else Application.Quit();
 #else

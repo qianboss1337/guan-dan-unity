@@ -340,6 +340,12 @@ public class Boot : MonoBehaviour
                 // 在 AOT，热更 DLL 不新增密码学 TypeRef
                 { "verifyManifestM", "VerifyManifest" },
                 { "markHealthyM", "MarkHotfixHealthy" },
+                // CG 启动视频桥：漏注册则 lookedUp 已置
+                // true、热更侧 Lookup 直接返回，字段永远
+                // 为 null 报 bridge missing，新壳也播不了
+                // （2026-12-26 Hayden 删旧装新仍图片根因）
+                { "playLaunchVideoM", "PlayLaunchVideo" },
+                { "stopLaunchVideoM", "StopLaunchVideo" },
             };
             for (int i = 0; i < pairs.GetLength(0); i++)
             {
@@ -1258,6 +1264,11 @@ public static class NativeBridge
             vp.isLooping = true;
             vp.waitForFirstFrame = true;
             vp.skipOnDrop = true;
+            // frameReady 默认不发事件，必须显式打开，
+            // 否则首帧回调永不触发、视频层一直透明只露
+            // 图片兜底（2026-12-26 Hayden 删旧装新仍是
+            // 图片的根因）；首帧显形后关掉省 CPU
+            vp.sendFrameReadyEvents = true;
             // 源显式切 URL（默认 VideoClip），不靠 url
             // setter 自动切换，消除一处不确定因素
             vp.source = VideoSource.Url;
@@ -1276,6 +1287,8 @@ public static class NativeBridge
                     + p.width + "x" + p.height
                     + " audioTracks=" + p.audioTrackCount);
                 p.Play();
+                Debug.Log("BOOT_CG play called isPlaying="
+                    + p.isPlaying);
             };
             // 首帧真出来才显形：prepare 完成不等于画面
             // 已进 RT，提前显形会闪黑/停在图片看不出区别
@@ -1286,6 +1299,7 @@ public static class NativeBridge
                 {
                     raw.texture = rt;
                     raw.color = Color.white;
+                    p.sendFrameReadyEvents = false;
                     Debug.Log("BOOT_CG first frame "
                         + frame + " shown");
                 }

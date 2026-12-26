@@ -38,7 +38,7 @@ public static class BuildAndroid
         PlayerSettings.bundleVersion = backport ? envVer : "1.9.3";
         PlayerSettings.Android.bundleVersionCode = backport
             && int.TryParse(System.Environment.GetEnvironmentVariable(
-                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 193;
+                "GUANDAN_VERSION_CODE"), out var vc) ? vc : 194;
 
         // 整包门禁：Builtin==HotfixCodeVersion、
         // AppVersion 与 bundleVersion 一致、

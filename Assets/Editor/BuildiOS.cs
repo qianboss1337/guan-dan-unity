@@ -21,7 +21,7 @@ public static class BuildiOS
         // 放行 42.194.194.77，代码里禁止新增其他 http 地址
         PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
 
-        PlayerSettings.iOS.buildNumber = "193";
+        PlayerSettings.iOS.buildNumber = "194";
         PlayerSettings.iOS.targetOSVersionString = "16.0";
 
         // 整包门禁：Builtin==HotfixCodeVersion、

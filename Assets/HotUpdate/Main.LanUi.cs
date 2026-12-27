@@ -7561,6 +7561,11 @@ public partial class Main : IGuandanNetGame
         try
         {
             ShowFx("四张炸弹");
+            // 结算粒子最多（金币彩带星星约120），同帧预建满池，
+            // 首局结算不再新建几十个图元卡帧
+            fxKind = "settlement";
+            fxOrigin = new Vector2(W / 2f, SafeH * 0.40f);
+            BuildFx("我方获胜");
         }
         finally
         {

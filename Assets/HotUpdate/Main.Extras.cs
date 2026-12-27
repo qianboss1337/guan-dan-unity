@@ -589,6 +589,9 @@ public partial class Main
                         && homeEnterGroups[i].alpha != 1f)
                         homeEnterGroups[i].alpha = 1f;
                 extrasStatusLayer.gameObject.SetActive(true);
+                // 进首页才自动回座原联机房间，CG 期间不连
+                // 不播对局语音；回座后局内可回大厅/退出。
+                LanResumeAfterLaunch();
             }
             else
             {

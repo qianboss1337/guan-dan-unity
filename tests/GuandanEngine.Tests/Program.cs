@@ -60,6 +60,7 @@ static class Program
         Tribute();
         Settle();
         AiBlockSingle();
+        HintBreak();
         Fuzz();
         Console.WriteLine("\n{0}/{1} 通过", passed, passed + failed);
         if (failed > 0)
@@ -412,6 +413,31 @@ Eq("逢人配 " + row[0] + " main", info.MainRank, (int)row[2]);
         var ctxStrong = Ctx(10, 1, 1, 1, null, new[] { 1, 7, 10, 9 }, strong: true);
         r = GuandanEngine.Decide(H("♠3 ♠5 ♠7 ♠8 ♥8 ♣8 ♦8"), null, "2", ctxStrong).Cards;
         Check("托管强档不送单", r.Count != 1, Ranks(r));
+    }
+
+    // 提示拆组合回归（2026-12-27 实机截图）：跟顺子只能拆三列
+    // 三带二拼顺子时不该首选，建议不出、整组炸弹备选。
+    static void HintBreak()
+    {
+        var hand = H("♠5 ♥5 ♣5 ♦5 ♠5 ♠4 ♥4 ♣4 ♦Q ♠Q " +
+            "♥9 ♣9 ♦9 ♠J ♥J ♣6 ♦6 ♠6 ♥10 ♣10 " +
+            "♦A 小王 ♠2 ♠8 ♣7 ♦3");
+        var prev = GuandanEngine.Classify(H("♠3 ♥4 ♣5 ♦6 ♠7"), "2");
+        var advice = GuandanEngine.HintAdvice(hand, prev, "2");
+        Check("跟顺子拆三列三带二不首选顺子",
+            advice.Combos.Count == 0
+            || GuandanEngine.Classify(advice.Combos[0], "2").Type != "straight",
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
+        Check("跟顺子拆组合建议不出",
+            advice.PassAdvice.Contains("不出")
+            || advice.Note.Contains("不出"),
+            advice.PassAdvice + advice.Note);
+        // 领出同样不拆三带二拼顺子：首选应为整组三带二/散牌
+        var lead = GuandanEngine.HintAdvice(hand, null, "2");
+        Check("领出不拆三带二拼顺子",
+            lead.Combos.Count > 0
+            && GuandanEngine.Classify(lead.Combos[0], "2").Type != "straight",
+            lead.Combos.Count > 0 ? Ranks(lead.Combos[0]) : "无组合");
     }
 
     // ------------------------------------------------------------ fuzz

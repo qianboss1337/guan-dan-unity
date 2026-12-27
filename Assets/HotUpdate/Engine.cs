@@ -2034,8 +2034,12 @@ public static class GuandanEngine
             // 拆损重罚（拆顺子 +40000、拆对子 +9600），使任何拆组合
             // 的候选都排在散牌与整组之后；连点轮换仍可翻到它。
             // 只影响提示列表顺序，不改 AI 的 LeadScore 决策。
-            if (lead)
-                score += StructuralBreakPenalty(c.Cards, grouped) * 16;
+            // 跟牌同理：FollowCost 只计拆损原值（拆两列三带二
+            // 4000），仍排在整组炸弹（100000）前被首选；提示排序
+            // 重罚拆损，整组/散牌管法先行（2026-12-27 实机：
+            // 跟顺子拆三列三带二拼顺子被首选）。
+            score += StructuralBreakPenalty(c.Cards, grouped)
+                * (lead ? 16 : 15);
             if (extra != null) score += extra(c);
             scored.Add(new KeyValuePair<Cand, int>(c, score));
         }
@@ -2506,6 +2510,13 @@ public static class GuandanEngine
         if (nonBomb.Count > 0)
         {
             Cand best = BestByCost(nonBomb, grouped, level, false);
+            // 管牌需拆两列以上成型组合（拆损 ≥4000，如拆三列
+            // 三带二拼顺子）且不告急：宁可不出保结构，与提示
+            // 同口径（2026-12-27 实机）。
+            if (StructuralBreakPenalty(best.Cards, grouped) >= 4000
+                && handSize > 10 && ctx.OpponentMin > 2
+                && !ctx.PartnerFinished)
+                return new List<ICard>();
             // 桌面不大却只能甩级牌/王、自己手牌还多、对手不告急：忍住
             // （队友已走完冲刺时不忍，抢先手优先）
             if (best.Info.MainRank >= 90 && last.MainRank < 60
@@ -2770,6 +2781,23 @@ public static class GuandanEngine
             }
             List<Cand> usable = breaksBombOnly ? beatable : intact;
             List<Cand> nonBomb = usable.FindAll(c => !c.Info.IsBomb);
+            // 管牌需拆两列以上成型组合（如拆三列三带二拼顺子
+            // 管顺子，拆损 ≥4000）且对手不告急：建议不出，
+            // 整组炸弹作备选轮换，不拆组合硬管。
+            if (!bombWorth && finishing.Count == 0
+                && nonBomb.Count > 0
+                && nonBomb.TrueForAll(c =>
+                    StructuralBreakPenalty(c.Cards, grouped) >= 4000))
+            {
+                List<Cand> wholeBombs = usable.FindAll(c =>
+                    c.Info.IsBomb
+                    && !BreaksBombGroup(c.Cards, grouped));
+                combosI = DedupSorted(wholeBombs, grouped, level, false);
+                passAdvice = "管牌需拆组合，建议点「不出」"
+                    + (combosI.Count > 0 ? "；整组炸弹备选" : "");
+                return MakeAdvice(combosI, passAdvice, note, level,
+                    last.Type);
+            }
             List<Cand> pool = nonBomb.Count == 0 || bombWorth
                 ? usable : nonBomb;
             combosI = DedupSorted(pool, grouped, level, false);

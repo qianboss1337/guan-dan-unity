@@ -1996,6 +1996,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private static readonly Color[] Px256 = new Color[256 * 256];
     private static readonly Color[] Px96 = new Color[96 * 96];
     private string fxKind = "";
+    private float fxDur = 0.95f;
+    private float lastShakeY;
+    private int fxPoolCursor;
+    private int fxLabelCursor;
+    private readonly List<Text> fxLabelPool = new List<Text>();
     private int fxCount;
     private string fxSuit = "";
     private Vector2 fxOrigin;
@@ -9111,6 +9116,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         public Vector2 Pos;
         public Vector2 Vel;
         public float Radius;
+        public float Ttl;
+        public float Grav;
+        public float Drag = 0.97f;
+        public float Spin;
+        public float Rot;
         public readonly List<RectTransform> Segs =
             new List<RectTransform>();
     }
@@ -9137,6 +9147,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         part.Pos = basePos;
         part.Vel = Vector2.zero;
         part.Radius = 0f;
+        part.Ttl = 0f;
+        part.Grav = 0f;
+        part.Drag = 0.97f;
+        part.Spin = 0f;
+        part.Rot = 0f;
         fxParts.Add(part);
         return part;
     }
@@ -9157,8 +9172,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void ShowSettlementFx()
     {
         fxKind = "settlement"; fxCount = 0; fxSuit = "★";
-        fxOrigin = new Vector2(W / 2f, SafeH * 0.30f);
-        BuildFx("");
+        fxOrigin = new Vector2(W / 2f, SafeH * 0.40f);
+        BuildFx(settlementTitle);
     }
 
     // 客人事件只有大字文案时反推 kind/张数（花色未知用 ★）
@@ -9181,7 +9196,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 if (text.StartsWith(cn[i])) fxCount = i;
             if (fxCount == 0) fxCount = 4;
         }
-        fxOrigin = new Vector2(W / 2f, SafeH * 0.38f);
+        fxOrigin = new Vector2(W / 2f, SafeH * 0.45f);
         BuildFx(text);
     }
 
@@ -9198,159 +9213,38 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         BuildFx(word);
     }
 
-    // 特效（照 Godot _draw_fx/_fx_ring/_fx_band/_spawn_sparks）：
-    // 中心 (W/2, SafeH*0.38)，时长 1.15，0.72 后淡出，
-    // 大字 easeOutBack(t/0.30) 生长；图元用 PanelIn/Label 拼，
-    // 每帧只改 transform/颜色不重建。
-    private void BuildFx(string text)
+    // 特效照试玩空间逐项还原（956 基准 pt，1cqw=9.56pt）：
+    // 锚定出牌牌堆局部爆发、牌始终可见；各牌型大小/速度/
+    // 位置/时长与试玩一致：炸弹小火球 167x115 字37 0.62s、
+    // 同花顺云团 593x287 字129 1.15s、顺子/连对光带
+    // 421x105 字50 0.68s、钢板 380x118 字60 砸落1.15s、
+    // 王炸火球+火箭109x185升空高空绽放2.62s、结算光芒
+    // 金币彩带+横幅4.6s。三带二无特效、无倍数、无白光遮牌。
+    private static int FxN(int n, float scale)
     {
-        RunLog(LOG_TURN, "特效触发 kind=" + fxKind + " text=" + text
-            + " state=" + state + " phase=" + phase);
-        // 只销毁上一特效根，火花池常驻复用（见 fxSparkPool）
-        if (fxRoot != null)
-        {
-            fxRoot.SetActive(false);
-            Destroy(fxRoot);
-            fxRoot = null;
-        }
-        ClearFxParts();
-        fxRoot = new GameObject("FxRoot", typeof(RectTransform),
-            typeof(CanvasGroup));
-        fxRoot.transform.SetParent(fxLayer, false);
-        Full(fxRoot);
-        fxGroup = fxRoot.GetComponent<CanvasGroup>();
-        var root = fxRoot.transform;
-        Vector2 center = new Vector2(W / 2f, SafeH * 0.38f);
+        return Mathf.Max(2, Mathf.RoundToInt(n * scale));
+    }
 
-        if (fxKind == "jokerBomb")
-        {
-            // 王炸火箭：朱红鎏金火箭自牌堆升空，无白光闪屏
-            var rocket = new GameObject("FxRocket", typeof(RectTransform));
-            rocket.transform.SetParent(root, false);
-            Place(rocket, center.x, center.y + 60f, 54f, 120f);
-            var rt2 = rocket.transform;
-            PanelIn(rt2, 0, -28f, 30f, 64f,
-                new Color(0.85f, 0.16f, 0.14f, 0.97f), true, 15f);
-            PanelIn(rt2, 0, -66f, 18f, 26f,
-                new Color(1f, 0.80f, 0.30f, 0.97f), true, 9f);
-            PanelIn(rt2, -22f, 8f, 16f, 34f,
-                new Color(1f, 0.72f, 0.22f, 0.95f), true, 8f);
-            PanelIn(rt2, 22f, 8f, 16f, 34f,
-                new Color(1f, 0.72f, 0.22f, 0.95f), true, 8f);
-            var win = PanelIn(rt2, 0, -34f, 14f, 14f,
-                new Color(0.55f, 0.90f, 1f, 0.95f), true, 7f);
-            win.sprite = circleSprite;
-            PanelIn(rt2, 0, 30f, 16f, 30f,
-                new Color(1f, 0.50f, 0.12f, 0.85f), true, 8f);
-            AddFxPart("rocket", rocket, 0, Color.white,
-                new Vector2(center.x, center.y + 60f));
-            AddFxRing(root, center, new Color(1f, 0.65f, 0.25f), 0f);
-        }
-        else if (fxKind == "bomb")
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                var col = new Color(1f, 0.45f - i * 0.08f, 0.10f,
-                    0.48f - i * 0.10f);
-                var fire = Panel(root, center.x, center.y, 60f, 60f,
-                    col, true, false, 30f);
-                fire.sprite = circleSprite;
-                AddFxPart("fire", fire.gameObject, i, col, center);
-            }
-            AddFxRing(root, center, new Color(1f, 0.55f, 0.15f), 0f);
-            AddFxRing(root, center, new Color(1f, 0.80f, 0.30f),
-                0.12f);
-        }
-        else if (fxKind == "sflush" || fxKind == "straight")
-        {
-            Color bandCol = fxKind == "sflush"
-                ? new Color(1f, 0.55f, 0.75f)
-                : new Color(0.35f, 0.85f, 0.80f);
-            for (int i = 0; i < 5; i++)
-            {
-                var col = WithA(bandCol, 0.30f - i * 0.05f);
-                var band = Panel(root, center.x, center.y, 231f, 70f,
-                    col, false);
-                band.transform.localRotation =
-                    Quaternion.Euler(0, 0, 34.8f);
-                AddFxPart("band", band.gameObject, i, col, center);
-            }
-            foreach (float dy in new[] { -58f, 58f })
-            {
-                var col = WithA(bandCol, 0.65f);
-                var line = Panel(root, W / 2f, center.y + dy,
-                    W - 120f, 2.5f, col, false);
-                AddFxPart("bandline", line.gameObject, 0, col,
-                    new Vector2(W / 2f, center.y + dy));
-            }
-            if (fxKind == "sflush")
-                for (int i = 0; i < 9; i++)
-                {
-                    var glyph = Label(root, fxSuit, 26f,
-                        new Color(1f, 0.62f, 0.82f, 0.9f),
-                        center.x + (i - 4) * 44f, center.y + 70f,
-                        44f, 34f);
-                    AddFxPart("glyph", glyph.gameObject, i,
-                        new Color(1f, 0.62f, 0.82f, 0.9f),
-                        new Vector2(center.x + (i - 4) * 44f,
-                            center.y + 70f));
-                }
-        }
-        else if (fxKind == "trioSeq")
-        {
-            float plateW = Mathf.Min(W * 0.46f, 380f);
-            var plate = new GameObject("FxPlate", typeof(RectTransform));
-            plate.transform.SetParent(root, false);
-            Place(plate, center.x, center.y, plateW, 118f);
-            var pt = plate.transform;
-            PanelIn(pt, 0, 8f, plateW, 118f,
-                new Color(0f, 0f, 0f, 0.5f), true, 14f);
-            PanelIn(pt, 0, 0, plateW, 118f,
-                new Color(1f, 0.82f, 0.35f, 0.95f), true, 18f);
-            GradPanelIn(pt, 0, 0, plateW - 6f, 112f,
-                new Color(0.72f, 0.76f, 0.82f, 0.96f),
-                new Color(0.38f, 0.42f, 0.50f, 0.96f), 15f);
-            foreach (float bx in new[] { -168f, 168f })
-            foreach (float by in new[] { -34f, 34f })
-            {
-                var bolt = PanelIn(pt, bx, by, 10f, 10f,
-                    new Color(0.25f, 0.28f, 0.34f), true, 5f);
-                bolt.sprite = circleSprite;
-            }
-            AddFxPart("plate", plate, 0, Color.white, center);
-            AddFxRing(root, new Vector2(center.x, center.y + 52f),
-                new Color(0.80f, 0.85f, 0.92f), 0.34f);
-        }
-        else if (fxKind == "pairSeq")
-        {
-            Color[] cols =
-            {
-                new Color(1f, 0.78f, 0.28f),
-                new Color(0.55f, 0.90f, 1f),
-                new Color(1f, 0.55f, 0.65f),
-            };
-            for (int i = 0; i < 3; i++)
-            for (int side = 0; side < 2; side++)
-            {
-                var col = WithA(cols[i], side == 0 ? 0.9f : 0.55f);
-                var arc = new GameObject("FxArc",
-                    typeof(RectTransform));
-                arc.transform.SetParent(root, false);
-                Full(arc);
-                var part = AddFxPart("arc", arc, i * 2 + side, col,
-                    center);
-                for (int k = 0; k < 24; k++)
-                {
-                    var seg = Panel(arc.transform, center.x, center.y,
-                        10f, 7f, col, true, false, 3.5f);
-                    part.Segs.Add(seg.GetComponent<RectTransform>());
-                }
-            }
-        }
+    private float FxRand(float a, float b)
+    {
+        return a + (float)rng.NextDouble() * (b - a);
+    }
 
-        // 火花子组常驻池：整组 alpha 统一淡出（UpdateFx 里
-        // 乘特效总淡出，与原挂 fxRoot 下等效），火花对象
-        // 跨特效复用只换色/尺寸/位置，不再每次新建 26-44 个
+    private static float FxSeg(float t, float[] ts, float[] vs)
+    {
+        if (t <= ts[0]) return vs[0];
+        for (int i = 1; i < ts.Length; i++)
+            if (t <= ts[i])
+            {
+                float k = (t - ts[i - 1]) /
+                    Mathf.Max(0.0001f, ts[i] - ts[i - 1]);
+                return Mathf.Lerp(vs[i - 1], vs[i], k);
+            }
+        return vs[vs.Length - 1];
+    }
+
+    private void EnsureFxSparkRoot()
+    {
         if (fxSparkRoot == null)
         {
             fxSparkPool.Clear();
@@ -9363,92 +9257,704 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         fxSparkRoot.SetActive(true);
         fxSparkGroup = fxSparkRoot.GetComponent<CanvasGroup>();
         fxSparkGroup.alpha = 1f;
-        // 火花（炸弹类 44 / 其他 26，从出牌区中心喷出）
-        bool bombLike = fxKind == "bomb" || fxKind == "jokerBomb";
-        int sparkN = IsWebExtras() ? (bombLike ? 20 : 12) : (bombLike ? 28 : 16);
-        Color[] sparkCols =
+    }
+
+    // 粒子统一走常驻池（图元/字形两池），只换色/尺寸/位置，
+    // 不在特效触发帧新建几十个对象。kind: streak/glow/smoke/
+    // flame/petal/coin/ribbon（图元） heart/star（字形）
+    private void AddFxParticle(string kind, Vector2 pos, Vector2 vel,
+        float ttl, float size, Color col, float delay = 0f,
+        float grav = 0f, float drag = 0.97f, float spin = 0f)
+    {
+        GameObject go;
+        if (kind == "heart" || kind == "star")
         {
-            new Color(1f, 0.80f, 0.25f), new Color(1f, 0.55f, 0.12f),
-            new Color(0.95f, 0.30f, 0.10f),
-            new Color(1f, 0.92f, 0.60f),
-        };
-        for (int i = 0; i < sparkN; i++)
-        {
-            float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
-            float dist = 70f + (float)rng.NextDouble() * 190f;
-            float r = 2f + (float)rng.NextDouble() * 3f;
-            var col = sparkCols[i % 4];
-            Image spark;
-            if (i < fxSparkPool.Count && fxSparkPool[i] != null)
-            {
-                spark = fxSparkPool[i];
-                spark.gameObject.SetActive(true);
-                Place(spark.gameObject, fxOrigin.x, fxOrigin.y,
-                    r * 2f, r * 2f);
-                spark.color = col;
-            }
+            int idx = fxLabelCursor++;
+            Text lb;
+            if (idx < fxLabelPool.Count && fxLabelPool[idx] != null)
+                lb = fxLabelPool[idx];
             else
             {
-                spark = Panel(fxSparkRoot.transform, fxOrigin.x,
-                    fxOrigin.y, r * 2f, r * 2f, col, true, false, r);
-                spark.sprite = circleSprite;
-                if (i < fxSparkPool.Count) fxSparkPool[i] = spark;
-                else fxSparkPool.Add(spark);
+                lb = Label(fxSparkRoot.transform,
+                    kind == "heart" ? "♥" : "★", 20f, col,
+                    pos.x, pos.y, 40f, 40f);
+                if (idx < fxLabelPool.Count) fxLabelPool[idx] = lb;
+                else fxLabelPool.Add(lb);
             }
-            var part = AddFxPart("spark", spark.gameObject, i, col,
-                fxOrigin);
-            part.Vel = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) *
-                dist / 0.55f;
-            part.Radius = r;
+            lb.text = kind == "heart" ? "♥" : "★";
+            lb.color = col;
+            go = lb.gameObject;
+            Place(go, pos.x, pos.y, size * 2.4f, size * 2.4f);
+            float bs = TextBaseScale(20f) * (size / 10f);
+            go.transform.localScale = new Vector3(bs, bs, 1f);
+        }
+        else
+        {
+            int idx = fxPoolCursor++;
+            Image img;
+            if (idx < fxSparkPool.Count && fxSparkPool[idx] != null)
+                img = fxSparkPool[idx];
+            else
+            {
+                img = Panel(fxSparkRoot.transform, pos.x, pos.y,
+                    size, size, col, true, false, size / 2f);
+                if (idx < fxSparkPool.Count) fxSparkPool[idx] = img;
+                else fxSparkPool.Add(img);
+            }
+            bool rect = kind == "streak" || kind == "ribbon";
+            img.sprite = rect ? RoundedSprite(3f) : circleSprite;
+            img.type = rect ? Image.Type.Sliced : Image.Type.Simple;
+            img.color = col;
+            go = img.gameObject;
+            float w = kind == "streak" ? size * 7f
+                : kind == "petal" ? size * 1.1f
+                : kind == "ribbon" ? size * 0.55f : size;
+            float h = kind == "streak" ? size * 0.55f
+                : kind == "petal" ? size * 1.7f
+                : kind == "ribbon" ? size * 2.2f : size;
+            Place(go, pos.x, pos.y, w, h);
+            go.transform.localScale = Vector3.one;
+            go.transform.localRotation = Quaternion.identity;
+        }
+        go.SetActive(delay <= 0f);
+        var part = AddFxPart("p:" + kind, go, 0, col, pos, delay);
+        part.Vel = vel;
+        part.Ttl = ttl;
+        part.Radius = size;
+        part.Grav = grav;
+        part.Drag = drag;
+        part.Spin = spin;
+        part.Rot = FxRand(0f, 360f);
+    }
+
+    private void FxSparks(Vector2 c, int n, Color[] cols, float speed,
+        float ttl, float size, float grav, float delay = 0f,
+        float angle = -999f, float spread = 6.283f, float up = 0f)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            float a = (angle < -100f
+                ? FxRand(0f, Mathf.PI * 2f) : angle)
+                + FxRand(-spread / 2f, spread / 2f);
+            float sp = speed * FxRand(0.35f, 1.3f);
+            AddFxParticle("streak", c,
+                new Vector2(Mathf.Cos(a) * sp,
+                    Mathf.Sin(a) * sp - up),
+                ttl * FxRand(0.6f, 1.3f), size * FxRand(0.6f, 1.5f),
+                cols[i % cols.Length], delay, grav, 0.965f);
+        }
+    }
+
+    private void FxGlow(Vector2 c, int n, Color col, float power,
+        float delay = 0f)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            float a = FxRand(0f, Mathf.PI * 2f);
+            float sp = FxRand(35f, 200f) * power;
+            AddFxParticle("glow", c,
+                new Vector2(Mathf.Cos(a) * sp,
+                    Mathf.Sin(a) * sp - FxRand(15f, 90f)),
+                FxRand(0.55f, 1.1f), FxRand(22f, 54f) * power,
+                col, delay, 55f, 0.93f, -12f);
+        }
+    }
+
+    private void FxSmoke(Vector2 c, int n, float power,
+        float delay = 0f)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            float a = FxRand(0f, Mathf.PI * 2f);
+            float sp = FxRand(15f, 110f) * power;
+            AddFxParticle("smoke",
+                c + new Vector2(FxRand(-26f, 26f),
+                    FxRand(-12f, 12f)),
+                new Vector2(Mathf.Cos(a) * sp,
+                    Mathf.Sin(a) * sp * 0.55f - FxRand(35f, 95f)),
+                FxRand(0.8f, 1.6f), FxRand(55f, 120f) * power,
+                new Color(0.42f, 0.30f, 0.27f, 0.42f),
+                delay + FxRand(0.05f, 0.25f), -55f, 0.94f,
+                FxRand(60f, 120f));
+        }
+    }
+
+    private void FxFlameParts(Vector2 c, int n, float power,
+        float delay = 0f)
+    {
+        Color[] cols =
+        {
+            new Color(0.98f, 0.75f, 0.14f, 0.85f),
+            new Color(0.98f, 0.45f, 0.09f, 0.85f),
+            new Color(0.86f, 0.15f, 0.15f, 0.7f),
+        };
+        for (int i = 0; i < n; i++)
+        {
+            float a = FxRand(0f, Mathf.PI * 2f);
+            float sp = FxRand(25f, 230f) * power;
+            AddFxParticle("flame",
+                c + new Vector2(FxRand(-12f, 12f),
+                    FxRand(-8f, 8f)),
+                new Vector2(Mathf.Cos(a) * sp,
+                    Mathf.Sin(a) * sp - FxRand(30f, 150f) * power),
+                FxRand(0.35f, 0.8f), FxRand(20f, 52f) * power,
+                cols[i % cols.Length], delay, -220f, 0.9f,
+                FxRand(35f, 80f));
+        }
+    }
+
+    private void FxCoins(Vector2 c, int n, float spread, float delay)
+    {
+        for (int i = 0; i < n; i++)
+            AddFxParticle("coin",
+                new Vector2(c.x + FxRand(-spread, spread), c.y),
+                new Vector2(FxRand(-180f, 180f),
+                    FxRand(-540f, -290f)),
+                FxRand(1.7f, 2.6f), FxRand(9f, 16f) * 2f,
+                new Color(0.96f, 0.77f, 0.33f),
+                delay + FxRand(0f, 0.5f), 740f, 1f,
+                FxRand(7f, 14f));
+    }
+
+    private void FxRibbons(int n, float delay)
+    {
+        Color[] cols =
+        {
+            new Color(0.98f, 0.80f, 0.08f),
+            new Color(0.96f, 0.45f, 0.71f),
+            new Color(0.22f, 0.74f, 0.97f),
+            new Color(0.64f, 0.90f, 0.21f),
+            new Color(0.98f, 0.57f, 0.24f),
+            new Color(0.91f, 0.47f, 0.98f),
+            Color.white,
+        };
+        for (int i = 0; i < n; i++)
+        {
+            bool side = rng.NextDouble() < 0.5;
+            AddFxParticle("ribbon",
+                new Vector2(side ? FxRand(0f, W * 0.3f)
+                        : FxRand(W * 0.7f, W),
+                    -20f - FxRand(0f, SafeH * 0.4f)),
+                new Vector2(FxRand(-38f, 38f),
+                    FxRand(76f, 180f)),
+                FxRand(2.7f, 4f), FxRand(15f, 28f),
+                cols[i % cols.Length], delay, 52f, 1f,
+                FxRand(-7f, 7f));
+        }
+    }
+
+    private GameObject FxGroup(string name, Transform root,
+        Vector2 center, float w, float h)
+    {
+        var go = new GameObject(name, typeof(RectTransform),
+            typeof(CanvasGroup));
+        go.transform.SetParent(root, false);
+        Place(go, center.x, center.y, w, h);
+        return go;
+    }
+
+    private Image FxEllipse(Transform parent, float dx, float dy,
+        float w, float h, Color col)
+    {
+        var img = PanelIn(parent, dx, dy, w, h, col, false);
+        img.sprite = circleSprite;
+        img.type = Image.Type.Simple;
+        return img;
+    }
+
+    // 火球组（炸弹/王炸共用）：167x115 橙红分层火焰+旋涡+球心字
+    private void BuildFireball(Transform root, Vector2 center,
+        string word)
+    {
+        var g = FxGroup("FxFireball", root, center, 167f, 115f);
+        var gt = g.transform;
+        FxEllipse(gt, 0, 2f, 167f, 115f,
+            new Color(0.86f, 0.25f, 0.05f, 0.62f));
+        FxEllipse(gt, -34f, -16f, 70f, 62f,
+            new Color(0.98f, 0.45f, 0.09f, 0.72f));
+        FxEllipse(gt, 36f, -18f, 66f, 60f,
+            new Color(0.92f, 0.35f, 0.05f, 0.72f));
+        FxEllipse(gt, -40f, 20f, 72f, 58f,
+            new Color(0.86f, 0.15f, 0.15f, 0.68f));
+        FxEllipse(gt, 42f, 22f, 72f, 60f,
+            new Color(0.73f, 0.11f, 0.11f, 0.68f));
+        FxEllipse(gt, 0, -24f, 84f, 58f,
+            new Color(0.98f, 0.45f, 0.09f, 0.64f));
+        FxEllipse(gt, 0, 6f, 62f, 52f,
+            new Color(0.98f, 0.75f, 0.14f, 0.78f));
+        // 旋涡火舌：绕圈斜置的橙红椭圆，随组旋转
+        var swirl = FxGroup("FxSwirl", gt, Vector2.zero, 184f, 128f);
+        PlaceIn(swirl, 0, 0, 184f, 128f);
+        for (int i = 0; i < 8; i++)
+        {
+            float a = i * Mathf.PI / 4f;
+            var tongue = FxEllipse(swirl.transform,
+                Mathf.Cos(a) * 72f, Mathf.Sin(a) * 46f,
+                52f, 20f, i % 2 == 0
+                    ? new Color(0.98f, 0.45f, 0.09f, 0.75f)
+                    : new Color(0.86f, 0.15f, 0.15f, 0.7f));
+            tongue.transform.localRotation =
+                Quaternion.Euler(0, 0, -a * Mathf.Rad2Deg - 35f);
+        }
+        var shadow = LabelIn(gt, word, 37f,
+            new Color(0.50f, 0.12f, 0.12f, 0.9f),
+            0, 2.5f, 160f, 52f);
+        shadow.transform.SetAsLastSibling();
+        var label = LabelIn(gt, word, 37f,
+            new Color(1f, 0.95f, 0.84f), 0, 0, 160f, 52f);
+        label.transform.SetAsLastSibling();
+        var part = AddFxPart("fireball", g, 0, Color.white, center);
+        part.Segs.Add(swirl.GetComponent<RectTransform>());
+        // 烟团染牌：287x143，火球后浮现淡出
+        var smoke = FxEllipse(root, 0, 0, 287f, 143f,
+            new Color(0.92f, 0.32f, 0.14f, 0.4f));
+        Place(smoke.gameObject, center.x, center.y, 287f, 143f);
+        smoke.transform.SetAsFirstSibling();
+        AddFxPart("smoketint", smoke.gameObject, 0,
+            smoke.color, center);
+    }
+
+    private void BuildRocket(Transform root, Vector2 center)
+    {
+        // 朱红鎏金火箭 109x185（照试玩 SVG 比例）：双助推器
+        // 奶油机身红尖金带、鎏金尾翼、红主机身金鼻锥、翡翠舷窗
+        var g = FxGroup("FxRocket", root, center, 109f, 185f);
+        var gt = g.transform;
+        var flames = new List<RectTransform>();
+        foreach (float fx in new[] { -33f, 0f, 33f })
+        {
+            float fw = fx == 0f ? 22f : 15f;
+            float fh = fx == 0f ? 42f : 30f;
+            var fl = FxEllipse(gt, fx, 82f + fh / 2f - 6f, fw, fh,
+                new Color(0.98f, 0.45f, 0.09f, 0.9f));
+            flames.Add(fl.GetComponent<RectTransform>());
+            var flIn = FxEllipse(gt, fx, 82f + fh / 3f - 6f,
+                fw * 0.55f, fh * 0.62f,
+                new Color(0.99f, 0.83f, 0.30f, 0.95f));
+            flames.Add(flIn.GetComponent<RectTransform>());
+        }
+        foreach (float bx in new[] { -33f, 33f })
+        {
+            PanelIn(gt, bx, 22f, 15f, 68f,
+                new Color(1f, 0.97f, 0.90f), true, 7f);
+            PanelIn(gt, bx, -6f, 15f, 24f,
+                new Color(0.86f, 0.15f, 0.15f), true, 7f);
+            PanelIn(gt, bx, 38f, 15f, 5f,
+                new Color(0.96f, 0.77f, 0.33f), false);
+            PanelIn(gt, bx, 60f, 17f, 10f,
+                new Color(0.25f, 0.28f, 0.34f), true, 3f);
+        }
+        foreach (float sgn in new[] { -1f, 1f })
+        {
+            var fin = PanelIn(gt, sgn * 27f, 44f, 16f, 44f,
+                new Color(0.96f, 0.65f, 0.14f), true, 7f);
+            fin.transform.localRotation =
+                Quaternion.Euler(0, 0, sgn * 24f);
+        }
+        PanelIn(gt, 0, 4f, 42f, 140f,
+            new Color(0.86f, 0.15f, 0.15f), true, 20f);
+        PanelIn(gt, 0, -52f, 38f, 46f,
+            new Color(0.96f, 0.77f, 0.33f), true, 18f);
+        PanelIn(gt, 0, -28f, 40f, 8f,
+            new Color(0.50f, 0.12f, 0.12f), false);
+        PanelIn(gt, 0, 16f, 24f, 84f,
+            new Color(1f, 0.97f, 0.90f), true, 10f);
+        var winRing = FxEllipse(gt, 0, -6f, 30f, 30f,
+            new Color(0.96f, 0.77f, 0.33f));
+        winRing.transform.SetAsLastSibling();
+        var win = FxEllipse(gt, 0, -6f, 23f, 23f,
+            new Color(0.18f, 0.83f, 0.75f));
+        win.transform.SetAsLastSibling();
+        var star = LabelIn(gt, "★", 19f,
+            new Color(0.86f, 0.15f, 0.15f), 0, 34f, 30f, 26f);
+        star.transform.SetAsLastSibling();
+        PanelIn(gt, 0, 62f, 42f, 16f,
+            new Color(0.96f, 0.77f, 0.33f), true, 7f);
+        PanelIn(gt, 0, 76f, 26f, 12f,
+            new Color(0.25f, 0.28f, 0.34f), true, 4f);
+        g.SetActive(false);
+        var part = AddFxPart("rocket", g, 0, Color.white, center);
+        part.Segs.AddRange(flames);
+    }
+
+    private void BuildFx(string text)
+    {
+        RunLog(LOG_TURN, "特效触发 kind=" + fxKind + " text=" + text
+            + " state=" + state + " phase=" + phase);
+        if (fxRoot != null)
+        {
+            fxRoot.SetActive(false);
+            Destroy(fxRoot);
+            fxRoot = null;
+        }
+        ClearFxParts();
+        fxPoolCursor = 0;
+        fxLabelCursor = 0;
+        fxRoot = new GameObject("FxRoot", typeof(RectTransform),
+            typeof(CanvasGroup));
+        fxRoot.transform.SetParent(fxLayer, false);
+        Full(fxRoot);
+        fxGroup = fxRoot.GetComponent<CanvasGroup>();
+        fxGroup.alpha = 1f;
+        var root = fxRoot.transform;
+        Vector2 center = fxOrigin;
+        float scale = IsWebExtras() ? 0.55f : 0.8f;
+
+        string word = text;
+        if (fxKind == "bomb") word = "炸弹";
+        else if (fxKind == "jokerBomb") word = "王炸";
+        else if (fxKind == "pairSeq") word = "连对";
+
+        fxDur = 0.95f;
+        if (fxKind == "jokerBomb") fxDur = 2.62f;
+        else if (fxKind == "sflush") fxDur = 1.30f;
+        else if (fxKind == "straight" || fxKind == "pairSeq")
+            fxDur = 0.90f;
+        else if (fxKind == "trioSeq") fxDur = 1.34f;
+        else if (fxKind == "settlement") fxDur = 4.60f;
+
+        EnsureFxSparkRoot();
+
+        if (fxKind == "bomb" || fxKind == "jokerBomb")
+        {
+            var flash = Panel(root, W / 2f, H / 2f, W, H,
+                new Color(1f, 0.97f, 0.88f, 0f), false);
+            AddFxPart("flash", flash.gameObject, 0,
+                new Color(1f, 0.97f, 0.88f,
+                    fxKind == "bomb" ? 0.10f : 0f),
+                new Vector2(W / 2f, H / 2f));
+            BuildFireball(root, center, word);
+            FxFlameParts(center, FxN(13, scale), 0.5f);
+            FxSparks(center, FxN(34, scale),
+                new[]
+                {
+                    new Color(0.98f, 0.75f, 0.14f),
+                    new Color(0.98f, 0.57f, 0.24f),
+                    new Color(0.98f, 0.45f, 0.09f),
+                    new Color(0.86f, 0.15f, 0.15f),
+                }, 330f, 0.55f, 5.2f, 480f);
+            AddFxRing(root, center, new Color(0.98f, 0.45f, 0.09f),
+                0f, W * 0.15f, 0.55f);
+            FxSmoke(center, FxN(7, scale), 0.7f);
+            if (fxKind == "jokerBomb")
+            {
+                BuildRocket(root, center);
+                Vector2 top = new Vector2(center.x, SafeH * 0.15f);
+                // 点火/升空尾焰烟迹（按火箭轨迹预置延迟粒子）
+                for (int i = 0; i < FxN(16, scale); i++)
+                {
+                    float d = 0.82f + i * 0.065f;
+                    float ry = d < 1.18f ? center.y
+                        : Mathf.Lerp(center.y, top.y,
+                            (d - 1.18f) / 0.70f);
+                    AddFxParticle("flame",
+                        new Vector2(center.x + FxRand(-5f, 5f),
+                            ry + 78f),
+                        new Vector2(FxRand(-30f, 30f),
+                            FxRand(120f, 220f)),
+                        FxRand(0.28f, 0.46f), FxRand(17f, 32f),
+                        new Color(0.98f, 0.55f, 0.12f, 0.85f),
+                        d, 0f, 0.9f, 30f);
+                    AddFxParticle("smoke",
+                        new Vector2(center.x + FxRand(-10f, 10f),
+                            ry + 92f),
+                        new Vector2(FxRand(-30f, 30f),
+                            FxRand(30f, 76f)),
+                        FxRand(1f, 1.6f), FxRand(36f, 64f),
+                        new Color(0.42f, 0.30f, 0.27f, 0.4f),
+                        d, -36f, 0.95f, 50f);
+                }
+                AddFxRing(root,
+                    new Vector2(center.x, center.y + SafeH * 0.16f),
+                    new Color(0.98f, 0.45f, 0.09f), 0.82f,
+                    W * 0.14f, 0.55f);
+                // 高空绽放 1.88s
+                FxFlameParts(top, FxN(18, scale), 0.42f, 1.88f);
+                FxSparks(top, FxN(60, scale),
+                    new[]
+                    {
+                        new Color(0.98f, 0.75f, 0.14f),
+                        new Color(0.98f, 0.57f, 0.24f),
+                        new Color(0.98f, 0.45f, 0.09f),
+                        new Color(0.86f, 0.15f, 0.15f),
+                        new Color(0.96f, 0.45f, 0.71f),
+                    }, 380f, 0.8f, 5.4f, 380f, 1.88f);
+                for (int i = 0; i < FxN(16, scale); i++)
+                {
+                    float a = FxRand(0f, Mathf.PI * 2f);
+                    float sp = FxRand(45f, 230f);
+                    AddFxParticle("star", top,
+                        new Vector2(Mathf.Cos(a) * sp,
+                            Mathf.Sin(a) * sp - 70f),
+                        FxRand(0.7f, 1.4f), FxRand(4f, 10f),
+                        new Color(0.98f, 0.75f, 0.14f),
+                        1.88f, 140f, 0.975f);
+                }
+                AddFxRing(root, top, new Color(0.98f, 0.45f, 0.09f),
+                    1.88f, W * 0.26f, 0.70f);
+                FxSmoke(top, FxN(8, scale), 0.8f, 1.88f);
+                FxCoins(new Vector2(top.x, top.y + SafeH * 0.06f),
+                    FxN(16, scale), W * 0.11f, 2.18f);
+            }
+        }
+        else if (fxKind == "sflush")
+        {
+            Vector2 fc = new Vector2(center.x,
+                center.y + SafeH * 0.06f);
+            var g = FxGroup("FxFlush", root, fc, 593f, 287f);
+            var gt = g.transform;
+            FxEllipse(gt, -120f, 18f, 300f, 170f,
+                new Color(1f, 0.75f, 0.86f, 0.62f));
+            FxEllipse(gt, 10f, -16f, 340f, 190f,
+                new Color(1f, 0.90f, 0.95f, 0.72f));
+            FxEllipse(gt, 140f, 18f, 280f, 160f,
+                new Color(0.67f, 0.88f, 1f, 0.58f));
+            FxEllipse(gt, 0, 52f, 400f, 130f,
+                new Color(1f, 0.67f, 0.82f, 0.52f));
+            var shadow = LabelIn(gt, word, 129f,
+                new Color(1f, 1f, 1f, 0.85f), 0, 3f, 580f, 160f);
+            shadow.transform.SetAsLastSibling();
+            var label = LabelIn(gt, word, 129f,
+                new Color(0.96f, 0.25f, 0.56f), 0, 0, 580f, 160f);
+            label.transform.SetAsLastSibling();
+            label.transform.localRotation =
+                Quaternion.Euler(0, 0, 6f);
+            shadow.transform.localRotation =
+                Quaternion.Euler(0, 0, 6f);
+            AddFxPart("flush", g, 0, Color.white, fc);
+            FxGlow(center, FxN(14, scale),
+                new Color(1f, 0.80f, 0.90f, 0.75f), 0.95f);
+            Color[] petalCols =
+            {
+                new Color(1f, 0.83f, 0.91f),
+                new Color(1f, 0.72f, 0.84f),
+                new Color(1f, 0.95f, 0.97f),
+                new Color(0.98f, 0.66f, 0.83f),
+                new Color(1f, 0.91f, 0.66f),
+            };
+            for (int i = 0; i < FxN(30, scale); i++)
+                AddFxParticle("petal",
+                    new Vector2(center.x + FxRand(-W * 0.24f,
+                            W * 0.24f),
+                        center.y + FxRand(-SafeH * 0.16f,
+                            SafeH * 0.05f)),
+                    new Vector2(FxRand(-26f, 26f),
+                        FxRand(28f, 66f)),
+                    FxRand(1.1f, 1.9f), FxRand(4.5f, 9f),
+                    petalCols[i % petalCols.Length],
+                    FxRand(0f, 0.35f), 0f, 1f, FxRand(-2.6f, 2.6f));
+            for (int i = 0; i < FxN(18, scale); i++)
+            {
+                float a = FxRand(0f, Mathf.PI * 2f);
+                float sp = FxRand(45f, 230f);
+                AddFxParticle("star",
+                    new Vector2(center.x, center.y - SafeH * 0.05f),
+                    new Vector2(Mathf.Cos(a) * sp,
+                        Mathf.Sin(a) * sp - 70f),
+                    FxRand(0.7f, 1.4f), FxRand(4f, 10f),
+                    new Color(1f, 0.83f, 0.91f), 0f, 140f, 0.975f);
+            }
+        }
+        else if (fxKind == "straight" || fxKind == "pairSeq")
+        {
+            bool pink = fxKind == "pairSeq";
+            var g = FxGroup("FxStreak", root, center, 421f, 105f);
+            var gt = g.transform;
+            FxEllipse(gt, 0, 0, 455f, 68f, pink
+                ? new Color(0.96f, 0.45f, 0.71f, 0.42f)
+                : new Color(1f, 0.55f, 0.16f, 0.42f));
+            FxEllipse(gt, 0, 0, 400f, 44f, pink
+                ? new Color(1f, 0.80f, 0.90f, 0.72f)
+                : new Color(1f, 0.80f, 0.35f, 0.72f));
+            FxEllipse(gt, 0, 0, 340f, 20f,
+                new Color(1f, 0.96f, 0.85f, 0.85f));
+            var shadow = LabelIn(gt, word, 50f, pink
+                    ? new Color(0.62f, 0.09f, 0.30f, 0.9f)
+                    : new Color(0.60f, 0.20f, 0.05f, 0.9f),
+                0, 2.7f, 300f, 68f);
+            shadow.transform.SetAsLastSibling();
+            var label = LabelIn(gt, word, 50f, pink
+                    ? new Color(1f, 0.83f, 0.91f)
+                    : new Color(1f, 0.91f, 0.54f),
+                0, 0, 300f, 68f);
+            label.transform.SetAsLastSibling();
+            AddFxPart("streak", g, 0, Color.white, center);
+            FxSparks(new Vector2(center.x - W * 0.16f, center.y),
+                FxN(30, scale), pink
+                    ? new[]
+                    {
+                        new Color(1f, 0.83f, 0.91f),
+                        new Color(0.98f, 0.66f, 0.83f),
+                        Color.white,
+                    }
+                    : new[]
+                    {
+                        new Color(1f, 0.91f, 0.54f),
+                        new Color(1f, 0.69f, 0.13f),
+                        Color.white,
+                    }, 560f, 0.5f, 5f, 60f, 0f, 0f, 0.34f);
+            FxGlow(center, FxN(8, scale), pink
+                ? new Color(1f, 0.80f, 0.90f, 0.7f)
+                : new Color(1f, 0.90f, 0.65f, 0.7f), 0.7f);
+            if (pink)
+            {
+                Color[] heartCols =
+                {
+                    new Color(0.98f, 0.44f, 0.52f),
+                    new Color(0.96f, 0.45f, 0.71f),
+                    new Color(0.99f, 0.65f, 0.65f),
+                    new Color(0.96f, 0.77f, 0.33f),
+                };
+                for (int i = 0; i < FxN(12, scale); i++)
+                    AddFxParticle("heart",
+                        new Vector2(center.x + FxRand(-12f, 12f),
+                            center.y - SafeH * 0.09f),
+                        new Vector2(FxRand(-140f, 140f),
+                            FxRand(-230f, -60f)),
+                        FxRand(0.85f, 1.5f), FxRand(5f, 10f),
+                        heartCols[i % heartCols.Length],
+                        0f, 230f, 0.972f);
+            }
+            else
+                for (int i = 0; i < FxN(10, scale); i++)
+                {
+                    float a = FxRand(0f, Mathf.PI * 2f);
+                    float sp = FxRand(45f, 230f);
+                    AddFxParticle("star",
+                        new Vector2(center.x,
+                            center.y - SafeH * 0.08f),
+                        new Vector2(Mathf.Cos(a) * sp,
+                            Mathf.Sin(a) * sp - 70f),
+                        FxRand(0.7f, 1.4f), FxRand(4f, 10f),
+                        new Color(1f, 0.91f, 0.54f),
+                        0f, 140f, 0.975f);
+                }
+        }
+        else if (fxKind == "trioSeq")
+        {
+            var g = FxGroup("FxPlate", root, center, 380f, 118f);
+            var gt = g.transform;
+            PanelIn(gt, 0, 8f, 380f, 118f,
+                new Color(0f, 0f, 0f, 0.5f), true, 18f);
+            PanelIn(gt, 0, 0, 380f, 118f,
+                new Color(1f, 0.82f, 0.35f, 0.95f), true, 18f);
+            GradPanelIn(gt, 0, 0, 374f, 112f,
+                new Color(0.72f, 0.76f, 0.82f, 0.97f),
+                new Color(0.38f, 0.42f, 0.50f, 0.97f), 15f);
+            foreach (float bx in new[] { -168f, 168f })
+            foreach (float by in new[] { -34f, 34f })
+            {
+                var bolt = FxEllipse(gt, bx, by, 10f, 10f,
+                    new Color(0.25f, 0.28f, 0.34f));
+                bolt.transform.SetAsLastSibling();
+            }
+            var label = LabelIn(gt, word, 60f,
+                new Color(0.16f, 0.18f, 0.24f), 0, 0, 320f, 80f);
+            label.transform.SetAsLastSibling();
+            var part = AddFxPart("plate", g, 0, Color.white, center);
+            part.Segs.Add(label.GetComponent<RectTransform>());
+            part.Radius = TextBaseScale(60f);
+            AddFxRing(root, new Vector2(center.x, center.y + 52f),
+                new Color(0.80f, 0.85f, 0.92f), 0.33f,
+                W * 0.345f, 0.80f);
+            FxSparks(center, FxN(26, scale),
+                new[]
+                {
+                    new Color(1f, 0.80f, 0.25f),
+                    new Color(1f, 0.55f, 0.12f),
+                    new Color(0.95f, 0.30f, 0.10f),
+                    new Color(1f, 0.92f, 0.60f),
+                }, 330f, 0.7f, 5.4f, 430f, 0.33f);
+        }
+        else if (fxKind == "settlement")
+        {
+            var flash = Panel(root, W / 2f, H / 2f, W, H,
+                new Color(1f, 0.97f, 0.88f, 0f), false);
+            AddFxPart("flash", flash.gameObject, 0,
+                new Color(1f, 0.97f, 0.88f, 0.35f),
+                new Vector2(W / 2f, H / 2f));
+            Vector2 rc = new Vector2(W / 2f, SafeH * 0.40f);
+            var rays = FxGroup("FxRays", root, rc, 700f, 700f);
+            for (int i = 0; i < 12; i++)
+            {
+                var ray = PanelIn(rays.transform, 0, -175f, 42f,
+                    350f, new Color(1f, 0.84f, 0.47f, 0.16f),
+                    false);
+                var holder = FxGroup("Ray", rays.transform,
+                    Vector2.zero, 10f, 10f);
+                PlaceIn(holder, 0, 0, 10f, 10f);
+                ray.transform.SetParent(holder.transform, false);
+                PlaceIn(ray.gameObject, 0, -175f, 42f, 350f);
+                holder.transform.localRotation =
+                    Quaternion.Euler(0, 0, i * 30f);
+            }
+            AddFxPart("rays", rays, 0, Color.white, rc);
+            string banner = text == "" ? "我方获胜" : text;
+            fxShadowLabel = Label(root, banner, 78f,
+                new Color(0.42f, 0.20f, 0.01f, 0.9f),
+                W / 2f, SafeH * 0.20f + 2.8f, 720f, 104f);
+            fxLabel = Label(root, banner, 78f,
+                new Color(1f, 0.84f, 0.30f),
+                W / 2f, SafeH * 0.20f, 720f, 104f);
+            fxLabelBaseScale = TextBaseScale(78f);
+            FxCoins(new Vector2(W * 0.5f, SafeH * 0.42f),
+                FxN(42, scale), W * 0.20f, 0f);
+            FxRibbons(FxN(64, scale), 0f);
+            foreach (float sx in new[] { 0.2f, 0.8f })
+                for (int i = 0; i < FxN(26, scale); i++)
+                {
+                    float a = FxRand(0f, Mathf.PI * 2f);
+                    float sp = FxRand(45f, 230f);
+                    AddFxParticle("star",
+                        new Vector2(W * sx, SafeH * 0.30f),
+                        new Vector2(Mathf.Cos(a) * sp,
+                            Mathf.Sin(a) * sp - 70f),
+                        FxRand(0.7f, 1.4f), FxRand(4f, 10f),
+                        new Color(0.99f, 0.90f, 0.54f),
+                        0f, 140f, 0.975f);
+                }
+            AddFxRing(root, rc, new Color(0.98f, 0.80f, 0.08f),
+                0f, W * 0.50f, 1.25f);
+            for (int i = 0; i < FxN(30, scale); i++)
+                AddFxParticle("coin",
+                    new Vector2(FxRand(W * 0.04f, W * 0.96f),
+                        -24f - FxRand(0f, SafeH * 0.5f)),
+                    new Vector2(FxRand(-24f, 24f),
+                        FxRand(115f, 250f)),
+                    FxRand(2.5f, 3.6f), FxRand(9f, 15f) * 2f,
+                    new Color(0.96f, 0.77f, 0.33f),
+                    1.05f + FxRand(0f, 0.75f), 145f, 1f,
+                    FxRand(6f, 12f));
+            FxRibbons(FxN(40, scale), 1.05f);
+            FxCoins(new Vector2(W * 0.5f, SafeH * 0.50f),
+                FxN(26, scale), W * 0.26f, 2.05f);
         }
 
-        for (int i = sparkN; i < fxSparkPool.Count; i++)
+        for (int i = fxPoolCursor; i < fxSparkPool.Count; i++)
             if (fxSparkPool[i] != null)
                 fxSparkPool[i].gameObject.SetActive(false);
-
-        // 大字（字号照 Godot，影 +2/+2）
-        float size = 52f;
-        if (fxKind == "jokerBomb") size = 88f;
-        else if (fxKind == "sflush") size = 76f;
-        else if (fxKind == "trioSeq" || fxKind == "pairSeq") size = 72f;
-        else if (fxKind == "straight") size = 64f;
-        else if (fxKind == "bomb")
-            size = 70f + Mathf.Min(26f, fxCount * 3f);
-        fxShadowLabel = Label(root, text, size,
-            new Color(0.35f, 0.05f, 0.02f, 0.75f),
-            center.x + 2f, center.y + 2f, 720f, size + 24f);
-        Color ink = new Color(1f, 0.86f, 0.38f);
-        if (fxKind == "sflush") ink = new Color(1f, 0.62f, 0.85f);
-        else if (fxKind == "straight")
-            ink = btnStyle == "guofeng"
-                ? new Color(0.65f, 0.95f, 0.80f)
-                : new Color(0.45f, 0.90f, 1f);
-        else if (fxKind == "trioSeq") ink = new Color(0.16f, 0.18f, 0.24f);
-        fxLabel = Label(root, text, size, ink, center.x, center.y,
-            720f, size + 24f);
-        if (text == "")
-        {
-            fxLabel.gameObject.SetActive(false);
-            fxShadowLabel.gameObject.SetActive(false);
-        }
-        fxLabelBaseScale = TextBaseScale(size);
+        for (int i = fxLabelCursor; i < fxLabelPool.Count; i++)
+            if (fxLabelPool[i] != null)
+                fxLabelPool[i].gameObject.SetActive(false);
         fxT = 0f;
         UpdateFx(0f);
     }
 
     private void AddFxRing(Transform root, Vector2 center, Color col,
-        float delay)
+        float delay, float maxR, float ttl)
     {
-        var ring = Panel(root, center.x, center.y, 80f, 80f,
+        var ring = Panel(root, center.x, center.y, 80f, 46f,
             WithA(col, 0.8f), false);
         ring.sprite = RingSprite(0.982f);
         ring.type = Image.Type.Simple;
-        AddFxPart("ring", ring.gameObject, 0, col, center, delay);
+        var part = AddFxPart("ring", ring.gameObject, 0, col,
+            center, delay);
+        part.Radius = maxR;
+        part.Ttl = ttl;
+        ring.gameObject.SetActive(delay <= 0f);
     }
 
-    // 清特效层但保留火花池：原 Clear(fxLayer) 每局/回
-    // 首页/进贡都把预建好的 44 火花整池销毁，首炸重建。
-    // 只销毁特效根/进贡面板等其余子件，火花根藏起复用
+    // 清特效层但保留火花池
     private void ClearFxLayerKeepSparks()
     {
         for (int i = fxLayer.childCount - 1; i >= 0; i--)
@@ -9468,20 +9974,35 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         if (fxT < 0f) return;
         fxT += dt;
-        // 震屏（炸弹/天王炸前 0.42s，照 Godot shake_x）
-        float shakeX = 0f;
-        if (fxT < 0.42f && (fxKind == "bomb" || fxKind == "jokerBomb"))
+        float t = fxT;
+        // 震屏照试玩：炸弹 0.30s/5、王炸分段、钢板落点 0.30s/5
+        float shakeAmp = 0f;
+        if (fxKind == "bomb" && t < 0.30f)
+            shakeAmp = 5f * (1f - t / 0.30f);
+        else if (fxKind == "jokerBomb")
         {
-            float amp = fxKind == "jokerBomb"
-                ? 9f : Mathf.Min(8f, 3f + fxCount * 0.7f);
-            shakeX = Mathf.Sin(fxT * 55f) * amp * (1f - fxT / 0.42f);
+            if (t < 0.42f) shakeAmp = 8f * (1f - t / 0.42f);
+            else if (t >= 0.82f && t < 1.18f) shakeAmp = 3.5f;
+            else if (t >= 1.18f && t < 1.80f)
+                shakeAmp = 5f * (1f - (t - 1.18f) / 0.62f);
+            else if (t >= 1.88f && t < 2.36f)
+                shakeAmp = 7f * (1f - (t - 1.88f) / 0.48f);
         }
-        if (tableRt != null && shakeX != lastShakeX)
+        else if (fxKind == "trioSeq" && t >= 0.33f && t < 0.63f)
+            shakeAmp = 5f * (1f - (t - 0.33f) / 0.30f);
+        float shakeX = shakeAmp > 0f
+            ? Mathf.Sin(t * 91f) * shakeAmp : 0f;
+        float shakeY = shakeAmp > 0f
+            ? Mathf.Cos(t * 113f) * shakeAmp * 0.7f : 0f;
+        if (tableRt != null &&
+            (Mathf.Abs(shakeX - lastShakeX) > 0.01f ||
+             Mathf.Abs(shakeY - lastShakeY) > 0.01f))
         {
             lastShakeX = shakeX;
-            tableRt.anchoredPosition = new Vector2(shakeX, 0f);
+            lastShakeY = shakeY;
+            tableRt.anchoredPosition = new Vector2(shakeX, shakeY);
         }
-        if (fxT > 1.70f)
+        if (t > fxDur)
         {
             fxT = -1f;
             fxGroup = null;
@@ -9490,6 +10011,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             fxShadowLabel = null;
             ClearFxParts();
             if (fxSparkRoot != null) fxSparkRoot.SetActive(false);
+            if (tableRt != null)
+                tableRt.anchoredPosition = Vector2.zero;
+            lastShakeX = 0f;
+            lastShakeY = 0f;
             if (phase != "tribute" && fxRoot != null)
             {
                 fxRoot.SetActive(false);
@@ -9498,151 +10023,325 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
             return;
         }
-        float t = fxT;
-        float fade = Mathf.Clamp01(1f - Mathf.Max(0f, t - 1.15f) / 0.55f);
-        float grow = EaseOutBack(Mathf.Clamp01(t / 0.30f));
-        if (fxGroup != null) fxGroup.alpha = fade;
-        if (fxSparkGroup != null)
-            fxSparkGroup.alpha = fade *
-                Mathf.Clamp01(1f - t / 1.40f);
-        // StyleText 已 0.5 缩放实现小数号，生长须 0.5*grow 防双倍字号
-        if (fxLabel != null)
+        // 结算横幅：1.85 砸入→0.94→1.05→1，2.4s 上飘淡出
+        if (fxLabel != null && fxKind == "settlement")
         {
-            float fxBs = fxLabelBaseScale * grow;
-            fxLabel.transform.localScale =
-                new Vector3(fxBs, fxBs, 1f);
-            var c = fxLabel.color; c.a = fade; fxLabel.color = c;
+            float sc = FxSeg(t,
+                new[] { 0f, 0.36f, 0.53f, 0.72f, 1.97f, 2.40f },
+                new[] { 1.85f, 0.94f, 1.05f, 1f, 1.015f, 1.04f });
+            float al = FxSeg(t,
+                new[] { 0f, 0.10f, 1.97f, 2.40f },
+                new[] { 0f, 1f, 1f, 0f });
+            float rise = FxSeg(t,
+                new[] { 0f, 1.97f, 2.40f },
+                new[] { 0f, 14f, 60f });
+            float bs = fxLabelBaseScale * sc;
+            fxLabel.transform.localScale = new Vector3(bs, bs, 1f);
+            SetFxPos(fxLabel.GetComponent<RectTransform>(),
+                new Vector2(W / 2f, SafeH * 0.20f - rise));
+            var c = fxLabel.color; c.a = al; fxLabel.color = c;
+            if (fxShadowLabel != null)
+            {
+                fxShadowLabel.transform.localScale =
+                    new Vector3(bs, bs, 1f);
+                SetFxPos(fxShadowLabel.GetComponent<RectTransform>(),
+                    new Vector2(W / 2f, SafeH * 0.20f + 2.8f - rise));
+                var sc2 = fxShadowLabel.color;
+                sc2.a = 0.9f * al;
+                fxShadowLabel.color = sc2;
+            }
         }
-        if (fxShadowLabel != null)
-        {
-            float fxBs2 = fxLabelBaseScale * grow;
-            fxShadowLabel.transform.localScale =
-                new Vector3(fxBs2, fxBs2, 1f);
-            var c = fxShadowLabel.color;
-            c.a = 0.75f * fade;
-            fxShadowLabel.color = c;
-        }
-        Vector2 center = new Vector2(W / 2f, SafeH * 0.38f);
         foreach (var part in fxParts)
         {
             if (part.Rt == null) continue;
             switch (part.Kind)
             {
                 case "flash":
+                {
+                    float dur = fxKind == "settlement" ? 0.42f : 0.18f;
+                    float a = part.BaseColor.a * FxSeg(t,
+                        new[] { 0f, dur * 0.14f, dur },
+                        new[] { 0f, 1f, 0f });
+                    part.Img.color = WithA(part.BaseColor, a);
+                    break;
+                }
+                case "fireball":
+                {
+                    float hold = fxKind == "jokerBomb" ? 0.65f : 0.62f;
+                    float sc = FxSeg(t,
+                        new[] { 0f, hold * 0.30f, hold * 0.48f,
+                            hold * 0.72f, hold },
+                        new[] { 0.30f, 1.16f, 1.0f, 1.08f, 1.22f });
+                    float al = FxSeg(t,
+                        new[] { 0f, hold * 0.12f, hold * 0.72f, hold },
+                        new[] { 0f, 1f, 0.92f, 0f });
+                    float dy = FxSeg(t,
+                        new[] { 0f, hold * 0.72f, hold },
+                        new[] { 0f, -2f, -7f });
+                    part.Rt.localScale = new Vector3(sc, sc, 1f);
+                    SetFxPos(part.Rt, part.BasePos +
+                        new Vector2(0f, dy));
+                    var cg = part.Rt.GetComponent<CanvasGroup>();
+                    if (cg == null)
+                        cg = part.Rt.gameObject
+                            .AddComponent<CanvasGroup>();
+                    cg.alpha = al;
+                    if (part.Segs.Count > 0)
+                        part.Segs[0].localRotation =
+                            Quaternion.Euler(0, 0,
+                                -150f * Mathf.Clamp01(t / hold));
+                    break;
+                }
+                case "smoketint":
+                {
+                    float hold = fxKind == "jokerBomb" ? 0.65f : 0.62f;
+                    float lt = t - hold * 0.32f;
+                    float dur = hold + 0.26f;
+                    float al = lt < 0f ? 0f : FxSeg(lt,
+                        new[] { 0f, dur * 0.42f, dur * 0.74f, dur },
+                        new[] { 0f, 0.45f, 0.28f, 0f });
+                    float sc = lt < 0f ? 0.7f : FxSeg(lt,
+                        new[] { 0f, dur * 0.42f, dur },
+                        new[] { 0.7f, 1f, 1.25f });
+                    part.Rt.localScale = new Vector3(sc, sc, 1f);
                     part.Img.color = WithA(part.BaseColor,
-                        part.BaseColor.a * Mathf.Clamp01(t / 0.15f));
-                    break;
-                case "ray":
-                {
-                    float ang = Mathf.PI * 2f * part.Index / 12f +
-                        t * 0.6f;
-                    float len = Mathf.Lerp(60f, 560f,
-                        EaseOutCubic(Mathf.Clamp01(t / 0.5f)));
-                    var dir = new Vector2(Mathf.Cos(ang),
-                        Mathf.Sin(ang));
-                    part.Rt.sizeDelta = new Vector2(len, 5f);
-                    SetFxPos(part.Rt, center + dir * len / 2f);
-                    part.Rt.localRotation = Quaternion.Euler(0, 0,
-                        -ang * Mathf.Rad2Deg);
+                        al / 0.45f * part.BaseColor.a);
                     break;
                 }
-                case "ring":
+                case "flush":
                 {
-                    float rt2 = Mathf.Max(0f, t - part.Delay);
-                    float rr = Mathf.Lerp(30f, 210f,
-                        EaseOutCubic(Mathf.Clamp01(rt2 / 0.55f)));
-                    part.Rt.sizeDelta = new Vector2(rr * 2f, rr * 2f);
-                    SetFxPos(part.Rt, part.BasePos);
-                    part.Img.color = WithA(part.BaseColor,
-                        0.8f * Mathf.Clamp01(1f - rt2 / 0.8f));
-                    if (part.Rt.gameObject.activeSelf
-                        != (t >= part.Delay))
-                        part.Rt.gameObject.SetActive(t >= part.Delay);
+                    float sc = FxSeg(t,
+                        new[] { 0f, 0.30f, 0.48f, 0.92f, 1.15f },
+                        new[] { 0.72f, 1.05f, 1f, 1.01f, 1.03f });
+                    float al = FxSeg(t,
+                        new[] { 0f, 0.14f, 0.92f, 1.15f },
+                        new[] { 0f, 1f, 1f, 0f });
+                    float dy = FxSeg(t,
+                        new[] { 0f, 0.48f, 0.92f, 1.15f },
+                        new[] { 0f, -6f, -14f, -34f });
+                    part.Rt.localScale = new Vector3(sc, sc, 1f);
+                    SetFxPos(part.Rt, part.BasePos +
+                        new Vector2(0f, dy));
+                    var cg = part.Rt.GetComponent<CanvasGroup>();
+                    if (cg == null)
+                        cg = part.Rt.gameObject
+                            .AddComponent<CanvasGroup>();
+                    cg.alpha = al;
                     break;
                 }
-                case "fire":
+                case "streak":
                 {
-                    float fr = Mathf.Lerp(24f, 140f + fxCount * 10f,
-                        EaseOutCubic(Mathf.Clamp01(t / 0.45f)));
-                    float d = (fr - part.Index * 26f) * 2f;
-                    if (part.Rt.gameObject.activeSelf != (d > 4f))
-                        part.Rt.gameObject.SetActive(d > 4f);
-                    if (d > 4f)
-                        part.Rt.sizeDelta = new Vector2(d, d);
-                    break;
-                }
-                case "band":
-                {
-                    float sweep = Mathf.Lerp(-W * 0.6f, W * 0.6f,
-                        EaseOutCubic(Mathf.Clamp01(t / 0.65f)));
-                    SetFxPos(part.Rt, new Vector2(
-                        center.x + sweep - part.Index * 46f, center.y));
-                    break;
-                }
-                case "glyph":
-                {
-                    float rise = EaseOutCubic(Mathf.Clamp01(t / 0.9f)) *
-                        (120f + (part.Index % 3) * 26f);
-                    SetFxPos(part.Rt, new Vector2(part.BasePos.x,
-                        part.BasePos.y - rise));
+                    float dx = FxSeg(t,
+                        new[] { 0f, 0.23f, 0.42f, 0.68f },
+                        new[] { -93f, 0f, 17f, 84f });
+                    float sx = FxSeg(t,
+                        new[] { 0f, 0.23f, 0.42f, 0.68f },
+                        new[] { 0.55f, 1.06f, 1f, 0.9f });
+                    float al = FxSeg(t,
+                        new[] { 0f, 0.12f, 0.42f, 0.68f },
+                        new[] { 0f, 1f, 1f, 0f });
+                    part.Rt.localScale = new Vector3(sx, 1f, 1f);
+                    SetFxPos(part.Rt, part.BasePos +
+                        new Vector2(dx, 0f));
+                    var cg = part.Rt.GetComponent<CanvasGroup>();
+                    if (cg == null)
+                        cg = part.Rt.gameObject
+                            .AddComponent<CanvasGroup>();
+                    cg.alpha = al;
                     break;
                 }
                 case "plate":
                 {
-                    float drop = EaseOutCubic(
-                        Mathf.Clamp01(t / 0.34f));
-                    SetFxPos(part.Rt, new Vector2(center.x,
-                        center.y - (1f - drop) * 120f));
-                    break;
-                }
-                case "arc":
-                {
-                    int i = part.Index / 2;
-                    int side = part.Index % 2;
-                    float rr = (86f + i * 30f) * grow;
-                    float a0 = (side == 0 ? Mathf.PI * 1.05f
-                        : Mathf.PI * 0.05f) + t * 0.5f;
-                    float a1 = (side == 0 ? Mathf.PI * 1.95f
-                        : Mathf.PI * 0.95f) + t * 0.5f;
-                    for (int k = 0; k < part.Segs.Count; k++)
+                    float dy = FxSeg(t,
+                        new[] { 0f, 0.34f, 1.15f },
+                        new[] { -120f, 0f, 0f });
+                    float al = FxSeg(t,
+                        new[] { 0f, 0.72f, 1.15f },
+                        new[] { 1f, 1f, 0f });
+                    SetFxPos(part.Rt, part.BasePos +
+                        new Vector2(0f, dy));
+                    var cg = part.Rt.GetComponent<CanvasGroup>();
+                    if (cg == null)
+                        cg = part.Rt.gameObject
+                            .AddComponent<CanvasGroup>();
+                    cg.alpha = al;
+                    if (part.Segs.Count > 0)
                     {
-                        float aa = Mathf.Lerp(a0, a1,
-                            k / (float)part.Segs.Count);
-                        float ab = Mathf.Lerp(a0, a1,
-                            (k + 1) / (float)part.Segs.Count);
-                        var pa = center + new Vector2(
-                            Mathf.Cos(aa), Mathf.Sin(aa)) * rr;
-                        var pb = center + new Vector2(
-                            Mathf.Cos(ab), Mathf.Sin(ab)) * rr;
-                        var seg = part.Segs[k];
-                        seg.sizeDelta = new Vector2(
-                            Vector2.Distance(pa, pb) + 2f, 7f);
-                        SetFxPos(seg, (pa + pb) / 2f);
-                        seg.localRotation = Quaternion.Euler(0, 0,
-                            -Mathf.Atan2(pb.y - pa.y, pb.x - pa.x) *
-                            Mathf.Rad2Deg);
+                        float ws = EaseOutBack(
+                            Mathf.Clamp01(t / 0.30f));
+                        float bs = part.Radius * ws;
+                        part.Segs[0].localScale =
+                            new Vector3(bs, bs, 1f);
                     }
                     break;
                 }
                 case "rocket":
                 {
-                    float rise = EaseOutCubic(Mathf.Clamp01(t / 0.85f));
-                    SetFxPos(part.Rt, new Vector2(part.BasePos.x,
-                        part.BasePos.y - rise * 300f));
-                    float sc = 1f - rise * 0.35f;
+                    bool show = t >= 0.52f && t < 1.88f;
+                    if (part.Rt.gameObject.activeSelf != show)
+                        part.Rt.gameObject.SetActive(show);
+                    if (!show) break;
+                    float sc, y = part.BasePos.y, rot = 0f;
+                    if (t < 0.82f)
+                        sc = FxSeg(t,
+                            new[] { 0.52f, 0.715f, 0.82f },
+                            new[] { 0.40f, 1.08f, 1f });
+                    else if (t < 1.18f)
+                    {
+                        sc = 1f;
+                        y += Mathf.Sin(t * 120f) * 1.5f;
+                    }
+                    else
+                    {
+                        float k = (t - 1.18f) / 0.70f;
+                        float e = k * k * (0.55f + 0.45f * k);
+                        y = Mathf.Lerp(part.BasePos.y,
+                            SafeH * 0.15f, Mathf.Clamp01(e));
+                        sc = FxSeg(t,
+                            new[] { 1.18f, 1.39f, 1.635f, 1.88f },
+                            new[] { 1f, 0.97f, 0.90f, 0.84f });
+                        rot = FxSeg(t,
+                            new[] { 1.18f, 1.39f, 1.635f, 1.88f },
+                            new[] { 0f, 1.6f, -1.2f, 0f });
+                    }
                     part.Rt.localScale = new Vector3(sc, sc, 1f);
+                    part.Rt.localRotation =
+                        Quaternion.Euler(0, 0, rot);
+                    SetFxPos(part.Rt,
+                        new Vector2(part.BasePos.x, y));
+                    bool flames = t >= 0.82f;
+                    float flick = flames
+                        ? 0.82f + 0.36f * Mathf.Abs(
+                            Mathf.Sin(t * 55f)) : 0.35f;
+                    foreach (var fl in part.Segs)
+                    {
+                        fl.gameObject.SetActive(flames);
+                        fl.localScale = new Vector3(1f, flick, 1f);
+                    }
                     break;
                 }
-                case "spark":
+                case "rays":
                 {
-                    if (dt > 0f)
+                    float al = FxSeg(t,
+                        new[] { 0f, 1.38f, 3.68f, 4.60f },
+                        new[] { 0f, 1f, 0.9f, 0f });
+                    float sc = FxSeg(t,
+                        new[] { 0f, 1.38f, 3.68f, 4.60f },
+                        new[] { 0.7f, 1f, 1.04f, 1.06f });
+                    float rot = FxSeg(t,
+                        new[] { 0f, 1.38f, 3.68f, 4.60f },
+                        new[] { 0f, -38f, -105f, -128f });
+                    part.Rt.localScale = new Vector3(sc, sc, 1f);
+                    part.Rt.localRotation =
+                        Quaternion.Euler(0, 0, rot);
+                    var cg = part.Rt.GetComponent<CanvasGroup>();
+                    if (cg == null)
+                        cg = part.Rt.gameObject
+                            .AddComponent<CanvasGroup>();
+                    cg.alpha = al;
+                    break;
+                }
+                case "ring":
+                {
+                    float lt = t - part.Delay;
+                    bool show = lt >= 0f && lt <= part.Ttl;
+                    if (part.Rt.gameObject.activeSelf != show)
+                        part.Rt.gameObject.SetActive(show);
+                    if (!show) break;
+                    float k = Mathf.Clamp01(lt / part.Ttl);
+                    float r = part.Radius *
+                        (1f - Mathf.Pow(1f - k, 3f));
+                    part.Rt.sizeDelta =
+                        new Vector2(r * 2f, r * 1.16f);
+                    SetFxPos(part.Rt, part.BasePos);
+                    float al = k < 0.1f ? k / 0.1f
+                        : 1f - Mathf.Pow((k - 0.1f) / 0.9f, 1.6f);
+                    part.Img.color = WithA(part.BaseColor,
+                        0.95f * Mathf.Max(0f, al));
+                    break;
+                }
+                default:
+                {
+                    if (!part.Kind.StartsWith("p:")) break;
+                    float lt = t - part.Delay;
+                    bool show = lt >= 0f && lt <= part.Ttl;
+                    if (part.Rt.gameObject.activeSelf != show)
+                        part.Rt.gameObject.SetActive(show);
+                    if (!show) break;
+                    if (dt > 0f && lt > 0f)
                     {
-                        part.Vel = part.Vel *
-                            Mathf.Pow(0.12f, dt) +
-                            new Vector2(0f, 260f) * dt;
+                        part.Vel = new Vector2(
+                            part.Vel.x * Mathf.Pow(part.Drag,
+                                dt * 60f),
+                            (part.Vel.y + part.Grav * dt) *
+                                Mathf.Pow(part.Drag, dt * 60f));
                         part.Pos += part.Vel * dt;
+                        if (part.Kind == "p:petal")
+                            part.Pos.x += Mathf.Sin(
+                                lt * 2.4f + part.Rot) * 36f * dt;
+                        if (part.Kind == "p:ribbon")
+                            part.Pos.x += Mathf.Sin(
+                                lt * 5f + part.Rot) * 44f * dt;
+                        part.Rot += part.Spin * dt * 57.3f;
                     }
+                    float k = Mathf.Clamp01(lt / part.Ttl);
+                    float al = k < 0.1f ? k / 0.1f
+                        : 1f - Mathf.Pow((k - 0.1f) / 0.9f, 1.6f);
+                    al = Mathf.Max(0f, al);
                     SetFxPos(part.Rt, part.Pos);
+                    if (part.Kind == "p:streak")
+                    {
+                        float ang = Mathf.Atan2(part.Vel.y,
+                            part.Vel.x);
+                        part.Rt.localRotation =
+                            Quaternion.Euler(0, 0,
+                                -ang * Mathf.Rad2Deg);
+                        if (part.Img != null)
+                            part.Img.color = WithA(
+                                part.BaseColor, al);
+                    }
+                    else if (part.Kind == "p:coin")
+                    {
+                        float sq = Mathf.Abs(Mathf.Cos(
+                            lt * part.Spin));
+                        part.Rt.localScale =
+                            new Vector3(Mathf.Max(0.12f, sq), 1f, 1f);
+                        if (part.Img != null)
+                            part.Img.color = WithA(
+                                part.BaseColor,
+                                Mathf.Min(1f, al * 1.8f));
+                    }
+                    else if (part.Kind == "p:petal" ||
+                        part.Kind == "p:ribbon")
+                    {
+                        part.Rt.localRotation =
+                            Quaternion.Euler(0, 0, part.Rot);
+                        if (part.Img != null)
+                            part.Img.color = WithA(
+                                part.BaseColor,
+                                Mathf.Min(1f, al * 1.7f) * 0.94f);
+                    }
+                    else if (part.Kind == "p:heart" ||
+                        part.Kind == "p:star")
+                    {
+                        if (part.Kind == "p:star")
+                            part.Rt.localRotation =
+                                Quaternion.Euler(0, 0, lt * 258f);
+                        if (part.Txt != null)
+                            part.Txt.color = WithA(
+                                part.BaseColor, al);
+                    }
+                    else
+                    {
+                        float size = Mathf.Max(2f,
+                            part.Radius + part.Spin * lt);
+                        part.Rt.sizeDelta =
+                            new Vector2(size, size);
+                        if (part.Img != null)
+                            part.Img.color = WithA(
+                                part.BaseColor,
+                                al * part.BaseColor.a);
+                    }
                     break;
                 }
             }
@@ -11736,20 +12435,16 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 // 集八档进 main 约 28M px 爆 4096 图集
                 // （18:46 启动 86 条装不下），收窄后约 9M
                 RingSprite(0.982f);
-                PrewarmGlyphs("顺子", 52f, fontFx);
-                PrewarmGlyphs("钢板三连对", 60f, fontFx);
+                PrewarmGlyphs("顺子连对", 50f, fontFx);
+                PrewarmGlyphs("钢板", 60f, fontFx);
                 PrewarmGlyphs("♠♥♣♦★", 26f, fontFx);
                 break;
             case 40: // 大字字形（同花顺/天王炸/六张炸弹档）
-                PrewarmGlyphs("同花顺", 64f, fontFx);
-                PrewarmGlyphs("天王炸六张弹", 76f, fontFx);
+                PrewarmGlyphs("同花顺", 129f, fontFx);
+                PrewarmGlyphs("炸弹王炸", 37f, fontFx);
                 break;
             case 41: // 大字字形（炸弹档 70/73/79/80）
-                PrewarmGlyphs("四张炸弹", 70f, fontFx);
-                PrewarmGlyphs("五张炸弹", 73f, fontFx);
-                PrewarmGlyphs("七张炸弹", 79f, fontFx);
-                PrewarmGlyphs("八九十张炸弹0123456789",
-                    80f, fontFx);
+                PrewarmGlyphs("♥★", 20f, fontFx);
                 break;
             case 42: // 气泡四座视图建齐藏起
                 for (int seat = 0; seat < 4; seat++)
@@ -15497,6 +16192,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (t >= 4.55f && !dealHandReady && !grouped &&
             Hand.Count > 0 && state == "table")
         {
+            // 手牌层发牌期整层关闭（ArmDealStaticFraming）：
+            // 预备分批激活前必须先开层，否则真实手牌渲染
+            // 不出来、发牌牌面却逐批隐藏，手牌逐批消失
+            // 落定才整排闪现（闪烁回归根因）
+            SetActiveIfChanged(handLayer.gameObject, true);
             dealHandPrebuilding = true;
             RefreshHandBuild();
             dealHandPrebuilding = false;

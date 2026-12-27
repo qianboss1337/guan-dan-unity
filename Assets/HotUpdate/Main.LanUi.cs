@@ -1264,8 +1264,10 @@ public partial class Main : IGuandanNetGame
         if (lan != null) lan.StopDiscovery();
         lanRefreshIcon = null;
         lanSearchDot = null;
-        bool leave = lan != null && !lan.InGame && lan.State != "idle"
-            && !lan.SelftestRunning;
+        // 重连中关大厅也直接离开停重试（不回牌桌干等）
+        bool leave = lan != null && lan.State != "idle"
+            && !lan.SelftestRunning
+            && (!lan.InGame || lan.IsReconnecting);
         overlay = "";
         HideRoomPage();
         HideLanPwdPrompt();
@@ -5567,6 +5569,13 @@ public partial class Main : IGuandanNetGame
     {
         if (netRole == "none" || lan == null || !lan.InGame) return;
         LanClick();
+        // 重连中点返回：立即停重试离开回首页，不弹确认窗
+        // 不进大厅（房间可能已没了，确认/大厅路径会卡住）
+        if (lan.IsReconnecting)
+        {
+            lan.LeaveRoom(); // NetRoomEnded 回首页
+            return;
+        }
         overlay = "lanReturn";
         LanBuildReturnConfirm();
         RefreshAction();
@@ -5613,6 +5622,15 @@ public partial class Main : IGuandanNetGame
             return;
         }
         LanClick();
+        if (lan.IsReconnecting)
+        {
+            // 确认窗开着时断线重连：确定即离开停重试回首页
+            overlay = "";
+            HideReturnConfirm();
+            Clear(overlayLayer);
+            lan.LeaveRoom();
+            return;
+        }
         if (lan.OnlineMode && LanIsRoomHost())
         {
             // 发 returnToRoom，服务器广播后 NetReturnToRoom 回大厅

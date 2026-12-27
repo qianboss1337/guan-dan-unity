@@ -71,6 +71,7 @@ public class GuandanSound : MonoBehaviour
     AudioClip _bgmClip;
     bool _bgmLoadRequested;
     int _bgmLoadAttempts;      // LoadBgm 重试计数（上限 5）
+    int _bgmHotfixRound;       // BGM 兜底轮次，URL 防 304
     float _bgmRetryAt;         // 加载放弃后看门狗重拉时刻
     float _bgmStateLogAt;      // 看门狗 BGM 状态日志节流
     bool _bgmWasPlayingBeforeFocusLoss;
@@ -252,13 +253,17 @@ public class GuandanSound : MonoBehaviour
     // 不再静默挂死。
     IEnumerator LoadBgmFromHotfix()
     {
+        _bgmHotfixRound++;
         var urls = new List<string>();
         if (Application.platform == RuntimePlatform.WebGLPlayer)
         {
-            string q = "BGM.mp3?v=" + Main.HotfixCodeVersion;
-            urls.Add("/download/hotfix/" + q);
+            // 每轮唯一参数防浏览器/CDN 304 回空响应体。
+            string q = "BGM.mp3?v=" + Main.HotfixCodeVersion
+                + "&r=" + _bgmHotfixRound + "-"
+                + _bgmLoadAttempts;
+            urls.Add("/download/hotfix/" + q + "-a");
             urls.Add(ServerConfig.HttpsDomainBase()
-                + "/download/hotfix/" + q);
+                + "/download/hotfix/" + q + "-b");
         }
         else
         {
@@ -273,7 +278,12 @@ public class GuandanSound : MonoBehaviour
             {
                 var handler = req.downloadHandler
                     as DownloadHandlerAudioClip;
-                if (handler != null) handler.compressed = true;
+                // WebGL compressed=true 时 clip 可能停在
+                // 未加载态、length=0；网页必须解码落 PCM。
+                if (handler != null)
+                    handler.compressed =
+                        Application.platform
+                        != RuntimePlatform.WebGLPlayer;
                 req.timeout = 20;
                 var op = req.SendWebRequest();
                 float deadline =
@@ -283,28 +293,60 @@ public class GuandanSound : MonoBehaviour
                     yield return null;
                 if (!op.isDone)
                 {
+                    ulong bytes = req.downloadedBytes;
                     req.Abort();
                     Main.RunLog(Main.LOG_AUDIO,
-                        "BGM 兜底超时 " + url);
+                        "BGM 兜底超时 clip=null length=0"
+                        + " loadState=Unloaded"
+                        + " downloadedBytes=" + bytes
+                        + " " + url);
                     continue;
                 }
+                AudioClip clip = null;
                 if (req.result
                     == UnityWebRequest.Result.Success)
                 {
-                    _bgmClip = DownloadHandlerAudioClip
+                    clip = DownloadHandlerAudioClip
                         .GetContent(req);
-                    if (_bgmClip != null
-                        && _bgmClip.length > 0)
+                    if (clip != null)
                     {
+                        if (clip.loadState
+                            == AudioDataLoadState.Unloaded)
+                            clip.LoadAudioData();
+                        float loadDeadline =
+                            Time.realtimeSinceStartup + 20f;
+                        while (clip.loadState
+                                != AudioDataLoadState.Loaded
+                            && clip.loadState
+                                != AudioDataLoadState.Failed
+                            && Time.realtimeSinceStartup
+                                < loadDeadline)
+                            yield return null;
+                    }
+                    if (clip != null
+                        && clip.loadState
+                            == AudioDataLoadState.Loaded
+                        && clip.length > 0)
+                    {
+                        _bgmClip = clip;
                         Main.RunLog(Main.LOG_AUDIO,
                             "BGM 走热更新文件兜底");
                         yield break;
                     }
-                    _bgmClip = null;
                 }
                 Main.RunLog(Main.LOG_AUDIO,
                     "BGM 兜底失败 " + req.result + " "
-                    + req.error + " " + url);
+                    + req.error
+                    + " clip=" + (clip == null
+                        ? "null" : "nonnull")
+                    + " length=" + (clip == null
+                        ? "0" : clip.length.ToString("0.0"))
+                    + " loadState=" + (clip == null
+                        ? "Unloaded"
+                        : clip.loadState.ToString())
+                    + " downloadedBytes="
+                    + req.downloadedBytes
+                    + " " + url);
             }
         }
     }

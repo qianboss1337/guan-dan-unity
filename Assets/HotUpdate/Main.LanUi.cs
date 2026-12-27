@@ -530,12 +530,14 @@ public partial class Main : IGuandanNetGame
             esport ? Color.white
                 : new Color(1.0f, 0.93f, 0.78f),
             cx, cy - 62f, pw - 48f, 44);
-        Label(root, "确定退出到房间吗？", 25, StyleFg(),
-            cx, cy - 8f, pw - 48f, 36);
-        Btn(root, "取消", cx - 106f, cy + 72f, 176f, 54f,
-            false, 21, LanCancelReturnToRoom);
-        Btn(root, "确定", cx + 106f, cy + 72f, 176f, 54f,
-            true, 21, LanConfirmReturnToRoom);
+        Label(root, "回大厅继续等，或直接退出房间？",
+            25, StyleFg(), cx, cy - 8f, pw - 48f, 36);
+        Btn(root, "取消", cx - 152f, cy + 72f, 140f, 54f,
+            false, 20, LanCancelReturnToRoom);
+        Btn(root, "回大厅", cx, cy + 72f, 140f, 54f,
+            true, 20, LanConfirmReturnToRoom);
+        Btn(root, "退出房间", cx + 152f, cy + 72f, 140f,
+            54f, false, 20, LanExitRoomFromConfirm);
         SetSkeletonVisible(confirmCache, confirmGroup,
             confirmRay, confirmDim, false);
     }
@@ -5708,6 +5710,33 @@ public partial class Main : IGuandanNetGame
             ShowToast(IsSpectatorView
                 ? "已返回房间查看，观战继续"
                 : "已返回房间查看，对局继续");
+        }
+    }
+
+    // 确认窗直达退出房间：热更新重启自动回座进对局后
+    // 也能一键离开，不必先回大厅再找离开钮、不卡对局。
+    // 在线房主/客人/观战统一 LeaveRoom（服务器 explicit
+    // leave 释放座位、清回座记录），本地立即回首页，
+    // 不等服务器回包；局域网房主解散房间。
+    private void LanExitRoomFromConfirm()
+    {
+        overlay = "";
+        HideReturnConfirm();
+        Clear(overlayLayer);
+        lanLobbyPinnedInGame = false;
+        if (netRole == "none" || lan == null)
+        {
+            if (state == "table")
+            { RefreshAction(); RefreshClock(); }
+            return;
+        }
+        LanClick();
+        bool lanHost = lan.IsHost();
+        lan.LeaveRoom(); // 客人/在线: NetRoomEnded 回首页
+        if (lanHost)
+        {
+            LanResetNet();
+            GoHome();
         }
     }
 

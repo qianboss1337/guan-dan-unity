@@ -2408,7 +2408,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         bubbleLayer = MakeLayer(tableLayer, "Bubbles"); // 气泡在发牌之上
         bubbleLayer.gameObject.AddComponent<Canvas>(); // 纯装饰，无可点图形
         fxLayer = MakeLayer(tableLayer, "Fx");
-        fxLayer.gameObject.AddComponent<Canvas>();
+        var fxCanvas = fxLayer.gameObject.AddComponent<Canvas>();
+        // 特效压过牌桌全部子画布（时钟/发牌/气泡同为
+        // sortingOrder=0 继承时绘制序不稳，特效可能被盖）
+        fxCanvas.overrideSorting = true;
+        fxCanvas.sortingOrder = 30;
         panelLayer = MakeLayer(tableLayer, "Panel");
         overlayLayer = MakeLayer(canvasGo.transform, "Overlay");
         // 设置/规则缓存层：独立子画布+守卫射线器，打开/关闭
@@ -9200,6 +9204,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     // 每帧只改 transform/颜色不重建。
     private void BuildFx(string text)
     {
+        RunLog(LOG_TURN, "特效触发 kind=" + fxKind + " text=" + text
+            + " state=" + state + " phase=" + phase);
         // 只销毁上一特效根，火花池常驻复用（见 fxSparkPool）
         if (fxRoot != null)
         {
@@ -9245,7 +9251,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             for (int i = 0; i < 3; i++)
             {
                 var col = new Color(1f, 0.45f - i * 0.08f, 0.10f,
-                    0.22f - i * 0.05f);
+                    0.48f - i * 0.10f);
                 var fire = Panel(root, center.x, center.y, 60f, 60f,
                     col, true, false, 30f);
                 fire.sprite = circleSprite;
@@ -9402,12 +9408,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
         // 大字（字号照 Godot，影 +2/+2）
         float size = 52f;
-        if (fxKind == "jokerBomb") size = 76f;
-        else if (fxKind == "sflush") size = 64f;
-        else if (fxKind == "trioSeq" || fxKind == "pairSeq") size = 60f;
-        else if (fxKind == "straight") size = 52f;
+        if (fxKind == "jokerBomb") size = 88f;
+        else if (fxKind == "sflush") size = 76f;
+        else if (fxKind == "trioSeq" || fxKind == "pairSeq") size = 72f;
+        else if (fxKind == "straight") size = 64f;
         else if (fxKind == "bomb")
-            size = 58f + Mathf.Min(22f, fxCount * 3f);
+            size = 70f + Mathf.Min(26f, fxCount * 3f);
         fxShadowLabel = Label(root, text, size,
             new Color(0.35f, 0.05f, 0.02f, 0.75f),
             center.x + 2f, center.y + 2f, 720f, size + 24f);
@@ -9475,7 +9481,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             lastShakeX = shakeX;
             tableRt.anchoredPosition = new Vector2(shakeX, 0f);
         }
-        if (fxT > 1.15f)
+        if (fxT > 1.70f)
         {
             fxT = -1f;
             fxGroup = null;
@@ -9493,12 +9499,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             return;
         }
         float t = fxT;
-        float fade = Mathf.Clamp01(1f - Mathf.Max(0f, t - 0.72f) / 0.43f);
+        float fade = Mathf.Clamp01(1f - Mathf.Max(0f, t - 1.15f) / 0.55f);
         float grow = EaseOutBack(Mathf.Clamp01(t / 0.30f));
         if (fxGroup != null) fxGroup.alpha = fade;
         if (fxSparkGroup != null)
             fxSparkGroup.alpha = fade *
-                Mathf.Clamp01(1f - t / 0.95f);
+                Mathf.Clamp01(1f - t / 1.40f);
         // StyleText 已 0.5 缩放实现小数号，生长须 0.5*grow 防双倍字号
         if (fxLabel != null)
         {
@@ -9556,7 +9562,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 case "fire":
                 {
-                    float fr = Mathf.Lerp(18f, 95f + fxCount * 7f,
+                    float fr = Mathf.Lerp(24f, 140f + fxCount * 10f,
                         EaseOutCubic(Mathf.Clamp01(t / 0.45f)));
                     float d = (fr - part.Index * 26f) * 2f;
                     if (part.Rt.gameObject.activeSelf != (d > 4f))

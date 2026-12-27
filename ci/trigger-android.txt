@@ -1,1 +1,1 @@
-v36-hint-fix-noshuffle9-20261227
+v36-hint-noshuffle9-ai-20261227

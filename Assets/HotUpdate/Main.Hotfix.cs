@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 31;
+    public const int HotfixCodeVersion = 32;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -100,11 +100,13 @@ public partial class Main
     private static string[] HotfixBaseUrls()
     {
 #if UNITY_WEBGL
+        // 同源排第一: 服务器网页版同源清单秒回; 域名源
+        // 国内常被拦/超时, 排后面只作兜底不拖判定
         return new[]
         {
+            "/download/hotfix/",
             ServerConfig.HttpsDomainBase()
                 + "/download/hotfix/",
-            "/download/hotfix/",
         };
 #else
         string ip = ServerConfig.HttpIpBase()
@@ -591,11 +593,36 @@ public partial class Main
         while (Time.realtimeSinceStartup < manifestDeadline)
         {
             bool allDone = true;
+            bool anyValid = false;
             foreach (var req in manifestReqs)
-                if (!req.isDone) { allDone = false; break; }
-            if (allDone) break;
+            {
+                if (!req.isDone) { allDone = false; continue; }
+                // 竞速判定: 任一源先回有效清单就不再等
+                // 慢源超时(CG门曾被域名源拖满6秒)。
+                // 清单带签名, 先到者可信; 更高版下一轮
+                // 检查自然追上, 不为等齐拖启动门。
+                if (!anyValid
+                    && req.result
+                        == UnityWebRequest.Result.Success)
+                {
+                    var p = GuandanJson.Parse(
+                        req.downloadHandler.text)
+                        as Dictionary<string, object>;
+                    if (p != null
+                        && GuandanJson.GetString(p,
+                            "appVersion", "") == AppVersion
+                        && HotfixVerifyManifest(p,
+                            GuandanJson.GetInt(p,
+                                "version", 0)) == 1)
+                        anyValid = true;
+                }
+            }
+            if (allDone || anyValid) break;
             yield return null;
         }
+        // 竞速提前判定后掐掉未回的慢源, 不留悬挂请求
+        foreach (var req in manifestReqs)
+            if (!req.isDone) req.Abort();
         string manifestText = null;
         Dictionary<string, object> root = null;
         int version = 0;

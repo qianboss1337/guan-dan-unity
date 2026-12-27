@@ -710,13 +710,18 @@ public partial class Main
         bool hiHz = Application.targetFrameRate > 60;
         bool snowFrame = !hiHz
             || (Time.frameCount & 1) == 0;
+        // 粒子帧: 120Hz奇数帧与雪错开; 60Hz每帧都跑
+        // (旧版用 !snowFrame, 60Hz 时 snowFrame 恒 true,
+        // 粒子永不更新只生不死, 网页拖尾椭圆满屏堆积)
+        bool goldFrame = !hiHz
+            || (Time.frameCount & 1) == 1;
         if (pointerEdge || overlayAnim || !snowFrame)
         {
             snowAccum += dt;
             if (pointerEdge) floatAccum += dt;
         }
         // 粒子奇数帧 tick（内部累积），其余帧先累积不丢 dt
-        if (pointerEdge || overlayAnim || snowFrame)
+        if (pointerEdge || overlayAnim || !goldFrame)
             goldAccum += dt;
         if (!pointerEdge && !overlayAnim && snowFrame)
         {
@@ -724,7 +729,7 @@ public partial class Main
             UpdateSnow(dt);
             HomeSegEnd(0, snowT);
         }
-        if (!pointerEdge && !overlayAnim && !snowFrame)
+        if (!pointerEdge && !overlayAnim && goldFrame)
         {
             long goldT = FrameLogEnabled ? NowTick() : 0;
             UpdateGoldParticles(dt);

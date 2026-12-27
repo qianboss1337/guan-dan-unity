@@ -214,6 +214,11 @@ public class GuandanSound : MonoBehaviour
             {
                 Main.RunLog(Main.LOG_AUDIO, "BGM 加载失败 第"
                     + _bgmLoadAttempts + "次");
+                // 网页包 Resources 里 BGM 资产缺失(实测
+                // data 无 BGM, LoadAsync 秒回空), 热更
+                // 清单带 BGM.mp3 文件兜底解码
+                yield return LoadBgmFromHotfix();
+                if (_bgmClip != null) break;
                 yield return new WaitForSeconds(2f);
             }
         }
@@ -230,6 +235,38 @@ public class GuandanSound : MonoBehaviour
         }
         else Main.RunLog(Main.LOG_AUDIO, "BGM 加载放弃 已重试"
             + _bgmLoadAttempts + "次");
+    }
+
+    // 热更 BGM.mp3 兜底: 读已校验落盘文件, 网页走
+    // data URI 内存解码(同语音), 原生走 file://
+    IEnumerator LoadBgmFromHotfix()
+    {
+        string path = Main.HotfixFilePath("BGM.mp3");
+        if (path == null) yield break;
+        string url;
+        if (Application.platform == RuntimePlatform.WebGLPlayer)
+        {
+            byte[] raw = null;
+            try { raw = File.ReadAllBytes(path); }
+            catch (Exception) { raw = null; }
+            if (raw == null || raw.Length == 0) yield break;
+            url = "data:audio/mpeg;base64,"
+                + Convert.ToBase64String(raw);
+        }
+        else url = "file://" + path;
+        using (var req = UnityWebRequestMultimedia
+            .GetAudioClip(url, AudioType.MPEG))
+        {
+            yield return req.SendWebRequest();
+            if (req.result == UnityWebRequest.Result.Success)
+            {
+                _bgmClip = DownloadHandlerAudioClip
+                    .GetContent(req);
+                if (_bgmClip != null)
+                    Main.RunLog(Main.LOG_AUDIO,
+                        "BGM 走热更新文件兜底");
+            }
+        }
     }
 
     void Update()

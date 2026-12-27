@@ -256,6 +256,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private bool lastClockUrgent;
     private float lastClockFill = -1f;
 
+    private CanvasScaler canvasScaler; // 动态 match 防裁切
     private float safeM; // 安全区左右对称边距 pt（灵动岛侧）
     private float safeB; // 安全区底部边距 pt（Home 条）
     private int lastScreenW;
@@ -2318,7 +2319,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var scaler = canvasGo.GetComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(W, H);
-        scaler.matchWidthOrHeight = 0.5f;
+        canvasScaler = scaler;
+        ApplyCanvasMatch();
         if (FindObjectOfType<EventSystem>() == null)
             new GameObject("EventSystem", typeof(EventSystem),
                 typeof(StandaloneInputModule));
@@ -2740,15 +2742,28 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // fontSize * 缩放 = 精确视觉字号
         return size / TextFontSize(size);
     }
+    // 画布匹配: 屏幕比基准 956x440 窄(电脑16:9)时 match=0
+    // 按宽缩放保 956 宽不裁左右; 更宽(手机19.5:9) match=1
+    // 按高缩放保 440 高不裁上下。旧固定 0.5 在 16:9 下
+    // 画布宽只有约865pt, 左右各裁约45pt(更新日志钮被切)。
+    private void ApplyCanvasMatch()
+    {
+        if (canvasScaler == null) return;
+        float aspect = Screen.height > 0
+            ? (float)Screen.width / Screen.height : W / H;
+        canvasScaler.matchWidthOrHeight =
+            aspect >= W / H ? 1f : 0f;
+    }
     private float CanvasScaleFactor()
     {
-        // 按 CanvasScaler 公式（matchWidthOrHeight=0.5）直接算：
+        // 按 CanvasScaler 动态 match 公式直接算：
         // 启动预建时 canvas.scaleFactor 还没布局是 1.0，
         // 拿它预热/测宽请求的是小一号字形（日志实锤
         // 画布缩放=1.0），真字形进图集仍扩容重建。
         if (Screen.width > 0 && Screen.height > 0)
-            return Mathf.Sqrt((Screen.width / W)
-                * (Screen.height / H));
+            return (float)Screen.width / Screen.height >= W / H
+                ? Screen.height / H
+                : Screen.width / W;
         if (canvasRt != null)
         {
             var rootCanvas = canvasRt.GetComponent<Canvas>();
@@ -15015,6 +15030,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             Screen.safeArea != lastSafeArea)
         {
             ApplyOrientation(); // 翻转后重申双向允许，防单边卡住
+            ApplyCanvasMatch(); // 全屏/窗口比例变化防裁切
             ComputeSafe();
             RunLog(LOG_LAYOUT, "屏幕/安全区变化 " + Screen.width
                 + "x" + Screen.height + " safeM="

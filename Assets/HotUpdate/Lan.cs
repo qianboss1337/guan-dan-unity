@@ -2283,6 +2283,31 @@ public class GuandanLan : MonoBehaviour
             SendOnlineHostMsg("kick", seat);
     }
 
+    // 开局前点空座换座（在线房主/玩家、局域网客人均可；
+    // 局域网房主恒 0 号座不换）。只发请求不本地先改，
+    // 等服务器/房主 seatChanged + lobby 广播校准 MySeat
+    // 与准备状态（普通玩家换座取消准备，房主保持）。
+    // AI/真人占座 UI 不给入口，权威端也会拒。
+    public bool CanChangeSeat(int seat)
+    {
+        return State == "guest" && _guestConn != null
+            && !InGame && !IsSpectator
+            && MySeat >= 0 && MySeat <= 3
+            && seat >= 0 && seat <= 3 && seat != MySeat
+            && SeatKind(seat) == "empty";
+    }
+
+    public bool ChangeSeat(int seat)
+    {
+        if (!CanChangeSeat(seat)) return false;
+        ErrorText = "";
+        _guestConn.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "changeSeat" }, { "seat", seat },
+        });
+        return true;
+    }
+
     public void OnlineUpdateSettings(RoomSettings settings)
     {
         if (!OnlineMode || State != "guest" || !IsRoomHost() || InGame
@@ -2774,6 +2799,10 @@ public class GuandanLan : MonoBehaviour
                     }
                 }
                 break;
+            case "changeSeat":
+                HostChangeSeat(c,
+                    GuandanJson.GetInt(msg, "seat", -99));
+                break;
             case "play":
                 if (c.Seat >= 0 && Game != null)
                 {
@@ -2863,6 +2892,62 @@ public class GuandanLan : MonoBehaviour
                 }
         }
         return outList;
+    }
+
+    // 局域网客人开局前换座（房主恒 0 号不参与）：目标只认
+    // 1-3 号真空座，AI/真人占座拒；换座取消准备，邀请
+    // 观战标记与观战视角跟人走。先 seatChanged 点对点
+    // 改客人 MySeat，再 PublishLobby 全房同步。
+    void HostChangeSeat(Conn c, int seat)
+    {
+        string err = "";
+        if (InGame) err = "对局中不能换座";
+        else if (c.Seat < 1 || c.Seat > 3)
+            err = "观战者不能换座";
+        else if (seat < 1 || seat > 3) err = "座位不对";
+        else if (seat == c.Seat) err = "已经在这个座位";
+        else if (SeatKind(seat) == "ai")
+            err = "AI 座位不能直接换，请房主先移除 AI";
+        else if (SeatKind(seat) != "empty") err = "这个座位有人";
+        if (err != "")
+        {
+            c.SendMsg(new Dictionary<string, object>
+            {
+                { "type", "error" }, { "error", err },
+            });
+            return;
+        }
+        int old = c.Seat;
+        MoveSeatEntry(_seatTokens, old, seat);
+        MoveSeatEntry(_seatNames, old, seat);
+        MoveSeatEntry(_seatAvatars, old, seat);
+        _seatReady.Remove(old);
+        _seatReady[seat] = false; // 换座取消准备
+        _hostConns.Remove(old);
+        _hostConns[seat] = c;
+        c.Seat = seat;
+        if (_inviteSeats.Remove(old)) _inviteSeats.Add(seat);
+        foreach (string token in
+            new List<string>(_spectatorView.Keys))
+            if (_spectatorView[token] == old)
+                _spectatorView[token] = seat;
+        c.SendMsg(new Dictionary<string, object>
+        {
+            { "type", "seatChanged" }, { "seat", seat },
+            { "hostSeat", 0 },
+        });
+        PublishLobby();
+    }
+
+    static void MoveSeatEntry<T>(Dictionary<int, T> dict,
+        int oldSeat, int newSeat)
+    {
+        T value;
+        if (dict.TryGetValue(oldSeat, out value))
+        {
+            dict.Remove(oldSeat);
+            dict[newSeat] = value;
+        }
     }
 
     void HostJoin(Conn c, Dictionary<string, object> msg)
@@ -3810,6 +3895,24 @@ public class GuandanLan : MonoBehaviour
                 LobbyChanged();
                 break;
             }
+            case "seatChanged":
+            {
+                // 换座成功：先改 MySeat，随后 lobby 广播按新
+                // 座位同步准备状态（MyReady 在 lobby 分支校准）
+                int newSeat = GuandanJson.GetInt(msg, "seat", -99);
+                if (newSeat < 0 || newSeat > 3 || IsSpectator)
+                    break;
+                MySeat = newSeat;
+                if (msg.ContainsKey("hostSeat"))
+                {
+                    int hs = GuandanJson.GetInt(
+                        msg, "hostSeat", HostSeat);
+                    if (hs >= 0 && hs <= 3) HostSeat = hs;
+                }
+                ErrorText = "";
+                LobbyChanged();
+                break;
+            }
             case "lobby":
             {
                 RefreshResumeSavedAt();
@@ -3843,7 +3946,9 @@ public class GuandanLan : MonoBehaviour
                     StatusText = EmptyCount() == 0
                         ? "座位已满，房主可以开始游戏"
                         : "还差 " + EmptyCount()
-                            + " 个座位：等朋友加入，或点空座位旁的「添加 AI」";
+                            + (IsRoomHost()
+                                ? " 个座位：等朋友加入，或点空座位旁的「添加 AI」"
+                                : " 个座位：等朋友加入，或点空座位换座");
                 if (wasInGame && !InGame && Game != null)
                 {
                     // 房主已结束本局回房间（returnToRoom 未达时靠

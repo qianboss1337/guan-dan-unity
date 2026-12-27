@@ -4698,8 +4698,11 @@ public partial class Main : IGuandanNetGame
             cx - cardW / 2f + 64f + 59f, cy - cardH / 2f + 25f,
             118, 20, TextAnchor.MiddleLeft)
             .horizontalOverflow = HorizontalWrapMode.Overflow;
+        bool canChangeSeat = kind == "empty"
+            && lan.CanChangeSeat(seat);
         string sub = seat == lan.HostSeat && kind == "human" ? "房主"
             : kind == "ai" ? "AI 电脑"
+            : canChangeSeat ? "点此换座"
             : kind == "empty" ? "等待加入"
             : info.Ready ? "已准备" : "未准备";
         if (kind == "human" && !info.Online) sub = "掉线托管";
@@ -4732,6 +4735,15 @@ public partial class Main : IGuandanNetGame
             Label(overlayLayer, "已准备", 11, Color.white,
                 bcx + 5f, bcy, bw - 14f, 16, TextAnchor.MiddleCenter)
                 .horizontalOverflow = HorizontalWrapMode.Overflow;
+        }
+
+        // 空座整卡点击换座（透明点击区；须在房主 +AI 按钮
+        // 之前建，+AI 后建在上层，点按钮不误触换座）
+        if (canChangeSeat)
+        {
+            int capturedSeat = seat;
+            LanTextBtn(cx, cy, cardW, cardH,
+                () => LanActivate("lan_change_seat", capturedSeat));
         }
 
         // 房主添加/移除 AI、踢人按钮（座位卡右下，NavyBtn）；
@@ -4956,6 +4968,9 @@ public partial class Main : IGuandanNetGame
                 break;
             case "lan_kick":
                 lan.OnlineKick(seat);
+                break;
+            case "lan_change_seat":
+                lan.ChangeSeat(seat);
                 break;
         }
     }
@@ -7512,7 +7527,7 @@ public partial class Main : IGuandanNetGame
             }
         }
         PrewarmGlyphs("空座位等待加入房主AI 电脑已准备未准备掉线托管+ AI移除踢出", 16f);
-        PrewarmGlyphs("空座位等待加入房主AI 电脑已准备未准备掉线托管", 12.5f);
+        PrewarmGlyphs("空座位等待加入点此换座房主AI 电脑已准备未准备掉线托管", 12.5f);
         PrewarmGlyphs("已准备", 11f);
         PrewarmGlyphs("+ AI移除踢出", 14f);
         foreach (string k in new[] { "self", "male1",

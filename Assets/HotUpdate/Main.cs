@@ -14903,10 +14903,23 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float by = panelTop + ph - 53f;
             if (netRole == "guest" && !LanIsRoomHost())
             {
-                string glabel = mode == "quick" ? "回到首页" : "等待房主开始下一局";
-                float gbw = MeasureText(glabel, 20f) + 104f;
-                Btn(settlementSeg, glabel, W / 2f, by, gbw, 50f, true, 20f,
-                    () => { ClickHaptic(); if (mode == "quick") GoHome(); else NextRound(); });
+                if (mode == "quick")
+                {
+                    float gbw = MeasureText("回到首页", 20f) + 104f;
+                    Btn(settlementSeg, "回到首页", W / 2f, by, gbw, 50f,
+                        true, 20f, () => { ClickHaptic(); GoHome(); });
+                }
+                else
+                {
+                    // 客人等待房主时也能退出房间（双钮等宽居中）
+                    float bw = Mathf.Min(210f, (pw - 72f - 16f) / 2f);
+                    Btn(settlementSeg, "等待房主开始下一局",
+                        W / 2f - bw / 2f - 8f, by, bw, 50f, true, 20f,
+                        () => { ClickHaptic(); NextRound(); });
+                    Btn(settlementSeg, "退出房间",
+                        W / 2f + bw / 2f + 8f, by, bw, 50f, false, 20f,
+                        () => { ClickHaptic(); GoHome(); });
+                }
             }
             else if (mode == "quick")
             {
@@ -14920,11 +14933,19 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             }
             else
             {
-                // 完整模式单钮宽=实测+104，文案随状态
+                // 完整模式双钮等宽居中：左下一局/重新开赛，
+                // 右联机退出房间、单机回到首页（GoHome 内
+                // LanInterceptGoHome 处理房主解散/客人离开）
                 string label = matchOver ? "重新开赛" : "下一局";
-                float bw = MeasureText(label, 20f) + 104f;
-                Btn(settlementSeg, label, W / 2f, by, bw, 50f, true, 20f,
+                string exitLabel = netRole != "none"
+                    ? "退出房间" : "回到首页";
+                float bw = Mathf.Min(210f, (pw - 72f - 16f) / 2f);
+                Btn(settlementSeg, label, W / 2f - bw / 2f - 8f, by,
+                    bw, 50f, true, 20f,
                     () => { ClickHaptic(); NextRound(); });
+                Btn(settlementSeg, exitLabel, W / 2f + bw / 2f + 8f, by,
+                    bw, 50f, false, 20f,
+                    () => { ClickHaptic(); GoHome(); });
             }
         }
         settlementCache.transform.SetAsLastSibling();

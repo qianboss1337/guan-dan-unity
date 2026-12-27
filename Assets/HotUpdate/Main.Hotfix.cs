@@ -1200,6 +1200,7 @@ public static class AotNative
     private static System.Reflection.MethodInfo playLaunchVideoM;
     private static System.Reflection.MethodInfo stopLaunchVideoM;
     private static System.Reflection.MethodInfo resumeLaunchVideoM;
+    private static System.Reflection.MethodInfo showHtmlInputM;
 
     private static void Lookup()
     {
@@ -1236,6 +1237,7 @@ public static class AotNative
                     t.GetMethod("StopLaunchVideo");
                 resumeLaunchVideoM =
                     t.GetMethod("ResumeLaunchVideo");
+                showHtmlInputM = t.GetMethod("ShowHtmlInput");
                 break;
             }
         }
@@ -1383,6 +1385,28 @@ public static class AotNative
         if (readClipboardM == null) return;
         try { readClipboardM.Invoke(null, null); }
         catch (Exception) { readClipboardM = null; }
+    }
+
+    // WebGL HTML 输入框桥是否可用（旧壳没有，降级
+    // 普通 InputField，英文数字照常、中文组字进不来）
+    public static bool HasHtmlInput()
+    {
+        Lookup();
+        return showHtmlInputM != null;
+    }
+
+    public static void ShowHtmlInput(string id, string title,
+        string value, int maxLength, bool isPassword)
+    {
+        Lookup();
+        if (showHtmlInputM == null) return;
+        try
+        {
+            showHtmlInputM.Invoke(null, new object[]
+                { id, title, value, maxLength,
+                  isPassword ? 1 : 0 });
+        }
+        catch (Exception) { showHtmlInputM = null; }
     }
 
     public static void ResumeAudio()

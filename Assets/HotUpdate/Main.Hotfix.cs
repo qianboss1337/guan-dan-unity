@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 37;
+    public const int HotfixCodeVersion = 38;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -590,19 +590,18 @@ public partial class Main
         }
         float manifestDeadline =
             Time.realtimeSinceStartup + 7f;
+        float firstValidAt = -1f;
+        int currentVersion = Math.Max(HotfixCodeVersion,
+            Math.Max(hotfixAppliedVersion,
+                hotfixDownloadedVersion));
         while (Time.realtimeSinceStartup < manifestDeadline)
         {
             bool allDone = true;
-            bool anyValid = false;
+            bool newerValid = false;
             foreach (var req in manifestReqs)
             {
                 if (!req.isDone) { allDone = false; continue; }
-                // 竞速判定: 任一源先回有效清单就不再等
-                // 慢源超时(CG门曾被域名源拖满6秒)。
-                // 清单带签名, 先到者可信; 更高版下一轮
-                // 检查自然追上, 不为等齐拖启动门。
-                if (!anyValid
-                    && req.result
+                if (req.result
                         == UnityWebRequest.Result.Success)
                 {
                     var p = GuandanJson.Parse(
@@ -614,10 +613,26 @@ public partial class Main
                         && HotfixVerifyManifest(p,
                             GuandanJson.GetInt(p,
                                 "version", 0)) == 1)
-                        anyValid = true;
+                    {
+                        if (firstValidAt < 0f)
+                            firstValidAt =
+                                Time.realtimeSinceStartup;
+                        // 只有先到的是新版才竞速判定；
+                        // 先到旧版不等慢源会漏掉另一源
+                        // 的新版（v37 没更新上嫌疑），
+                        // 给慢源最多 2.5 秒宽限。
+                        if (GuandanJson.GetInt(p,
+                                "version", 0)
+                            > currentVersion)
+                            newerValid = true;
+                    }
                 }
             }
-            if (allDone || anyValid) break;
+            if (allDone || newerValid) break;
+            if (firstValidAt >= 0f
+                && Time.realtimeSinceStartup - firstValidAt
+                    >= 2.5f)
+                break;
             yield return null;
         }
         // 竞速提前判定后掐掉未回的慢源, 不留悬挂请求

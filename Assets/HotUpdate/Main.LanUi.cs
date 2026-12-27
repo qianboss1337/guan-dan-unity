@@ -766,6 +766,26 @@ public partial class Main : IGuandanNetGame
             setVolVoice / 100f);
     }
 
+    // 音色跟头像性别走，不按座位：男头像/self 只用男声
+    // 0/1、女头像只用女声 2/3，同性别按座位顺序分两种
+    // 音色（同性别超过 2 人时轮换复用，性别绝不串）。
+    // 快捷短语与出牌语音都走 Speak(seat)，同受此映射。
+    private void ApplyVoiceSpeakersFromAvatars()
+    {
+        if (lanSound == null) return;
+        var speakers = new int[4];
+        int maleIdx = 0, femaleIdx = 0;
+        for (int seat = 0; seat < 4; seat++)
+        {
+            string key = avatarKeys[seat] ?? "";
+            if (key.StartsWith("female"))
+                speakers[seat] = 2 + (femaleIdx++ % 2);
+            else
+                speakers[seat] = maleIdx++ % 2;
+        }
+        lanSound.SetVoiceSpeakers(speakers);
+    }
+
     private void LanClick()
     {
         LanSyncSound();
@@ -5114,40 +5134,56 @@ public partial class Main : IGuandanNetGame
             }
             else if (seat > 0)
             {
-                if (aiNames != null && aiNames.TryGetValue(seat, out name)
-                    && name != "")
+                // AI 名字/头像/音色同性别成套：性别以已给头像
+                // 为准，其次已给名字所属池，都没有随机定性别
+                string givenName = aiNames != null
+                    && aiNames.TryGetValue(seat, out name)
+                    && name != "" ? name : null;
+                string givenAvatar = aiAvatars != null
+                    && aiAvatars.TryGetValue(seat, out avatar)
+                    && avatar != "" ? avatar : null;
+                bool female;
+                if (givenAvatar != null)
+                    female = givenAvatar.StartsWith("AvatarFemale");
+                else if (givenName != null)
+                    female = System.Array.IndexOf(
+                        NamePoolFemale, givenName) >= 0
+                        || System.Array.IndexOf(
+                            NamePoolFemale2, givenName) >= 0;
+                else
+                    female = rng.Next(0, 2) == 0;
+                if (givenName != null)
                 {
-                    names[seat] = name;
+                    names[seat] = givenName;
                 }
                 else
                 {
-                    string[] pool = seat == 1 ? NamePoolMale2
-                        : seat == 2 ? NamePoolFemale : NamePoolFemale2;
+                    string[] pool = female
+                        ? (rng.Next(0, 2) == 0
+                            ? NamePoolFemale : NamePoolFemale2)
+                        : NamePoolMale2;
                     var choices = new List<string>();
                     foreach (var n in pool)
                         if (n != names[seat]) choices.Add(n);
                     names[seat] = choices.Count > 0
                         ? choices[rng.Next(0, choices.Count)] : pool[0];
                 }
-                if (aiAvatars != null
-                    && aiAvatars.TryGetValue(seat, out avatar) && avatar != "")
+                if (givenAvatar != null)
                 {
-                    avatarKeys[seat] = LanAvatarKeyFromNet(avatar);
+                    avatarKeys[seat] = LanAvatarKeyFromNet(givenAvatar);
                     malePool.Remove(avatarKeys[seat]);
                     femalePool.Remove(avatarKeys[seat]);
                 }
-                else if (seat == 1)
-                {
-                    avatarKeys[seat] = LanPop(malePool, "male1");
-                }
                 else
                 {
-                    avatarKeys[seat] = LanPop(femalePool, "female1");
+                    avatarKeys[seat] = female
+                        ? LanPop(femalePool, "female1")
+                        : LanPop(malePool, "male1");
                 }
             }
         }
         LanSyncSound();
-        if (lanSound != null) lanSound.SetVoiceSpeakers(new[] { 0, 1, 2, 3 });
+        ApplyVoiceSpeakersFromAvatars();
         overlay = "";
         HideRoomPage();
         HideSettlementSkeleton();
@@ -6623,6 +6659,7 @@ public partial class Main : IGuandanNetGame
                     snapAvatars[(r + local) % 4]);
         }
         if (!IsSpectatorView) avatarKeys[0] = "self";
+        ApplyVoiceSpeakersFromAvatars();
         netHumanSeats.Clear();
         foreach (int s in LanParseIntList(LanSnapGet(snap, "humanSeats")))
             netHumanSeats.Add(rot(s));

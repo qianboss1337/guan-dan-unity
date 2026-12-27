@@ -9614,10 +9614,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private void RandomizeAi()
     {
         names[0] = "你";
-        // 四角色音色：己方男一、座位1男二、座位2女一、座位3女二
-        names[1] = PickName(NamePoolMale2, names[1]);
-        names[2] = PickName(NamePoolFemale, names[2]);
-        names[3] = PickName(NamePoolFemale2, names[3]);
+        // AI 人物绑定：名字/头像/音色同性别成套，1 男 2 女
+        // 随机落座，不按座位强制性别；音色由头像性别决定
         string male = "male" + (rng.Next(0, 4) + 1);
         var femalePool = new List<string>
             { "female1", "female2", "female3", "female4" };
@@ -9628,7 +9626,25 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             females.Add(femalePool[pick]);
             femalePool.RemoveAt(pick);
         }
-        avatarKeys = new[] { "self", male, females[0], females[1] };
+        var personas = new List<string[]>
+        {
+            new[] { PickName(NamePoolMale2, ""), male },
+            new[] { PickName(NamePoolFemale, ""), females[0] },
+            new[] { PickName(NamePoolFemale2, ""), females[1] },
+        };
+        for (int i = personas.Count - 1; i > 0; i--)
+        {
+            int j = rng.Next(0, i + 1);
+            var tmp = personas[i];
+            personas[i] = personas[j];
+            personas[j] = tmp;
+        }
+        avatarKeys = new[] { "self", personas[0][1],
+            personas[1][1], personas[2][1] };
+        names[1] = personas[0][0];
+        names[2] = personas[1][0];
+        names[3] = personas[2][0];
+        ApplyVoiceSpeakersFromAvatars();
     }
 
     private string PickName(string[] pool, string avoid)

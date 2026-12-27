@@ -2369,11 +2369,12 @@ public class GuandanLan : MonoBehaviour
             PublishLobby();
             return false;
         }
+        bool aiFemale = PickAiFemale();
         _seatAi[seat] = new NetSeatInfo
         {
             Seat = seat,
-            Nickname = PickAiName(seat),
-            Avatar = PickAiAvatar(seat),
+            Nickname = PickAiName(aiFemale),
+            Avatar = PickAiAvatar(aiFemale),
             Human = false, Ready = true, Online = true, Kind = "ai",
         };
         ErrorText = "";
@@ -2398,32 +2399,51 @@ public class GuandanLan : MonoBehaviour
         return true;
     }
 
-    string PickAiName(int seat)
+    // AI 人物成套绑定：先定性别（已有 AI 中少的一边优先，
+    // 同数随机），名字与头像都从该性别池抽，不按座位强制
+    bool PickAiFemale()
     {
-        // 与 main 名字池同池（座位1男名、座位2/3女名），避开已用名
-        var pools = new Dictionary<int, string[]>
+        int male = 0, female = 0;
+        foreach (var kv in _seatAi)
         {
-            { 1, new[] { "阿哲", "子轩", "明轩", "浩宇", "文博", "俊熙", "晨阳",
-                "嘉言", "书航", "润泽", "天宇", "子睿", "景明", "怀远" } },
-            { 2, new[] { "小花", "小雪", "朵朵", "小月", "晴晴", "小雨", "甜甜",
-                "小琳", "梦琪", "晓彤", "欣怡", "婉儿", "小桃", "灵儿" } },
-            { 3, new[] { "安安", "可可", "乐乐", "宁宁", "然然", "思思", "彤彤",
-                "薇薇", "瑶瑶", "依依", "悠悠", "芸芸", "知知", "子衿" } },
-        };
+            if (kv.Value.Avatar != null
+                && kv.Value.Avatar.StartsWith("AvatarFemale"))
+                female++;
+            else male++;
+        }
+        if (male != female) return female < male;
+        return UnityEngine.Random.Range(0, 2) == 0;
+    }
+
+    string PickAiName(bool female)
+    {
+        string[] pool = female
+            ? new[] { "小花", "小雪", "朵朵", "小月", "晴晴", "小雨",
+                "甜甜", "小琳", "梦琪", "晓彤", "欣怡", "婉儿",
+                "小桃", "灵儿", "安安", "可可", "乐乐", "宁宁",
+                "然然", "思思", "彤彤", "薇薇", "瑶瑶", "依依",
+                "悠悠", "芸芸", "知知", "子衿" }
+            : new[] { "大壮", "铁牛", "老根", "大山", "石头", "虎子",
+                "刚子", "大强", "雷子", "山哥", "老黑", "铁山",
+                "洪亮", "大海", "阿哲", "子轩", "明轩", "浩宇",
+                "文博", "俊熙", "晨阳", "嘉言", "书航", "润泽",
+                "天宇", "子睿", "景明", "怀远" };
         var used = new List<string>();
         foreach (var kv in _seatNames) used.Add(kv.Value);
         foreach (var kv in _seatAi) used.Add(kv.Value.Nickname);
         var choices = new List<string>();
-        foreach (var n in pools[seat]) if (!used.Contains(n)) choices.Add(n);
-        if (choices.Count == 0) choices.AddRange(pools[seat]);
+        foreach (var n in pool) if (!used.Contains(n)) choices.Add(n);
+        if (choices.Count == 0) choices.AddRange(pool);
         return choices[UnityEngine.Random.Range(0, choices.Count)];
     }
 
-    string PickAiAvatar(int seat)
+    string PickAiAvatar(bool female)
     {
-        string[] pool = seat == 1
-            ? new[] { "AvatarMale1", "AvatarMale2", "AvatarMale3", "AvatarMale4" }
-            : new[] { "AvatarFemale1", "AvatarFemale2", "AvatarFemale3", "AvatarFemale4" };
+        string[] pool = female
+            ? new[] { "AvatarFemale1", "AvatarFemale2",
+                "AvatarFemale3", "AvatarFemale4" }
+            : new[] { "AvatarMale1", "AvatarMale2",
+                "AvatarMale3", "AvatarMale4" };
         var used = new List<string>();
         foreach (var kv in _seatAvatars) used.Add(kv.Value);
         foreach (var kv in _seatAi) used.Add(kv.Value.Avatar);
@@ -3090,13 +3110,13 @@ public class GuandanLan : MonoBehaviour
 
     static string GuestAvatar(int seat, string requested)
     {
-        // 客人头像按座位性别池：1/2 男、3 女。客人可自报池内头像，
-        // 正式版客人不报，按座位固定分配（与语音性别对应）。
-        string[] pool = seat == 1
-            ? new[] { "AvatarMale1", "AvatarMale2", "AvatarMale3", "AvatarMale4" }
-            : new[] { "AvatarFemale1", "AvatarFemale2", "AvatarFemale3", "AvatarFemale4" };
+        // 客人头像不按座位强制性别：自报男/女头像都认
+        // （客户端按昵称哈希选性别），音色随头像性别走
+        string[] pool = { "AvatarMale1", "AvatarMale2", "AvatarMale3",
+            "AvatarMale4", "AvatarFemale1", "AvatarFemale2",
+            "AvatarFemale3", "AvatarFemale4" };
         foreach (var a in pool) if (a == requested) return requested;
-        return seat != 2 ? pool[0] : pool[1];
+        return "AvatarMale1";
     }
 
     void HostConnClosed(Conn c)

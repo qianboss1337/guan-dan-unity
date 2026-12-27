@@ -9330,12 +9330,16 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 else fxSparkPool.Add(img);
             }
             bool rect = kind == "streak" || kind == "ribbon";
-            bool soft = kind == "flame" || kind == "glow"
-                || kind == "smoke" || kind == "petal";
             img.sprite = rect ? RoundedSprite(3f)
-                : soft ? softSprite : circleSprite;
+                : kind == "flame" ? FxTex("spr_fire")
+                : kind == "smoke" ? FxTex("spr_smoke")
+                : kind == "glow" ? FxTex(col.r > 0.9f && col.g < 0.85f
+                    ? "spr_glow_pink" : "spr_glow_gold")
+                : kind == "petal" ? softSprite : circleSprite;
             img.type = rect ? Image.Type.Sliced : Image.Type.Simple;
-            img.color = col;
+            img.color = kind == "flame" || kind == "glow"
+                || kind == "smoke"
+                ? new Color(1f, 1f, 1f, col.a) : col;
             go = img.gameObject;
             float w = kind == "streak" ? size * 7f
                 : kind == "petal" ? size * 1.1f
@@ -9428,9 +9432,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     FxRand(-8f, 8f)),
                 new Vector2(Mathf.Cos(a) * sp,
                     Mathf.Sin(a) * sp - FxRand(30f, 150f) * power),
-                FxRand(0.35f, 0.8f), FxRand(20f, 52f) * power,
+                FxRand(0.35f, 0.8f), FxRand(40f, 105f) * power,
                 cols[i % cols.Length], delay, -220f, 0.9f,
-                FxRand(35f, 80f));
+                FxRand(70f, 160f));
         }
     }
 
@@ -9509,110 +9513,36 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         var g = FxGroup("FxFireball", root, center, 167f, 115f);
         var gt = g.transform;
-        FxEllipseSoft(gt, 0, 2f, 167f, 115f,
-            new Color(0.86f, 0.25f, 0.05f, 0.88f));
-        FxEllipseSoft(gt, -34f, -16f, 70f, 62f,
-            new Color(0.98f, 0.45f, 0.09f, 0.88f));
-        FxEllipseSoft(gt, 36f, -18f, 66f, 60f,
-            new Color(0.92f, 0.35f, 0.05f, 0.88f));
-        FxEllipseSoft(gt, -40f, 20f, 72f, 58f,
-            new Color(0.86f, 0.15f, 0.15f, 0.84f));
-        FxEllipseSoft(gt, 42f, 22f, 72f, 60f,
-            new Color(0.73f, 0.11f, 0.11f, 0.84f));
-        FxEllipseSoft(gt, 0, -24f, 84f, 58f,
-            new Color(0.98f, 0.45f, 0.09f, 0.82f));
-        FxEllipseSoft(gt, 0, 6f, 62f, 52f,
-            new Color(0.98f, 0.75f, 0.14f, 0.92f));
-        // 旋涡火舌：绕圈斜置的橙红椭圆，随组旋转
+        FxImg(gt, "fireball", 0, 0, 167f, 115f);
         var swirl = FxGroup("FxSwirl", gt, Vector2.zero, 184f, 128f);
         PlaceIn(swirl, 0, 0, 184f, 128f);
-        for (int i = 0; i < 8; i++)
-        {
-            float a = i * Mathf.PI / 4f;
-            var tongue = FxEllipseSoft(swirl.transform,
-                Mathf.Cos(a) * 72f, Mathf.Sin(a) * 46f,
-                52f, 20f, i % 2 == 0
-                    ? new Color(0.98f, 0.45f, 0.09f, 0.92f)
-                    : new Color(0.86f, 0.15f, 0.15f, 0.88f));
-            tongue.transform.localRotation =
-                Quaternion.Euler(0, 0, -a * Mathf.Rad2Deg - 35f);
-        }
-        var shadow = LabelIn(gt, word, 37f,
+        FxImg(swirl.transform, "swirl", 0, 0, 184f, 128f);
+        FxWord(gt, word, 37f, new Color(1f, 0.95f, 0.84f),
             new Color(0.50f, 0.12f, 0.12f, 0.9f),
-            0, 2.5f, 160f, 52f);
-        shadow.transform.SetAsLastSibling();
-        var label = LabelIn(gt, word, 37f,
-            new Color(1f, 0.95f, 0.84f), 0, 0, 160f, 52f);
-        label.transform.SetAsLastSibling();
+            0, 0, 160f, 52f, 1.9f);
         var part = AddFxPart("fireball", g, 0, Color.white, center);
         part.Segs.Add(swirl.GetComponent<RectTransform>());
-        // 烟团染牌：287x143，火球后浮现淡出
-        var smoke = FxEllipseSoft(root, 0, 0, 320f, 160f,
-            new Color(0.92f, 0.32f, 0.14f, 0.4f));
-        Place(smoke.gameObject, center.x, center.y, 320f, 160f);
+        var smoke = FxImg(root, "smoketint", 0, 0, 287f, 143f);
+        Place(smoke.gameObject, center.x, center.y, 287f, 143f);
         smoke.transform.SetAsFirstSibling();
         AddFxPart("smoketint", smoke.gameObject, 0,
-            smoke.color, center);
+            new Color(1f, 1f, 1f, 0.45f), center);
     }
 
     private void BuildRocket(Transform root, Vector2 center)
     {
-        // 朱红鎏金火箭 109x185（照试玩 SVG 比例）：双助推器
-        // 奶油机身红尖金带、鎏金尾翼、红主机身金鼻锥、翡翠舷窗
-        var g = FxGroup("FxRocket", root, center, 109f, 185f);
+        var g = FxGroup("FxRocket", root, center, 109f, 194f);
         var gt = g.transform;
         var flames = new List<RectTransform>();
         foreach (float fx in new[] { -33f, 0f, 33f })
         {
-            float fw = fx == 0f ? 22f : 15f;
-            float fh = fx == 0f ? 42f : 30f;
-            var fl = FxEllipseSoft(gt, fx, 82f + fh / 2f - 6f, fw, fh,
-                new Color(0.98f, 0.45f, 0.09f, 0.9f));
+            float fw = fx == 0f ? 30f : 20f;
+            float fh = fx == 0f ? 52f : 38f;
+            var fl = FxImg(gt, "flame", fx, 88f + fh / 2f, fw, fh);
+            fl.transform.SetAsFirstSibling();
             flames.Add(fl.GetComponent<RectTransform>());
-            var flIn = FxEllipseSoft(gt, fx, 82f + fh / 3f - 6f,
-                fw * 0.55f, fh * 0.62f,
-                new Color(0.99f, 0.83f, 0.30f, 0.95f));
-            flames.Add(flIn.GetComponent<RectTransform>());
         }
-        foreach (float bx in new[] { -33f, 33f })
-        {
-            PanelIn(gt, bx, 22f, 15f, 68f,
-                new Color(1f, 0.97f, 0.90f), true, 7f);
-            PanelIn(gt, bx, -6f, 15f, 24f,
-                new Color(0.86f, 0.15f, 0.15f), true, 7f);
-            PanelIn(gt, bx, 38f, 15f, 5f,
-                new Color(0.96f, 0.77f, 0.33f), false);
-            PanelIn(gt, bx, 60f, 17f, 10f,
-                new Color(0.25f, 0.28f, 0.34f), true, 3f);
-        }
-        foreach (float sgn in new[] { -1f, 1f })
-        {
-            var fin = PanelIn(gt, sgn * 27f, 44f, 16f, 44f,
-                new Color(0.96f, 0.65f, 0.14f), true, 7f);
-            fin.transform.localRotation =
-                Quaternion.Euler(0, 0, sgn * 24f);
-        }
-        PanelIn(gt, 0, 4f, 42f, 140f,
-            new Color(0.86f, 0.15f, 0.15f), true, 20f);
-        PanelIn(gt, 0, -52f, 38f, 46f,
-            new Color(0.96f, 0.77f, 0.33f), true, 18f);
-        PanelIn(gt, 0, -28f, 40f, 8f,
-            new Color(0.50f, 0.12f, 0.12f), false);
-        PanelIn(gt, 0, 16f, 24f, 84f,
-            new Color(1f, 0.97f, 0.90f), true, 10f);
-        var winRing = FxEllipse(gt, 0, -6f, 30f, 30f,
-            new Color(0.96f, 0.77f, 0.33f));
-        winRing.transform.SetAsLastSibling();
-        var win = FxEllipse(gt, 0, -6f, 23f, 23f,
-            new Color(0.18f, 0.83f, 0.75f));
-        win.transform.SetAsLastSibling();
-        var star = LabelIn(gt, "★", 19f,
-            new Color(0.86f, 0.15f, 0.15f), 0, 34f, 30f, 26f);
-        star.transform.SetAsLastSibling();
-        PanelIn(gt, 0, 62f, 42f, 16f,
-            new Color(0.96f, 0.77f, 0.33f), true, 7f);
-        PanelIn(gt, 0, 76f, 26f, 12f,
-            new Color(0.25f, 0.28f, 0.34f), true, 4f);
+        FxImg(gt, "rocket", 0, 0, 109f, 194f);
         g.SetActive(false);
         var part = AddFxPart("rocket", g, 0, Color.white, center);
         part.Segs.AddRange(flames);
@@ -9744,23 +9674,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 center.y + SafeH * 0.06f);
             var g = FxGroup("FxFlush", root, fc, 593f, 287f);
             var gt = g.transform;
-            FxEllipseSoft(gt, -120f, 18f, 345f, 196f,
-                new Color(1f, 0.75f, 0.86f, 0.85f));
-            FxEllipseSoft(gt, 10f, -16f, 390f, 218f,
-                new Color(1f, 0.90f, 0.95f, 0.92f));
-            FxEllipseSoft(gt, 140f, 18f, 322f, 184f,
-                new Color(0.67f, 0.88f, 1f, 0.80f));
-            FxEllipseSoft(gt, 0, 52f, 460f, 150f,
-                new Color(1f, 0.67f, 0.82f, 0.72f));
-            var shadow = LabelIn(gt, word, 129f,
-                new Color(1f, 1f, 1f, 0.85f), 0, 3f, 580f, 160f);
-            shadow.transform.SetAsLastSibling();
-            var label = LabelIn(gt, word, 129f,
-                new Color(0.96f, 0.25f, 0.56f), 0, 0, 580f, 160f);
-            label.transform.SetAsLastSibling();
+            FxImg(gt, "cloud", 0, 0, 593f, 287f);
+            var label = FxWord(gt, word, 129f,
+                new Color(0.96f, 0.25f, 0.56f),
+                new Color(1f, 1f, 1f, 0.95f),
+                0, 0, 580f, 160f, 2.7f);
             label.transform.localRotation =
-                Quaternion.Euler(0, 0, 6f);
-            shadow.transform.localRotation =
                 Quaternion.Euler(0, 0, 6f);
             AddFxPart("flush", g, 0, Color.white, fc);
             FxGlow(center, FxN(14, scale),
@@ -9801,24 +9720,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             bool pink = fxKind == "pairSeq";
             var g = FxGroup("FxStreak", root, center, 421f, 105f);
             var gt = g.transform;
-            FxEllipseSoft(gt, 0, 0, 455f, 68f, pink
-                ? new Color(0.96f, 0.45f, 0.71f, 0.62f)
-                : new Color(1f, 0.55f, 0.16f, 0.62f));
-            FxEllipseSoft(gt, 0, 0, 400f, 44f, pink
-                ? new Color(1f, 0.80f, 0.90f, 0.88f)
-                : new Color(1f, 0.80f, 0.35f, 0.88f));
-            FxEllipseSoft(gt, 0, 0, 340f, 20f,
-                new Color(1f, 0.96f, 0.85f, 0.85f));
-            var shadow = LabelIn(gt, word, 50f, pink
-                    ? new Color(0.62f, 0.09f, 0.30f, 0.9f)
-                    : new Color(0.60f, 0.20f, 0.05f, 0.9f),
-                0, 2.7f, 300f, 68f);
-            shadow.transform.SetAsLastSibling();
-            var label = LabelIn(gt, word, 50f, pink
+            FxImg(gt, pink ? "streak_pink" : "streak_gold",
+                0, 0, 421f, 105f);
+            FxWord(gt, word, 50f, pink
                     ? new Color(1f, 0.83f, 0.91f)
                     : new Color(1f, 0.91f, 0.54f),
-                0, 0, 300f, 68f);
-            label.transform.SetAsLastSibling();
+                pink ? new Color(0.62f, 0.09f, 0.30f, 0.9f)
+                    : new Color(0.60f, 0.20f, 0.05f, 0.9f),
+                0, 0, 300f, 68f, 1.3f);
             AddFxPart("streak", g, 0, Color.white, center);
             FxSparks(new Vector2(center.x - W * 0.16f, center.y),
                 FxN(30, scale), pink
@@ -9877,21 +9786,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             var gt = g.transform;
             PanelIn(gt, 0, 8f, 380f, 118f,
                 new Color(0f, 0f, 0f, 0.5f), true, 18f);
-            PanelIn(gt, 0, 0, 380f, 118f,
-                new Color(1f, 0.82f, 0.35f, 0.95f), true, 18f);
-            GradPanelIn(gt, 0, 0, 374f, 112f,
-                new Color(0.72f, 0.76f, 0.82f, 0.97f),
-                new Color(0.38f, 0.42f, 0.50f, 0.97f), 15f);
-            foreach (float bx in new[] { -168f, 168f })
-            foreach (float by in new[] { -34f, 34f })
-            {
-                var bolt = FxEllipse(gt, bx, by, 10f, 10f,
-                    new Color(0.25f, 0.28f, 0.34f));
-                bolt.transform.SetAsLastSibling();
-            }
-            var label = LabelIn(gt, word, 60f,
-                new Color(0.16f, 0.18f, 0.24f), 0, 0, 320f, 80f);
-            label.transform.SetAsLastSibling();
+            FxImg(gt, "plate", 0, 0, 380f, 118f);
+            var label = FxWord(gt, word, 60f,
+                new Color(0.16f, 0.18f, 0.24f),
+                new Color(0.35f, 0.05f, 0.02f, 0.75f),
+                0, 0, 320f, 80f, 1.3f);
             var part = AddFxPart("plate", g, 0, Color.white, center);
             part.Segs.Add(label.GetComponent<RectTransform>());
             part.Radius = TextBaseScale(60f);
@@ -9915,20 +9814,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 new Color(1f, 0.97f, 0.88f, 0.35f),
                 new Vector2(W / 2f, H / 2f));
             Vector2 rc = new Vector2(W / 2f, SafeH * 0.40f);
-            var rays = FxGroup("FxRays", root, rc, 700f, 700f);
-            for (int i = 0; i < 12; i++)
-            {
-                var ray = PanelIn(rays.transform, 0, -175f, 42f,
-                    350f, new Color(1f, 0.84f, 0.47f, 0.16f),
-                    false);
-                var holder = FxGroup("Ray", rays.transform,
-                    Vector2.zero, 10f, 10f);
-                PlaceIn(holder, 0, 0, 10f, 10f);
-                ray.transform.SetParent(holder.transform, false);
-                PlaceIn(ray.gameObject, 0, -175f, 42f, 350f);
-                holder.transform.localRotation =
-                    Quaternion.Euler(0, 0, i * 30f);
-            }
+            var rays = FxGroup("FxRays", root, rc, 1434f, 1434f);
+            FxImg(rays.transform, "rays", 0, 0, 1434f, 1434f);
             AddFxPart("rays", rays, 0, Color.white, rc);
             string banner = text == "" ? "我方获胜" : text;
             fxShadowLabel = Label(root, banner, 78f,
@@ -9937,6 +9824,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             fxLabel = Label(root, banner, 78f,
                 new Color(1f, 0.84f, 0.30f),
                 W / 2f, SafeH * 0.20f, 720f, 104f);
+            fxLabel.fontStyle = FontStyle.Bold;
+            var fxOl = fxLabel.gameObject.AddComponent<Outline>();
+            fxOl.effectColor = new Color(0.29f, 0.12f, 0.01f, 0.95f);
+            float fxBs = TextBaseScale(78f);
+            fxOl.effectDistance = new Vector2(3.6f / fxBs, -3.6f / fxBs);
+            fxShadowLabel.fontStyle = FontStyle.Bold;
             fxLabelBaseScale = TextBaseScale(78f);
             FxCoins(new Vector2(W * 0.5f, SafeH * 0.42f),
                 FxN(42, scale), W * 0.20f, 0f);
@@ -10385,7 +10278,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                             new Vector2(size, size);
                         if (part.Img != null)
                             part.Img.color = WithA(
-                                part.BaseColor,
+                                part.Kind == "p:flame"
+                                || part.Kind == "p:glow"
+                                || part.Kind == "p:smoke"
+                                    ? Color.white : part.BaseColor,
                                 al * part.BaseColor.a);
                     }
                     break;

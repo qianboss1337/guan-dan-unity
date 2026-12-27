@@ -92,6 +92,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         new Dictionary<string, Texture2D>();
     private Sprite roundedSprite;
     private Sprite circleSprite;
+    private Sprite softSprite;
     private readonly Dictionary<int, Sprite> roundedCache = new Dictionary<int, Sprite>();
     private readonly Dictionary<string, Sprite> gradCache =
         new Dictionary<string, Sprite>();
@@ -2309,6 +2310,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     + " 状态=" + state);
         roundedSprite = RoundedSprite(10f);
         circleSprite = MakeCircleSprite();
+        softSprite = MakeSoftSprite();
         cutSprite = MakeCutSprite();
         LoadSettings();
         RunLog(LOG_BOOT, "设置加载 "
@@ -3575,6 +3577,32 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             float dy = y - r + 0.5f;
             float d = Mathf.Sqrt(dx * dx + dy * dy);
             px[y * size + x] = new Color(1f, 1f, 1f, Mathf.Clamp01(r - d + 0.5f));
+        }
+        tex.SetPixels(px);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    // 软边径向渐变精灵（照试玩 CSS radial-gradient+blur）：
+    // 中心不透明、边缘平滑归零。特效火球/云团/光带/烟/火焰
+    // 粒子全用它；硬边圆盘叠出来是实心黑盘/大红椭圆，
+    // 与试玩完全对不上（2026-12-27 Hayden 录屏）。
+    private Sprite MakeSoftSprite()
+    {
+        const int size = 128;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var px = Px128;
+        float r = size / 2f;
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = (x - r + 0.5f) / r;
+            float dy = (y - r + 0.5f) / r;
+            float d = Mathf.Sqrt(dx * dx + dy * dy);
+            float a = Mathf.Clamp01(1f - d * d);
+            a = a * a * (3f - 2f * a);
+            px[y * size + x] = new Color(1f, 1f, 1f, a);
         }
         tex.SetPixels(px);
         tex.Apply();
@@ -9302,7 +9330,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 else fxSparkPool.Add(img);
             }
             bool rect = kind == "streak" || kind == "ribbon";
-            img.sprite = rect ? RoundedSprite(3f) : circleSprite;
+            bool soft = kind == "flame" || kind == "glow"
+                || kind == "smoke" || kind == "petal";
+            img.sprite = rect ? RoundedSprite(3f)
+                : soft ? softSprite : circleSprite;
             img.type = rect ? Image.Type.Sliced : Image.Type.Simple;
             img.color = col;
             go = img.gameObject;
@@ -9373,7 +9404,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 new Vector2(Mathf.Cos(a) * sp,
                     Mathf.Sin(a) * sp * 0.55f - FxRand(35f, 95f)),
                 FxRand(0.8f, 1.6f), FxRand(55f, 120f) * power,
-                new Color(0.42f, 0.30f, 0.27f, 0.42f),
+                new Color(0.47f, 0.31f, 0.27f, 0.38f),
                 delay + FxRand(0.05f, 0.25f), -55f, 0.94f,
                 FxRand(60f, 120f));
         }
@@ -9462,37 +9493,47 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return img;
     }
 
+    // 软边椭圆（径向渐变）：火球/云团/光带/烟团/尾焰用
+    private Image FxEllipseSoft(Transform parent, float dx, float dy,
+        float w, float h, Color col)
+    {
+        var img = PanelIn(parent, dx, dy, w, h, col, false);
+        img.sprite = softSprite;
+        img.type = Image.Type.Simple;
+        return img;
+    }
+
     // 火球组（炸弹/王炸共用）：167x115 橙红分层火焰+旋涡+球心字
     private void BuildFireball(Transform root, Vector2 center,
         string word)
     {
         var g = FxGroup("FxFireball", root, center, 167f, 115f);
         var gt = g.transform;
-        FxEllipse(gt, 0, 2f, 167f, 115f,
-            new Color(0.86f, 0.25f, 0.05f, 0.62f));
-        FxEllipse(gt, -34f, -16f, 70f, 62f,
-            new Color(0.98f, 0.45f, 0.09f, 0.72f));
-        FxEllipse(gt, 36f, -18f, 66f, 60f,
-            new Color(0.92f, 0.35f, 0.05f, 0.72f));
-        FxEllipse(gt, -40f, 20f, 72f, 58f,
-            new Color(0.86f, 0.15f, 0.15f, 0.68f));
-        FxEllipse(gt, 42f, 22f, 72f, 60f,
-            new Color(0.73f, 0.11f, 0.11f, 0.68f));
-        FxEllipse(gt, 0, -24f, 84f, 58f,
-            new Color(0.98f, 0.45f, 0.09f, 0.64f));
-        FxEllipse(gt, 0, 6f, 62f, 52f,
-            new Color(0.98f, 0.75f, 0.14f, 0.78f));
+        FxEllipseSoft(gt, 0, 2f, 167f, 115f,
+            new Color(0.86f, 0.25f, 0.05f, 0.88f));
+        FxEllipseSoft(gt, -34f, -16f, 70f, 62f,
+            new Color(0.98f, 0.45f, 0.09f, 0.88f));
+        FxEllipseSoft(gt, 36f, -18f, 66f, 60f,
+            new Color(0.92f, 0.35f, 0.05f, 0.88f));
+        FxEllipseSoft(gt, -40f, 20f, 72f, 58f,
+            new Color(0.86f, 0.15f, 0.15f, 0.84f));
+        FxEllipseSoft(gt, 42f, 22f, 72f, 60f,
+            new Color(0.73f, 0.11f, 0.11f, 0.84f));
+        FxEllipseSoft(gt, 0, -24f, 84f, 58f,
+            new Color(0.98f, 0.45f, 0.09f, 0.82f));
+        FxEllipseSoft(gt, 0, 6f, 62f, 52f,
+            new Color(0.98f, 0.75f, 0.14f, 0.92f));
         // 旋涡火舌：绕圈斜置的橙红椭圆，随组旋转
         var swirl = FxGroup("FxSwirl", gt, Vector2.zero, 184f, 128f);
         PlaceIn(swirl, 0, 0, 184f, 128f);
         for (int i = 0; i < 8; i++)
         {
             float a = i * Mathf.PI / 4f;
-            var tongue = FxEllipse(swirl.transform,
+            var tongue = FxEllipseSoft(swirl.transform,
                 Mathf.Cos(a) * 72f, Mathf.Sin(a) * 46f,
                 52f, 20f, i % 2 == 0
-                    ? new Color(0.98f, 0.45f, 0.09f, 0.75f)
-                    : new Color(0.86f, 0.15f, 0.15f, 0.7f));
+                    ? new Color(0.98f, 0.45f, 0.09f, 0.92f)
+                    : new Color(0.86f, 0.15f, 0.15f, 0.88f));
             tongue.transform.localRotation =
                 Quaternion.Euler(0, 0, -a * Mathf.Rad2Deg - 35f);
         }
@@ -9506,9 +9547,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         var part = AddFxPart("fireball", g, 0, Color.white, center);
         part.Segs.Add(swirl.GetComponent<RectTransform>());
         // 烟团染牌：287x143，火球后浮现淡出
-        var smoke = FxEllipse(root, 0, 0, 287f, 143f,
+        var smoke = FxEllipseSoft(root, 0, 0, 320f, 160f,
             new Color(0.92f, 0.32f, 0.14f, 0.4f));
-        Place(smoke.gameObject, center.x, center.y, 287f, 143f);
+        Place(smoke.gameObject, center.x, center.y, 320f, 160f);
         smoke.transform.SetAsFirstSibling();
         AddFxPart("smoketint", smoke.gameObject, 0,
             smoke.color, center);
@@ -9525,10 +9566,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             float fw = fx == 0f ? 22f : 15f;
             float fh = fx == 0f ? 42f : 30f;
-            var fl = FxEllipse(gt, fx, 82f + fh / 2f - 6f, fw, fh,
+            var fl = FxEllipseSoft(gt, fx, 82f + fh / 2f - 6f, fw, fh,
                 new Color(0.98f, 0.45f, 0.09f, 0.9f));
             flames.Add(fl.GetComponent<RectTransform>());
-            var flIn = FxEllipse(gt, fx, 82f + fh / 3f - 6f,
+            var flIn = FxEllipseSoft(gt, fx, 82f + fh / 3f - 6f,
                 fw * 0.55f, fh * 0.62f,
                 new Color(0.99f, 0.83f, 0.30f, 0.95f));
             flames.Add(flIn.GetComponent<RectTransform>());
@@ -9703,14 +9744,14 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 center.y + SafeH * 0.06f);
             var g = FxGroup("FxFlush", root, fc, 593f, 287f);
             var gt = g.transform;
-            FxEllipse(gt, -120f, 18f, 300f, 170f,
-                new Color(1f, 0.75f, 0.86f, 0.62f));
-            FxEllipse(gt, 10f, -16f, 340f, 190f,
-                new Color(1f, 0.90f, 0.95f, 0.72f));
-            FxEllipse(gt, 140f, 18f, 280f, 160f,
-                new Color(0.67f, 0.88f, 1f, 0.58f));
-            FxEllipse(gt, 0, 52f, 400f, 130f,
-                new Color(1f, 0.67f, 0.82f, 0.52f));
+            FxEllipseSoft(gt, -120f, 18f, 345f, 196f,
+                new Color(1f, 0.75f, 0.86f, 0.85f));
+            FxEllipseSoft(gt, 10f, -16f, 390f, 218f,
+                new Color(1f, 0.90f, 0.95f, 0.92f));
+            FxEllipseSoft(gt, 140f, 18f, 322f, 184f,
+                new Color(0.67f, 0.88f, 1f, 0.80f));
+            FxEllipseSoft(gt, 0, 52f, 460f, 150f,
+                new Color(1f, 0.67f, 0.82f, 0.72f));
             var shadow = LabelIn(gt, word, 129f,
                 new Color(1f, 1f, 1f, 0.85f), 0, 3f, 580f, 160f);
             shadow.transform.SetAsLastSibling();
@@ -9760,13 +9801,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             bool pink = fxKind == "pairSeq";
             var g = FxGroup("FxStreak", root, center, 421f, 105f);
             var gt = g.transform;
-            FxEllipse(gt, 0, 0, 455f, 68f, pink
-                ? new Color(0.96f, 0.45f, 0.71f, 0.42f)
-                : new Color(1f, 0.55f, 0.16f, 0.42f));
-            FxEllipse(gt, 0, 0, 400f, 44f, pink
-                ? new Color(1f, 0.80f, 0.90f, 0.72f)
-                : new Color(1f, 0.80f, 0.35f, 0.72f));
-            FxEllipse(gt, 0, 0, 340f, 20f,
+            FxEllipseSoft(gt, 0, 0, 455f, 68f, pink
+                ? new Color(0.96f, 0.45f, 0.71f, 0.62f)
+                : new Color(1f, 0.55f, 0.16f, 0.62f));
+            FxEllipseSoft(gt, 0, 0, 400f, 44f, pink
+                ? new Color(1f, 0.80f, 0.90f, 0.88f)
+                : new Color(1f, 0.80f, 0.35f, 0.88f));
+            FxEllipseSoft(gt, 0, 0, 340f, 20f,
                 new Color(1f, 0.96f, 0.85f, 0.85f));
             var shadow = LabelIn(gt, word, 50f, pink
                     ? new Color(0.62f, 0.09f, 0.30f, 0.9f)
@@ -9930,6 +9971,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 FxN(26, scale), W * 0.26f, 2.05f);
         }
 
+        // 特效主体压粒子层（试玩 fireball/flush/streak z52 >
+        // canvas z30）：不然烟粒子盖住火球字成黑盘
+        if (fxSparkRoot != null && fxRoot != null)
+            fxSparkRoot.transform.SetSiblingIndex(
+                fxRoot.transform.GetSiblingIndex());
         for (int i = fxPoolCursor; i < fxSparkPool.Count; i++)
             if (fxSparkPool[i] != null)
                 fxSparkPool[i].gameObject.SetActive(false);
@@ -9945,7 +9991,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     {
         var ring = Panel(root, center.x, center.y, 80f, 46f,
             WithA(col, 0.8f), false);
-        ring.sprite = RingSprite(0.982f);
+        ring.sprite = RingSprite(0.94f);
         ring.type = Image.Type.Simple;
         var part = AddFxPart("ring", ring.gameObject, 0, col,
             center, delay);

@@ -1983,6 +1983,30 @@ public static class GuandanEngine
         return best;
     }
 
+    // 次优管法：最便宜管法若拆成型组合，宁可主牌大一两档
+    // 用整组/散牌管。有效代价 = FollowCost + 结构拆损/20
+    // （FollowCost 已含拆损原值，再加一成：拆对子多抵约
+    // 1.5 档主牌、拆三带二约 5 档，模拟校准，过重会交大牌
+    // 失控制）；全是拆法时仍取拆损最小者。守卫（拆损≥4000
+    // 忍住等）在调用方按选中者判定，不变。服务器同口径。
+    private static Cand BestFollow(List<Cand> cands,
+        GroupedTiers grouped, int level)
+    {
+        Cand best = null;
+        int bestCost = 0;
+        foreach (Cand c in cands)
+        {
+            int cost = FollowCost(c.Cards, grouped, c.Info, level)
+                + StructuralBreakPenalty(c.Cards, grouped) / 20;
+            if (best == null || cost < bestCost)
+            {
+                best = c;
+                bestCost = cost;
+            }
+        }
+        return best;
+    }
+
     private static string IdKey(List<ICard> cards)
     {
         List<int> ids = new List<int>();
@@ -2253,6 +2277,12 @@ public static class GuandanEngine
             && ctx.OpponentMin <= 8) return true;
         if (seen != null && seen.Known && myBombPower > seen.BiggestBomb
             && handSize <= 8 && ctx.OpponentMin <= 6) return true;
+        // 中盘炸弹拦截：对手剩 ≤6 且刚甩大组合（多张、主牌≥Q）
+        // 逼近走完，自己还有 ≥9 张中盘，用小炸弹（≤5 炸/同花顺）
+        // 截断其节奏抢回领出；大炸弹留残局，不在此浪费。
+        if (last != null && !last.IsBomb && ctx.OpponentMin <= 6
+            && handSize >= 9 && last.Count >= 2 && last.MainRank >= 12
+            && myBombPower > 0 && myBombPower <= 5.5) return true;
         return false;
     }
 
@@ -2303,6 +2333,28 @@ public static class GuandanEngine
                     grouped, handSize);
                 if (smallSingles.Count > 0)
                     return BestByCost(smallSingles, grouped, level,
+                        false).Cards;
+            }
+        }
+        // 分级让牌（领出）：队友剩 5~6 张、自己牌多且有控制、
+        // 对手不告急时领小单让队友抢先手出大组合（比 3~4 张
+        // 档更严：自己 ≥12 张、对手 >4、下家 >2、小单 ≤9）。
+        if (ctx.PartnerRemaining >= 5 && ctx.PartnerRemaining <= 6
+            && handSize >= 12 && ctx.NextOpponent > 2
+            && ctx.OpponentMin > 4)
+        {
+            bool control5 = false;
+            foreach (GroupTier g in grouped.Groups)
+                if (g.Type == "bomb" || g.Type == "sflush"
+                    || g.Type == "jokerBomb") control5 = true;
+            if (control5)
+            {
+                List<Cand> smallSingles5 = IntactCandidates(
+                    cands.FindAll(c => c.Info.Type == "single"
+                        && c.Info.MainRank <= 9),
+                    grouped, handSize);
+                if (smallSingles5.Count > 0)
+                    return BestByCost(smallSingles5, grouped, level,
                         false).Cards;
             }
         }
@@ -2494,7 +2546,11 @@ public static class GuandanEngine
             if (last.IsBomb || last.MainRank >= 13)
                 return new List<ICard>();
             if (ctx.PartnerRemaining <= 12) return new List<ICard>();
-            if (handSize > 5) return new List<ICard>();
+            // 分级：队友剩 13~14 自己 ≤5 才接管；队友 ≥15 且
+            // 桌面小（≤9）自己 ≤8 可便宜接管抢节奏。
+            if (handSize > 5 && !(ctx.PartnerRemaining >= 15
+                && handSize <= 8 && last.MainRank <= 9))
+                return new List<ICard>();
             List<Cand> cheap = cands.FindAll(c => !c.Info.IsBomb
                 && c.Info.MainRank <= 11);
             if (cheap.Count == 0) return new List<ICard>();
@@ -2506,10 +2562,21 @@ public static class GuandanEngine
             && ctx.OpponentMin > 2 && last.MainRank <= 12
             && PartnerActsAfterMe(ctx))
             return new List<ICard>();
+        // 分级让牌：队友剩 5~6 还没轮到、桌面小，自己最便宜
+        // 管法也要交 Q 以上大牌时让队友自己管，不抬门槛。
+        if (ctx.PartnerRemaining >= 5 && ctx.PartnerRemaining <= 6
+            && ctx.OpponentMin > 2 && last.MainRank <= 9
+            && PartnerActsAfterMe(ctx))
+        {
+            List<Cand> nb = cands.FindAll(c => !c.Info.IsBomb);
+            if (nb.Count > 0
+                && BestFollow(nb, grouped, level).Info.MainRank >= 12)
+                return new List<ICard>();
+        }
         List<Cand> nonBomb = cands.FindAll(c => !c.Info.IsBomb);
         if (nonBomb.Count > 0)
         {
-            Cand best = BestByCost(nonBomb, grouped, level, false);
+            Cand best = BestFollow(nonBomb, grouped, level);
             // 管牌需拆两列以上成型组合（拆损 ≥4000，如拆三列
             // 三带二拼顺子）且不告急：宁可不出保结构，与提示
             // 同口径（2026-12-27 实机）。
@@ -2517,11 +2584,19 @@ public static class GuandanEngine
                 && handSize > 10 && ctx.OpponentMin > 2
                 && !ctx.PartnerFinished)
                 return new List<ICard>();
-            // 桌面不大却只能甩级牌/王、自己手牌还多、对手不告急：忍住
-            // （队友已走完冲刺时不忍，抢先手优先）
+            // 大牌忍住收紧：只能甩级牌/王、桌面不大、对手不告急
+            // 就忍（旧口径自己 >10/对手 >5，收紧为 >8/>3）；
+            // 队友已走完冲刺时不忍，抢先手优先。
             if (best.Info.MainRank >= 90 && last.MainRank < 60
-                && handSize > 10 && ctx.OpponentMin > 5
+                && handSize > 8 && ctx.OpponentMin > 3
                 && !ctx.PartnerFinished)
+                return new List<ICard>();
+            // A 级控制牌忍住：最便宜管法就是 A 单/A 对、桌面 ≤8、
+            // 自己 >12 张对手不告急，留 A 当控制不为小牌交出去。
+            if ((best.Info.Type == "single" || best.Info.Type == "pair")
+                && best.Info.MainRank >= 14 && best.Info.MainRank < 90
+                && last.MainRank <= 8 && handSize > 12
+                && ctx.OpponentMin > 5 && !ctx.PartnerFinished)
                 return new List<ICard>();
             // 记牌忍住（V1.8）：最便宜的管法就是外面管不住的
             // 大单/大对（王/级牌已出完时 A 也是），桌面又小，
@@ -3296,7 +3371,10 @@ public static class GuandanEngine
 
         Func<Cand, int> baseCost = (c) =>
         {
-            if (last != null) return FollowCost(c.Cards, grouped, c.Info, level);
+            // 次优管法同口径：拆组合管法在前瞻池同样加罚，
+            // 整组/散牌次优管法优先入选。
+            if (last != null) return FollowCost(c.Cards, grouped, c.Info, level)
+                + StructuralBreakPenalty(c.Cards, grouped) / 20;
             return LeadScore(c.Cards, grouped, c.Info, level);
         };
 
@@ -3306,7 +3384,7 @@ public static class GuandanEngine
         bool partnerFeed = last == null && baseCards.Count == 1
             && handI.Count > 1
             && ctx.PartnerRemaining >= 1
-            && ctx.PartnerRemaining <= 4
+            && ctx.PartnerRemaining <= 6
             && ctx.NextOpponent != 1
             && (ctx.PartnerRemaining == 1
                 || ctx.OpponentMin != 1);

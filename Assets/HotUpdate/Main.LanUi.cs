@@ -7136,8 +7136,13 @@ public partial class Main : IGuandanNetGame
             }
             else
             {
-                ShowSettlement();
+                // 先播获胜动画，面板 2.6s 后弹（与单机/房主一致）
+                settlementFxStarted = true;
+                ShowSettlementFx();
+                phase = "settling";
+                settleDelay = 2.60f;
                 lanSettlementShown = true;
+                RefreshTable();
             }
         }
         else

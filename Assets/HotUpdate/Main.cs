@@ -1946,6 +1946,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private Transform settlementSeg, tributeSeg;
     private string settlementSig, tributeSig;
     private bool settlementShown;
+    private bool settlementFxStarted;
     private void EnsureSettlementSkeleton()
     {
         if (settlementCache != null) return;
@@ -4804,7 +4805,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     }
     private GameObject CardView(Transform parent, Card card, float cx, float cy,
         float cw, bool selected, bool dimmed, Action onClick = null,
-        bool showBadge = true)
+        bool showBadge = true, bool borderless = false)
     {
         float ch = cw * 1.42f;
         float radius = Mathf.Max(4f, cw * 0.12f);
@@ -4815,8 +4816,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         border.sprite = RoundedSprite(radius);
         border.type = Image.Type.Sliced;
         // 描边：选中 2.4 金 / 普通 0.8 金褐 alpha0.38（根图露边即描边）
-        float inset = selected ? 2.4f : 0.8f;
-        border.color = selected ? Gold
+        float inset = borderless ? 0f : selected ? 2.4f : 0.8f;
+        border.color = borderless ? Color.clear : selected ? Gold
             : new Color(GoldDark.r, GoldDark.g, GoldDark.b, 0.38f);
         border.raycastTarget = onClick != null;
         if (onClick != null)
@@ -4828,7 +4829,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
         // 阴影（选中金0.65 / 普通深蓝0.35，偏移 y+2）
         var shadow = PanelIn(go.transform, 0, 2f, cw, ch,
-            selected ? WithA(Gold, 0.65f) : WithA(NavyDeep, 0.35f),
+            selected && !borderless ? WithA(Gold, 0.65f) : WithA(NavyDeep, 0.35f),
             true, radius);
         shadow.gameObject.name = "CardShadow";
         shadow.transform.SetAsFirstSibling();
@@ -6732,7 +6733,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         float cw = 36f;
         float ch = cw * 1.42f;
         var go = CardView(parent, card, cx, cy, cw,
-            isLast, false, null, false);
+            false, false, null, false, true);
         var faceT = go.transform.Find("CardFace");
         var shadowT = go.transform.Find("CardShadow");
         var holder = new GameObject("BadgeHolder",
@@ -6826,7 +6827,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 // 缺图回退：隐藏池视图，原画法新建（极少发生）
                 if (i < pool.Count)
                     SetActiveIfChanged(pool[i].Root, false);
-                CardView(parent, card, cx, cy, cw, isLast, false);
+                CardView(parent, card, cx, cy, cw, false, false, null, true, true);
                 continue;
             }
             PlayedCardView v;
@@ -6840,17 +6841,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             SetActiveIfChanged(v.Root, true);
             Place(v.Root, cx, cy, cw, ch);
             v.Root.transform.SetSiblingIndex(i);
-            float inset = isLast ? 2.4f : 0.8f;
+            float inset = 0f; // 出牌无边框
             v.Border.sprite = RoundedSprite(radius);
             v.Border.type = Image.Type.Sliced;
-            SetGraphicColor(v.Border, isLast ? Gold
-                : new Color(GoldDark.r, GoldDark.g, GoldDark.b,
-                    0.38f));
+            SetGraphicColor(v.Border, Color.clear);
             v.Border.raycastTarget = false;
             if (v.Shadow != null)
-                SetGraphicColor(v.Shadow, isLast
-                    ? WithA(Gold, 0.65f)
-                    : WithA(NavyDeep, 0.35f));
+                SetGraphicColor(v.Shadow, WithA(NavyDeep, 0.35f));
             float iw = cw - inset * 2f, ih = ch - inset * 2f;
             if (v.FaceRt != null)
             {
@@ -9271,6 +9268,52 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         return vs[vs.Length - 1];
     }
 
+
+    // 特效关键帧静态数组：UpdateFx 每帧零分配（GC 消除）
+    private static readonly float[] FxT01 = { 0f, 1f };
+    private static readonly float[] FxFlashT = { 0f, 0.14f, 1f };
+    private static readonly float[] FxFlashV = { 0f, 1f, 0f };
+    private static readonly float[] FxFireScT = { 0f, 0.30f, 0.48f, 0.72f, 1f };
+    private static readonly float[] FxFireScV = { 0.30f, 1.16f, 1.0f, 1.08f, 1.22f };
+    private static readonly float[] FxFireAlT = { 0f, 0.12f, 0.72f, 1f };
+    private static readonly float[] FxFireAlV = { 0f, 1f, 0.92f, 0f };
+    private static readonly float[] FxFireDyT = { 0f, 0.72f, 1f };
+    private static readonly float[] FxFireDyV = { 0f, -2f, -7f };
+    private static readonly float[] FxSmokeAlT = { 0f, 0.42f, 0.74f, 1f };
+    private static readonly float[] FxSmokeAlV = { 0f, 0.45f, 0.28f, 0f };
+    private static readonly float[] FxSmokeScT = { 0f, 0.42f, 1f };
+    private static readonly float[] FxSmokeScV = { 0.7f, 1f, 1.25f };
+    private static readonly float[] FxFlushScT = { 0f, 0.30f, 0.48f, 0.92f, 1.15f };
+    private static readonly float[] FxFlushScV = { 0.72f, 1.05f, 1f, 1.01f, 1.03f };
+    private static readonly float[] FxFlushAlT = { 0f, 0.14f, 0.92f, 1.15f };
+    private static readonly float[] FxFlushAlV = { 0f, 1f, 1f, 0f };
+    private static readonly float[] FxFlushDyT = { 0f, 0.48f, 0.92f, 1.15f };
+    private static readonly float[] FxFlushDyV = { 0f, -6f, -14f, -34f };
+    private static readonly float[] FxStreakT = { 0f, 0.23f, 0.42f, 0.68f };
+    private static readonly float[] FxStreakDxV = { -93f, 0f, 17f, 84f };
+    private static readonly float[] FxStreakSxV = { 0.55f, 1.06f, 1f, 0.9f };
+    private static readonly float[] FxStreakAlT = { 0f, 0.12f, 0.42f, 0.68f };
+    private static readonly float[] FxStreakAlV = { 0f, 1f, 1f, 0f };
+    private static readonly float[] FxPlateDyT = { 0f, 0.34f, 1.15f };
+    private static readonly float[] FxPlateDyV = { -120f, 0f, 0f };
+    private static readonly float[] FxPlateAlT = { 0f, 0.72f, 1.15f };
+    private static readonly float[] FxPlateAlV = { 1f, 1f, 0f };
+    private static readonly float[] FxRocketScT = { 0.52f, 0.715f, 0.82f };
+    private static readonly float[] FxRocketScV = { 0.40f, 1.08f, 1f };
+    private static readonly float[] FxRocketUpT = { 1.18f, 1.39f, 1.635f, 1.88f };
+    private static readonly float[] FxRocketUpScV = { 1f, 0.97f, 0.90f, 0.84f };
+    private static readonly float[] FxRocketUpRotV = { 0f, 1.6f, -1.2f, 0f };
+    private static readonly float[] FxRaysT = { 0f, 1.38f, 3.68f, 4.60f };
+    private static readonly float[] FxRaysAlV = { 0f, 1f, 0.9f, 0f };
+    private static readonly float[] FxRaysScV = { 0.7f, 1f, 1.04f, 1.06f };
+    private static readonly float[] FxRaysRotV = { 0f, -38f, -105f, -128f };
+    private static readonly float[] FxBannerScT = { 0f, 0.36f, 0.53f, 0.72f, 3.90f, 4.40f };
+    private static readonly float[] FxBannerScV = { 1.85f, 0.94f, 1.05f, 1f, 1.015f, 1.04f };
+    private static readonly float[] FxBannerAlT = { 0f, 0.10f, 3.90f, 4.40f };
+    private static readonly float[] FxBannerAlV = { 0f, 1f, 1f, 0f };
+    private static readonly float[] FxBannerRiseT = { 0f, 3.90f, 4.40f };
+    private static readonly float[] FxBannerRiseV = { 0f, 14f, 60f };
+
     private void EnsureFxSparkRoot()
     {
         if (fxSparkRoot == null)
@@ -9965,15 +10008,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         // 结算横幅：1.85 砸入→0.94→1.05→1，2.4s 上飘淡出
         if (fxLabel != null && fxKind == "settlement")
         {
-            float sc = FxSeg(t,
-                new[] { 0f, 0.36f, 0.53f, 0.72f, 1.97f, 2.40f },
-                new[] { 1.85f, 0.94f, 1.05f, 1f, 1.015f, 1.04f });
-            float al = FxSeg(t,
-                new[] { 0f, 0.10f, 1.97f, 2.40f },
-                new[] { 0f, 1f, 1f, 0f });
-            float rise = FxSeg(t,
-                new[] { 0f, 1.97f, 2.40f },
-                new[] { 0f, 14f, 60f });
+            float sc = FxSeg(t, FxBannerScT, FxBannerScV);
+            float al = FxSeg(t, FxBannerAlT, FxBannerAlV);
+            float rise = FxSeg(t, FxBannerRiseT, FxBannerRiseV);
             float bs = fxLabelBaseScale * sc;
             fxLabel.transform.localScale = new Vector3(bs, bs, 1f);
             SetFxPos(fxLabel.GetComponent<RectTransform>(),
@@ -9998,25 +10035,17 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 case "flash":
                 {
                     float dur = fxKind == "settlement" ? 0.42f : 0.18f;
-                    float a = part.BaseColor.a * FxSeg(t,
-                        new[] { 0f, dur * 0.14f, dur },
-                        new[] { 0f, 1f, 0f });
+                    float a = part.BaseColor.a * FxSeg(t / dur, FxFlashT, FxFlashV);
                     part.Img.color = WithA(part.BaseColor, a);
                     break;
                 }
                 case "fireball":
                 {
                     float hold = fxKind == "jokerBomb" ? 0.65f : 0.62f;
-                    float sc = FxSeg(t,
-                        new[] { 0f, hold * 0.30f, hold * 0.48f,
-                            hold * 0.72f, hold },
-                        new[] { 0.30f, 1.16f, 1.0f, 1.08f, 1.22f });
-                    float al = FxSeg(t,
-                        new[] { 0f, hold * 0.12f, hold * 0.72f, hold },
-                        new[] { 0f, 1f, 0.92f, 0f });
-                    float dy = FxSeg(t,
-                        new[] { 0f, hold * 0.72f, hold },
-                        new[] { 0f, -2f, -7f });
+                    float ht = t / hold;
+                    float sc = FxSeg(ht, FxFireScT, FxFireScV);
+                    float al = FxSeg(ht, FxFireAlT, FxFireAlV);
+                    float dy = FxSeg(ht, FxFireDyT, FxFireDyV);
                     part.Rt.localScale = new Vector3(sc, sc, 1f);
                     SetFxPos(part.Rt, part.BasePos +
                         new Vector2(0f, dy));
@@ -10036,12 +10065,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     float hold = fxKind == "jokerBomb" ? 0.65f : 0.62f;
                     float lt = t - hold * 0.32f;
                     float dur = hold + 0.26f;
-                    float al = lt < 0f ? 0f : FxSeg(lt,
-                        new[] { 0f, dur * 0.42f, dur * 0.74f, dur },
-                        new[] { 0f, 0.45f, 0.28f, 0f });
-                    float sc = lt < 0f ? 0.7f : FxSeg(lt,
-                        new[] { 0f, dur * 0.42f, dur },
-                        new[] { 0.7f, 1f, 1.25f });
+                    float al = lt < 0f ? 0f : FxSeg(lt / dur, FxSmokeAlT, FxSmokeAlV);
+                    float sc = lt < 0f ? 0.7f : FxSeg(lt / dur, FxSmokeScT, FxSmokeScV);
                     part.Rt.localScale = new Vector3(sc, sc, 1f);
                     part.Img.color = WithA(part.BaseColor,
                         al / 0.45f * part.BaseColor.a);
@@ -10049,15 +10074,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 case "flush":
                 {
-                    float sc = FxSeg(t,
-                        new[] { 0f, 0.30f, 0.48f, 0.92f, 1.15f },
-                        new[] { 0.72f, 1.05f, 1f, 1.01f, 1.03f });
-                    float al = FxSeg(t,
-                        new[] { 0f, 0.14f, 0.92f, 1.15f },
-                        new[] { 0f, 1f, 1f, 0f });
-                    float dy = FxSeg(t,
-                        new[] { 0f, 0.48f, 0.92f, 1.15f },
-                        new[] { 0f, -6f, -14f, -34f });
+                    float sc = FxSeg(t, FxFlushScT, FxFlushScV);
+                    float al = FxSeg(t, FxFlushAlT, FxFlushAlV);
+                    float dy = FxSeg(t, FxFlushDyT, FxFlushDyV);
                     part.Rt.localScale = new Vector3(sc, sc, 1f);
                     SetFxPos(part.Rt, part.BasePos +
                         new Vector2(0f, dy));
@@ -10070,15 +10089,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 case "streak":
                 {
-                    float dx = FxSeg(t,
-                        new[] { 0f, 0.23f, 0.42f, 0.68f },
-                        new[] { -93f, 0f, 17f, 84f });
-                    float sx = FxSeg(t,
-                        new[] { 0f, 0.23f, 0.42f, 0.68f },
-                        new[] { 0.55f, 1.06f, 1f, 0.9f });
-                    float al = FxSeg(t,
-                        new[] { 0f, 0.12f, 0.42f, 0.68f },
-                        new[] { 0f, 1f, 1f, 0f });
+                    float dx = FxSeg(t, FxStreakT, FxStreakDxV);
+                    float sx = FxSeg(t, FxStreakT, FxStreakSxV);
+                    float al = FxSeg(t, FxStreakAlT, FxStreakAlV);
                     part.Rt.localScale = new Vector3(sx, 1f, 1f);
                     SetFxPos(part.Rt, part.BasePos +
                         new Vector2(dx, 0f));
@@ -10091,12 +10104,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 case "plate":
                 {
-                    float dy = FxSeg(t,
-                        new[] { 0f, 0.34f, 1.15f },
-                        new[] { -120f, 0f, 0f });
-                    float al = FxSeg(t,
-                        new[] { 0f, 0.72f, 1.15f },
-                        new[] { 1f, 1f, 0f });
+                    float dy = FxSeg(t, FxPlateDyT, FxPlateDyV);
+                    float al = FxSeg(t, FxPlateAlT, FxPlateAlV);
                     SetFxPos(part.Rt, part.BasePos +
                         new Vector2(0f, dy));
                     var cg = part.Rt.GetComponent<CanvasGroup>();
@@ -10122,9 +10131,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     if (!show) break;
                     float sc, y = part.BasePos.y, rot = 0f;
                     if (t < 0.82f)
-                        sc = FxSeg(t,
-                            new[] { 0.52f, 0.715f, 0.82f },
-                            new[] { 0.40f, 1.08f, 1f });
+                        sc = FxSeg(t, FxRocketScT, FxRocketScV);
                     else if (t < 1.18f)
                     {
                         sc = 1f;
@@ -10136,12 +10143,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                         float e = k * k * (0.55f + 0.45f * k);
                         y = Mathf.Lerp(part.BasePos.y,
                             SafeH * 0.15f, Mathf.Clamp01(e));
-                        sc = FxSeg(t,
-                            new[] { 1.18f, 1.39f, 1.635f, 1.88f },
-                            new[] { 1f, 0.97f, 0.90f, 0.84f });
-                        rot = FxSeg(t,
-                            new[] { 1.18f, 1.39f, 1.635f, 1.88f },
-                            new[] { 0f, 1.6f, -1.2f, 0f });
+                        sc = FxSeg(t, FxRocketUpT, FxRocketUpScV);
+                        rot = FxSeg(t, FxRocketUpT, FxRocketUpRotV);
                     }
                     part.Rt.localScale = new Vector3(sc, sc, 1f);
                     part.Rt.localRotation =
@@ -10161,15 +10164,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 case "rays":
                 {
-                    float al = FxSeg(t,
-                        new[] { 0f, 1.38f, 3.68f, 4.60f },
-                        new[] { 0f, 1f, 0.9f, 0f });
-                    float sc = FxSeg(t,
-                        new[] { 0f, 1.38f, 3.68f, 4.60f },
-                        new[] { 0.7f, 1f, 1.04f, 1.06f });
-                    float rot = FxSeg(t,
-                        new[] { 0f, 1.38f, 3.68f, 4.60f },
-                        new[] { 0f, -38f, -105f, -128f });
+                    float al = FxSeg(t, FxRaysT, FxRaysAlV);
+                    float sc = FxSeg(t, FxRaysT, FxRaysScV);
+                    float rot = FxSeg(t, FxRaysT, FxRaysRotV);
                     part.Rt.localScale = new Vector3(sc, sc, 1f);
                     part.Rt.localRotation =
                         Quaternion.Euler(0, 0, rot);
@@ -11940,7 +11937,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         }
         broadcast = settlementTitle;
         phase = "settling";
-        settleDelay = 0.65f;
+        settleDelay = 2.60f; // 面板等获胜动画主段播完再弹
+        settlementFxStarted = true;
+        ShowSettlementFx();
         RefreshTable();
         LanOnSettle();
     }
@@ -15564,7 +15563,10 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             Color bodyC = esport
                 ? new Color(0.88f, 0.97f, 1.0f) : Cream;
             string title = settlementTitle != "" ? settlementTitle : "本局结束";
-            Label(settlementSeg, title, 32f, titleC, W / 2f,
+            float titleW = MeasureText(title, 32f);
+            Label(settlementSeg, "🏆", 40f, GoldLight,
+                W / 2f - titleW / 2f - 34f, panelTop + 48f, 56f, 48f);
+            Label(settlementSeg, title, 32f, titleC, W / 2f + 18f,
                 panelTop + 48f, pw - 48f, 42);
             // 正文可滚动（行高25）
             float ty = panelTop + 82f;
@@ -15644,7 +15646,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         SetSkeletonVisible(settlementCache, settlementGroup,
             settlementRay, settlementDim, true);
         settlementShown = true;
-        ShowSettlementFx();
+        if (!settlementFxStarted) ShowSettlementFx();
+        settlementFxStarted = false;
         overlayDim = settlementDim;
         RefreshTable();
     }

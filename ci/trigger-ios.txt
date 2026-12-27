@@ -1,1 +1,1 @@
-hotfix-v41-ios-macos15 1798384772
+hotfix-v42 1798386072

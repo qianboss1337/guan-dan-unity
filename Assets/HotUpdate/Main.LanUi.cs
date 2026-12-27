@@ -107,6 +107,14 @@ public partial class Main : IGuandanNetGame
     // 大厅输入框（重建大厅时保留已输入文本）
     private InputField lanNickInput;
     private string lanNickText = "";
+    // WebGL HTML 输入框注册表：Unity 画布收不到 IME 组字，
+    // 网页端点输入框弹浏览器原生输入（中文可组字选词）
+    private readonly Dictionary<string, InputField> webInputs =
+        new Dictionary<string, InputField>();
+    private readonly Dictionary<string, string> webInputTitles =
+        new Dictionary<string, string>();
+    private int webInputSeq;
+    private string webInputOpenId = "";
     private bool lanOnlineMode; // 大厅走在线入口（房间页与局域网共用）
     private float lanOnlineRoomsT; // 在线入口页房间列表自动刷新计时
     private bool lanLobbyRebuildPending; // 输入中暂缓的大厅重建
@@ -4842,6 +4850,14 @@ public partial class Main : IGuandanNetGame
         input.interactable = interactable;
         if (onChanged != null)
             input.onValueChanged.AddListener(v => onChanged(v));
+#if UNITY_WEBGL && !UNITY_EDITOR
+        if (interactable && AotNative.HasHtmlInput())
+        {
+            string wid = "w" + (++webInputSeq);
+            webInputs[wid] = input;
+            webInputTitles[wid] = placeholder ?? "";
+        }
+#endif
         return input;
     }
 
@@ -7188,8 +7204,50 @@ public partial class Main : IGuandanNetGame
     }
 
     // ------------------------------------------------------------ 每帧驱动
+    // 网页端输入框聚焦即弹 HTML 输入（IME 中文组字）；
+    // 原生端走系统键盘，不进此路
+    private void WebInputPoll()
+    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        if (webInputOpenId != "" || webInputs.Count == 0) return;
+        foreach (var kv in webInputs)
+        {
+            var input = kv.Value;
+            if (input == null || !input.isFocused) continue;
+            webInputOpenId = kv.Key;
+            string title = webInputTitles[kv.Key];
+            input.DeactivateInputField();
+            AotNative.ShowHtmlInput(kv.Key, title, input.text,
+                input.characterLimit,
+                title.Contains("密码"));
+            return;
+        }
+#endif
+    }
+
+    // HTML 输入结果回调（jslib SendMessage）：id\n文本，
+    // 取消文本为 \u0001
+    public void WebHtmlInputResult(string payload)
+    {
+        if (string.IsNullOrEmpty(payload)) return;
+        int nl = payload.IndexOf('\n');
+        if (nl < 0) return;
+        string id = payload.Substring(0, nl);
+        string text = payload.Substring(nl + 1);
+        if (id == webInputOpenId) webInputOpenId = "";
+        if (text == "\u0001") return;
+        InputField input;
+        if (!webInputs.TryGetValue(id, out input)
+            || input == null) return;
+        if (input.characterLimit > 0
+            && text.Length > input.characterLimit)
+            text = text.Substring(0, input.characterLimit);
+        input.text = text; // onValueChanged 同步 lanNickText 等
+    }
+
     private void LanUpdate(float dt)
     {
+        WebInputPoll();
         // 大厅气泡/观战提示过期：只销毁气泡物件，不重建大厅
         // （避免打断昵称输入焦点）
         for (int seat = 0; seat < 4; seat++)

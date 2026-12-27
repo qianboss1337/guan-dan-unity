@@ -347,6 +347,7 @@ public class Boot : MonoBehaviour
                 { "playLaunchVideoM", "PlayLaunchVideo" },
                 { "stopLaunchVideoM", "StopLaunchVideo" },
                 { "resumeLaunchVideoM", "ResumeLaunchVideo" },
+                { "showHtmlInputM", "ShowHtmlInput" },
             };
             for (int i = 0; i < pairs.GetLength(0); i++)
             {
@@ -1447,6 +1448,10 @@ public static class NativeBridge
     [DllImport("__Internal")]
     private static extern int
         YiQiLaiGuanDanSyncPersistentData();
+    [DllImport("__Internal")]
+    private static extern void YiQiLaiGuanDanShowHtmlInput(
+        string id, string title, string value,
+        int maxLength, int isPassword);
 #endif
 
     public static int WsConnect(string url)
@@ -1532,6 +1537,24 @@ public static class NativeBridge
     // 'WebSyncPersistentDone', '1'/'0') 回调；0=发起
     // 失败。非 WebGL 无此概念，返回 0（调用方只在
     // WebGL 分支用）。
+    // WebGL 原生 HTML 输入框（IME 中文组字走浏览器，
+    // Unity 画布收不到组字）：结果经 SendMessage
+    // ('GuandanMain','WebHtmlInputResult', id+"\n"+text)
+    // 回调，取消 text 为 "\u0001"。非 WebGL 空实现，
+    // 热更侧查桥存在才启用，旧壳降级普通输入框。
+    public static void ShowHtmlInput(string id, string title,
+        string value, int maxLength, int isPassword)
+    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        try
+        {
+            YiQiLaiGuanDanShowHtmlInput(id, title, value,
+                maxLength, isPassword);
+        }
+        catch (Exception) { }
+#endif
+    }
+
     public static int SyncPersistentData()
     {
 #if UNITY_WEBGL && !UNITY_EDITOR

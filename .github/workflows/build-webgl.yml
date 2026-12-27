@@ -5,7 +5,7 @@ on:
     paths: ['ci/trigger-webgl.txt']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 concurrency:
@@ -41,6 +41,14 @@ jobs:
         with:
           name: HotUpdate-webgl-dll
           path: Assets/StreamingAssets/HotUpdate.dll.bytes
+      - name: Publish hotfix DLL to prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -o 'HotfixCodeVersion = [0-9]*' Assets/HotUpdate/Main.Hotfix.cs | grep -o '[0-9]*')
+          cp Assets/StreamingAssets/HotUpdate.dll.bytes "HotUpdate-webgl-v$V.dll.bytes"
+          gh release view hotfix-dlls >/dev/null 2>&1 || gh release create hotfix-dlls --prerelease --title "Hotfix DLLs" --notes "CI hotfix DLL artifacts" || true
+          for i in 1 2 3 4 5; do gh release upload hotfix-dlls "HotUpdate-webgl-v$V.dll.bytes" --clobber && break; sleep 5; done
       - uses: buildalon/unity-action@v4
         name: Build WebGL
         with:

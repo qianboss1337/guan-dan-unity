@@ -21,6 +21,8 @@ on:
           - V1.1
           - V1.2
         default: current
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -84,6 +86,15 @@ jobs:
         with:
           name: HotUpdate-android-dll
           path: Assets/StreamingAssets/HotUpdate.dll.bytes
+      - name: Publish hotfix DLL to prerelease
+        if: inputs.version == 'current' || inputs.version == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -o 'HotfixCodeVersion = [0-9]*' Assets/HotUpdate/Main.Hotfix.cs | grep -o '[0-9]*')
+          cp Assets/StreamingAssets/HotUpdate.dll.bytes "HotUpdate-android-v$V.dll.bytes"
+          gh release view hotfix-dlls >/dev/null 2>&1 || gh release create hotfix-dlls --prerelease --title "Hotfix DLLs" --notes "CI hotfix DLL artifacts" || true
+          for i in 1 2 3 4 5; do gh release upload hotfix-dlls "HotUpdate-android-v$V.dll.bytes" --clobber && break; sleep 5; done
       - uses: buildalon/unity-action@v4
         name: Build Android APK
         env:

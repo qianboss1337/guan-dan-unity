@@ -1093,6 +1093,10 @@ public class GuandanSound : MonoBehaviour
     {
         if (!SfxOn || speaker < 0 || speaker > 3
             || string.IsNullOrEmpty(key)) return;
+        // CG 启动门期间只播 CG 配乐：对局语音直接丢弃
+        // 不排队（热更新重启自动回座时原房间还在打，
+        // 门内听见报牌即此因），进首页后新语音照常。
+        if (BgmGateHold) return;
         EnsurePlayers();
         Main.RunLog(Main.LOG_VOICE, "触发 speaker=" + speaker
             + " key=" + key + " 队列=" + _voiceQueue.Count);

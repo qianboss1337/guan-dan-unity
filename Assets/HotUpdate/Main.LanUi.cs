@@ -631,8 +631,21 @@ public partial class Main : IGuandanNetGame
             lan = gameObject.AddComponent<GuandanLan>();
             lan.Setup(this);
             lanNickText = lan.Nickname;
-            LanStartupResumeOrInvite();
+            // CG 启动门未放行不自动回座：门内连上原房间
+            // 会听见对局报牌/BGM（热更新重启实测）。
+            // 进首页后由 LanResumeAfterLaunch 补跑。
+            if (launchDone) LanStartupResumeOrInvite();
         }
+    }
+
+    private bool lanResumeAfterLaunchDone;
+    // CG 门放行进首页后补跑启动分流（自动回座/邀请预填），
+    // 只跑一次；门期间不连原房间、不播对局声音。
+    private void LanResumeAfterLaunch()
+    {
+        if (lanResumeAfterLaunchDone || lan == null) return;
+        lanResumeAfterLaunchDone = true;
+        LanStartupResumeOrInvite();
     }
 
     // 启动分流（V1.6）：网页邀请链接带 room 参数且不是自己

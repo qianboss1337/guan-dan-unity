@@ -71,6 +71,7 @@ public class GuandanSound : MonoBehaviour
     AudioClip _bgmClip;
     bool _bgmLoadRequested;
     int _bgmLoadAttempts;      // LoadBgm 重试计数（上限 5）
+    float _bgmRetryAt;         // 加载放弃后看门狗重拉时刻
     float _bgmStateLogAt;      // 看门狗 BGM 状态日志节流
     bool _bgmWasPlayingBeforeFocusLoss;
     bool _appInBackground; // 后台状态机，Focus/Pause 重复回调幂等
@@ -233,38 +234,77 @@ public class GuandanSound : MonoBehaviour
             _bgmPlayer.clip = _bgmClip;
             MaybeStartBgm();
         }
-        else Main.RunLog(Main.LOG_AUDIO, "BGM 加载放弃 已重试"
-            + _bgmLoadAttempts + "次");
+        else
+        {
+            Main.RunLog(Main.LOG_AUDIO, "BGM 加载放弃 已重试"
+                + _bgmLoadAttempts + "次");
+            // 不永久放弃: 看门狗 30 秒后重新拉一轮
+            _bgmLoadRequested = false;
+            _bgmRetryAt = Time.realtimeSinceStartup + 30f;
+        }
     }
 
-    // 热更 BGM.mp3 兜底: 读已校验落盘文件, 网页走
-    // data URI 内存解码(同语音), 原生走 file://
+    // 热更 BGM.mp3 兜底: 网页走同源/域名 URL 直拉
+    // (1.28MB 转 data URI 解码在 Chrome 实测卡死无
+    // 回调, 协程永久挂起不再重试, 2026-12-27 日志
+    // 坐实; 语音小文件 data URI 没事), 原生走
+    // 已校验落盘 file://。每源 20 秒超时+失败日志,
+    // 不再静默挂死。
     IEnumerator LoadBgmFromHotfix()
     {
-        string path = Main.HotfixFilePath("BGM.mp3");
-        if (path == null) yield break;
-        string url;
+        var urls = new List<string>();
         if (Application.platform == RuntimePlatform.WebGLPlayer)
         {
-            byte[] raw = null;
-            try { raw = File.ReadAllBytes(path); }
-            catch (Exception) { raw = null; }
-            if (raw == null || raw.Length == 0) yield break;
-            url = "data:audio/mpeg;base64,"
-                + Convert.ToBase64String(raw);
+            string q = "BGM.mp3?v=" + Main.HotfixCodeVersion;
+            urls.Add("/download/hotfix/" + q);
+            urls.Add(ServerConfig.HttpsDomainBase()
+                + "/download/hotfix/" + q);
         }
-        else url = "file://" + path;
-        using (var req = UnityWebRequestMultimedia
-            .GetAudioClip(url, AudioType.MPEG))
+        else
         {
-            yield return req.SendWebRequest();
-            if (req.result == UnityWebRequest.Result.Success)
+            string path = Main.HotfixFilePath("BGM.mp3");
+            if (path == null) yield break;
+            urls.Add("file://" + path);
+        }
+        foreach (string url in urls)
+        {
+            using (var req = UnityWebRequestMultimedia
+                .GetAudioClip(url, AudioType.MPEG))
             {
-                _bgmClip = DownloadHandlerAudioClip
-                    .GetContent(req);
-                if (_bgmClip != null)
+                var handler = req.downloadHandler
+                    as DownloadHandlerAudioClip;
+                if (handler != null) handler.compressed = true;
+                req.timeout = 20;
+                var op = req.SendWebRequest();
+                float deadline =
+                    Time.realtimeSinceStartup + 20f;
+                while (!op.isDone
+                    && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+                if (!op.isDone)
+                {
+                    req.Abort();
                     Main.RunLog(Main.LOG_AUDIO,
-                        "BGM 走热更新文件兜底");
+                        "BGM 兜底超时 " + url);
+                    continue;
+                }
+                if (req.result
+                    == UnityWebRequest.Result.Success)
+                {
+                    _bgmClip = DownloadHandlerAudioClip
+                        .GetContent(req);
+                    if (_bgmClip != null
+                        && _bgmClip.length > 0)
+                    {
+                        Main.RunLog(Main.LOG_AUDIO,
+                            "BGM 走热更新文件兜底");
+                        yield break;
+                    }
+                    _bgmClip = null;
+                }
+                Main.RunLog(Main.LOG_AUDIO,
+                    "BGM 兜底失败 " + req.result + " "
+                    + req.error + " " + url);
             }
         }
     }
@@ -369,6 +409,13 @@ public class GuandanSound : MonoBehaviour
                 + " 在播=" + (_bgmPlayer != null
                     && _bgmPlayer.isPlaying)
                 + " 音量=" + BgmVol.ToString("0.00"));
+        }
+        if (_bgmClip == null && !_bgmLoadRequested
+            && Time.realtimeSinceStartup >= _bgmRetryAt)
+        {
+            _bgmLoadRequested = true;
+            _bgmLoadAttempts = 0;
+            StartCoroutine(LoadBgm());
         }
         if (BgmGateHold) return; // CG 门期间不播游戏 BGM
         if (!BgmOn || !_gestureUnlocked || _bgmClip == null) return;

@@ -1,1 +1,1 @@
-v35-settlement-ai-voice-web-ime-20261227
+v36-hint-fix-noshuffle9-20261227

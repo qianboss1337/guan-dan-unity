@@ -1037,11 +1037,11 @@ public partial class Main : IGuandanNetGame
     // 第一局无记录时模拟一局刚打完的收牌堆
     // （LanSimulateCollectPile），效果与后续局一致。
     // 切牌点在牌堆中段随机（20..87），模拟真人切牌。
-    // 发牌一手 3 张轮发（不是逐张）：收牌堆里组合成串，逐张
+    // 发牌一手 9 张轮发（不是逐张）：收牌堆里组合成串，逐张
     // 轮发会把每串均匀拆给四家，模拟实测炸弹反而比随机少
-    // （0.79 对 1.38 组/手）；一手 3 张（真人抓牌常见抓法，
-    // 且 108/(3*4) 整除、每家正好 27 张）保留成串效果，
-    // 模拟炸弹约 1.9 组/手、同花顺不低于随机。服务器同规则。
+    // （0.79 对 1.38 组/手）；一手 9 张（108/(9*4)=3 轮、
+    // 每家正好 27 张）保留成串效果最强，模拟炸弹约 2.45
+    // 组/手（3 张约 2.02、随机约 1.40）。服务器同规则。
     private List<List<Card>> LanDealNoShuffle(int level)
     {
         // 收牌堆一次性消费：用过即清，同一堆不重复发第二局
@@ -1059,7 +1059,7 @@ public partial class Main : IGuandanNetGame
             new List<Card>(), new List<Card>(),
         };
         for (int i = 0; i < 108; i++)
-            hands[(i / 3) % 4].Add(pile[(cut + i) % 108]);
+            hands[(i / 9) % 4].Add(pile[(cut + i) % 108]);
         for (int seat = 0; seat < 4; seat++)
             hands[seat] = GuandanEngine.SortHand(hands[seat], level);
         return hands;

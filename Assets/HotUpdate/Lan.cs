@@ -3522,6 +3522,17 @@ public class GuandanLan : MonoBehaviour
             });
     }
 
+    // 断线重连中（连接已断、等下一次重试或重试连接中）：
+    // UI 据此让返回/离开直接退出，不绕确认窗、不被重连提示挡
+    public bool IsReconnecting
+    {
+        get
+        {
+            return State == "guest" && _reconnectTries > 0
+                && (_guestConn == null || _welcomeDeadlineMs > 0);
+        }
+    }
+
     public void LeaveRoom()
     {
         if (SelftestRunning) CancelSelftest();
@@ -3986,6 +3997,19 @@ public class GuandanLan : MonoBehaviour
             }
             case "error":
             case "create_error":
+                // 房间不存在（已解散/服务器重启丢房）：重连
+                // 再试也不会回来，立刻停重试提示房间已结束，
+                // 不走 60 次重连干等。首连输错房号（connecting）
+                // 仍走下面报错回 idle。建房流程不适用。
+                if (!_onlineCreate
+                    && GuandanJson.GetString(msg, "reason", "")
+                        == "not_found"
+                    && State == "guest")
+                {
+                    ErrorText = "房间已结束";
+                    GuestRoomEnded("房间已结束");
+                    break;
+                }
                 // 建房撞号：服务器拒绝建房（房间已存在/满座/
                 // 对局中/密码不对，reason 形态不限）一律换号
                 // 重试；重试用尽才走下面的报错收尾
@@ -4167,6 +4191,9 @@ public class GuandanLan : MonoBehaviour
         // 主动离开/被踢/解散清回座记录；纯断线耗尽保留
         if (clearResume) ClearResumeRecord();
         _autoResume = false;
+        // 立即停重连重试：主动离开/房间结束不再后台重连
+        _reconnectAtMs = 0;
+        _reconnectTries = 0;
         LatencyMs = -1;
         if (_guestConn != null)
         {

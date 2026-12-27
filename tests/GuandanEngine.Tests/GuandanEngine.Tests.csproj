@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>GuandanEngine.Tests</AssemblyName>
+    <!-- 纯逻辑引擎直链编译：不依赖 Unity、不依赖 NuGet 包，
+         dotnet run 即可跑，CI 失败即拦。 -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Assets\HotUpdate\Engine.cs" Link="Engine.cs" />
+  </ItemGroup>
+</Project>

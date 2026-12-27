@@ -1,0 +1,26 @@
+name: engine-tests
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Assets/HotUpdate/Engine.cs'
+      - 'tests/**'
+      - '.github/workflows/engine-tests.yml'
+  pull_request:
+    paths:
+      - 'Assets/HotUpdate/Engine.cs'
+      - 'tests/**'
+      - '.github/workflows/engine-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: 规则引擎回归测试
+        run: dotnet run --project tests/GuandanEngine.Tests -c Release

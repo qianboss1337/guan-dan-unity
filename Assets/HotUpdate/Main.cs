@@ -9150,6 +9150,13 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         rt.anchoredPosition = new Vector2(pt.x - W / 2f, H / 2f - pt.y);
     }
 
+    private void ShowSettlementFx()
+    {
+        fxKind = "settlement"; fxCount = 0; fxSuit = "★";
+        fxOrigin = new Vector2(W / 2f, SafeH * 0.30f);
+        BuildFx("");
+    }
+
     // 客人事件只有大字文案时反推 kind/张数（花色未知用 ★）
     private void ShowFx(string text)
     {
@@ -9211,26 +9218,34 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
         if (fxKind == "jokerBomb")
         {
-            var flash = Panel(root, W / 2f, H / 2f, W, H,
-                new Color(1f, 0.82f, 0.30f, 0f), false);
-            AddFxPart("flash", flash.gameObject, 0,
-                new Color(1f, 0.82f, 0.30f, 0.30f), center);
-            for (int i = 0; i < 12; i++)
-            {
-                var ray = Panel(root, center.x, center.y, 10f, 5f,
-                    new Color(1f, 0.85f, 0.35f, 0.75f), true, false,
-                    2.5f);
-                AddFxPart("ray", ray.gameObject, i,
-                    new Color(1f, 0.85f, 0.35f, 0.75f), center);
-            }
-            AddFxRing(root, center, new Color(1f, 0.85f, 0.35f), 0f);
+            // 王炸火箭：朱红鎏金火箭自牌堆升空，无白光闪屏
+            var rocket = new GameObject("FxRocket", typeof(RectTransform));
+            rocket.transform.SetParent(root, false);
+            Place(rocket, center.x, center.y + 60f, 54f, 120f);
+            var rt2 = rocket.transform;
+            PanelIn(rt2, 0, -28f, 30f, 64f,
+                new Color(0.85f, 0.16f, 0.14f, 0.97f), true, 15f);
+            PanelIn(rt2, 0, -66f, 18f, 26f,
+                new Color(1f, 0.80f, 0.30f, 0.97f), true, 9f);
+            PanelIn(rt2, -22f, 8f, 16f, 34f,
+                new Color(1f, 0.72f, 0.22f, 0.95f), true, 8f);
+            PanelIn(rt2, 22f, 8f, 16f, 34f,
+                new Color(1f, 0.72f, 0.22f, 0.95f), true, 8f);
+            var win = PanelIn(rt2, 0, -34f, 14f, 14f,
+                new Color(0.55f, 0.90f, 1f, 0.95f), true, 7f);
+            win.sprite = circleSprite;
+            PanelIn(rt2, 0, 30f, 16f, 30f,
+                new Color(1f, 0.50f, 0.12f, 0.85f), true, 8f);
+            AddFxPart("rocket", rocket, 0, Color.white,
+                new Vector2(center.x, center.y + 60f));
+            AddFxRing(root, center, new Color(1f, 0.65f, 0.25f), 0f);
         }
         else if (fxKind == "bomb")
         {
             for (int i = 0; i < 3; i++)
             {
                 var col = new Color(1f, 0.45f - i * 0.08f, 0.10f,
-                    0.30f - i * 0.08f);
+                    0.22f - i * 0.05f);
                 var fire = Panel(root, center.x, center.y, 60f, 60f,
                     col, true, false, 30f);
                 fire.sprite = circleSprite;
@@ -9243,7 +9258,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         else if (fxKind == "sflush" || fxKind == "straight")
         {
             Color bandCol = fxKind == "sflush"
-                ? new Color(1f, 0.80f, 0.25f)
+                ? new Color(1f, 0.55f, 0.75f)
                 : new Color(0.35f, 0.85f, 0.80f);
             for (int i = 0; i < 5; i++)
             {
@@ -9266,11 +9281,11 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 for (int i = 0; i < 9; i++)
                 {
                     var glyph = Label(root, fxSuit, 26f,
-                        new Color(1f, 0.84f, 0.35f, 0.85f),
+                        new Color(1f, 0.62f, 0.82f, 0.9f),
                         center.x + (i - 4) * 44f, center.y + 70f,
                         44f, 34f);
                     AddFxPart("glyph", glyph.gameObject, i,
-                        new Color(1f, 0.84f, 0.35f, 0.85f),
+                        new Color(1f, 0.62f, 0.82f, 0.9f),
                         new Vector2(center.x + (i - 4) * 44f,
                             center.y + 70f));
                 }
@@ -9344,7 +9359,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         fxSparkGroup.alpha = 1f;
         // 火花（炸弹类 44 / 其他 26，从出牌区中心喷出）
         bool bombLike = fxKind == "bomb" || fxKind == "jokerBomb";
-        int sparkN = bombLike ? 44 : 26;
+        int sparkN = IsWebExtras() ? (bombLike ? 20 : 12) : (bombLike ? 28 : 16);
         Color[] sparkCols =
         {
             new Color(1f, 0.80f, 0.25f), new Color(1f, 0.55f, 0.12f),
@@ -9397,10 +9412,19 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             new Color(0.35f, 0.05f, 0.02f, 0.75f),
             center.x + 2f, center.y + 2f, 720f, size + 24f);
         Color ink = new Color(1f, 0.86f, 0.38f);
-        if (fxKind == "straight") ink = new Color(0.55f, 0.95f, 0.88f);
+        if (fxKind == "sflush") ink = new Color(1f, 0.62f, 0.85f);
+        else if (fxKind == "straight")
+            ink = btnStyle == "guofeng"
+                ? new Color(0.65f, 0.95f, 0.80f)
+                : new Color(0.45f, 0.90f, 1f);
         else if (fxKind == "trioSeq") ink = new Color(0.16f, 0.18f, 0.24f);
         fxLabel = Label(root, text, size, ink, center.x, center.y,
             720f, size + 24f);
+        if (text == "")
+        {
+            fxLabel.gameObject.SetActive(false);
+            fxShadowLabel.gameObject.SetActive(false);
+        }
         fxLabelBaseScale = TextBaseScale(size);
         fxT = 0f;
         UpdateFx(0f);
@@ -9519,7 +9543,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 case "ring":
                 {
                     float rt2 = Mathf.Max(0f, t - part.Delay);
-                    float rr = Mathf.Lerp(40f, 330f,
+                    float rr = Mathf.Lerp(30f, 210f,
                         EaseOutCubic(Mathf.Clamp01(rt2 / 0.55f)));
                     part.Rt.sizeDelta = new Vector2(rr * 2f, rr * 2f);
                     SetFxPos(part.Rt, part.BasePos);
@@ -9532,7 +9556,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 }
                 case "fire":
                 {
-                    float fr = Mathf.Lerp(30f, 190f + fxCount * 14f,
+                    float fr = Mathf.Lerp(18f, 95f + fxCount * 7f,
                         EaseOutCubic(Mathf.Clamp01(t / 0.45f)));
                     float d = (fr - part.Index * 26f) * 2f;
                     if (part.Rt.gameObject.activeSelf != (d > 4f))
@@ -9592,6 +9616,15 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                             -Mathf.Atan2(pb.y - pa.y, pb.x - pa.x) *
                             Mathf.Rad2Deg);
                     }
+                    break;
+                }
+                case "rocket":
+                {
+                    float rise = EaseOutCubic(Mathf.Clamp01(t / 0.85f));
+                    SetFxPos(part.Rt, new Vector2(part.BasePos.x,
+                        part.BasePos.y - rise * 300f));
+                    float sc = 1f - rise * 0.35f;
+                    part.Rt.localScale = new Vector3(sc, sc, 1f);
                     break;
                 }
                 case "spark":
@@ -14968,6 +15001,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         SetSkeletonVisible(settlementCache, settlementGroup,
             settlementRay, settlementDim, true);
         settlementShown = true;
+        ShowSettlementFx();
         overlayDim = settlementDim;
         RefreshTable();
     }

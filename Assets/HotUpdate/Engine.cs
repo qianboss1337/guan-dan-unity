@@ -1588,10 +1588,10 @@ public static class GuandanEngine
     }
 
     /// <summary>
-    /// 理牌列标签（TableView.groupTag）：单张/对子无标签（""），炸弹红
+    /// 理牌列标签（TableView.groupTag）：单张/对子/三张无标签（""），炸弹红
     /// 「炸弹/五炸…十炸」（11 张以上同 Swift 回到「炸弹」）、同花顺、
     /// 钢板、连对（三连对 cn[3] 为空故只写「连对」，四连对起带数字，
-    /// 与 Swift groupTag 原码一致）、顺子、三带二、三张、天王炸。
+    /// 与 Swift groupTag 原码一致）、顺子、三带二、天王炸。
     /// </summary>
     public static string GroupLabel(ComboInfo info, int count)
     {
@@ -1609,7 +1609,6 @@ public static class GuandanEngine
                 int pairs = count / 2;
                 return (pairs >= 3 && pairs < cn.Length) ? cn[pairs] + "连对" : "连对";
             case "full": return "三带二";
-            case "trio": return "三张";
             default: return "";
         }
     }

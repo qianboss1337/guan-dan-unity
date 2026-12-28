@@ -11519,9 +11519,20 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
             aiDecidePrev = null;
             aiDecideCtx = null;
 #if UNITY_WEBGL
-            // WebGL 无后台线程：同步算（与第三批前一致）
-            var syncDecision = GuandanAI.Decide(job.Hand, job.Prev,
-                job.Level, job.Ctx);
+            // WebGL 无后台线程：同步算（与第三批前一致）。
+            // Decide 抛异常必须兜底:异常穿出 Update 后
+            // aiDecidePendingSeq 未清,下一帧同输入重试
+            // 再抛,每帧抛错且回合永不推进
+            DecideResult syncDecision;
+            try
+            {
+                syncDecision = GuandanAI.Decide(job.Hand,
+                    job.Prev, job.Level, job.Ctx);
+            }
+            catch (Exception e)
+            {
+                syncDecision = AiFallbackDecision(job, e);
+            }
             aiDecidePendingSeq = -1;
             FinishAiDecide(job, syncDecision);
 #else
@@ -11549,13 +11560,65 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             decision = doneJob.Task.Result;
         }
-        catch (Exception)
+        catch (Exception bgEx)
         {
-            // 后台异常兜底：主线程同步重算（旧行为），不误打
-            decision = GuandanAI.Decide(doneJob.Hand, doneJob.Prev,
-                doneJob.Level, doneJob.Ctx);
+            // 后台异常兜底：主线程同步重算（旧行为），不误打。
+            // 重算再抛不能穿出:此时 pending 已清、无待出
+            // 牌,异常穿出后回合永久卡死,落安全兜底决策
+            try
+            {
+                decision = GuandanAI.Decide(doneJob.Hand,
+                    doneJob.Prev, doneJob.Level, doneJob.Ctx);
+            }
+            catch (Exception e)
+            {
+                RunLog(LOG_ANOMALY, "AI后台决策异常 "
+                    + bgEx.GetType().Name);
+                decision = AiFallbackDecision(doneJob, e);
+            }
         }
         FinishAiDecide(doneJob, decision);
+    }
+
+    // AI 决策异常安全兜底：跟牌直接过牌（合法）；
+    // 领出不能过,出最小单张。兜底本身再抛就退到
+    // 手牌首张/过牌,保证回合必推进不卡死。
+    private DecideResult AiFallbackDecision(
+        AiDecideJob job, Exception e)
+    {
+        RunLog(LOG_ANOMALY, "AI决策异常兜底 seat="
+            + aiDecideSeat + " " + e.GetType().Name
+            + " " + e.Message);
+        var result = new DecideResult();
+        try
+        {
+            if (job.Prev == null && job.Hand != null
+                && job.Hand.Count > 0)
+            {
+                Card best = job.Hand[0];
+                int bestStrength = GuandanEngine.Strength(
+                    best, job.Level);
+                for (int i = 1; i < job.Hand.Count; i++)
+                {
+                    int st = GuandanEngine.Strength(
+                        job.Hand[i], job.Level);
+                    if (st < bestStrength)
+                    {
+                        bestStrength = st;
+                        best = job.Hand[i];
+                    }
+                }
+                result.Cards.Add(best);
+            }
+        }
+        catch (Exception)
+        {
+            result.Cards.Clear();
+            if (job.Prev == null && job.Hand != null
+                && job.Hand.Count > 0)
+                result.Cards.Add(job.Hand[0]);
+        }
+        return result;
     }
 
     // 决策落定（主线程）：拟人思考/语音自适应等待与第三批
@@ -15942,7 +16005,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 settleDelay -= dt;
                 if (settleDelay <= 0f &&
                     (overlay == "settings" || overlay == "rules"
-                     || overlay == "lanReturn"))
+                     || overlay == "lanReturn"
+                     || (overlay == "lan"
+                         && lanLobbyPinnedInGame)))
                     settleDelay = 0.05f; // 等浮层关闭再弹结算
                 else if (settleDelay <= 0f)
                 {

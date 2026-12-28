@@ -1,17 +1,16 @@
 name: release-v193
+# 只许手动触发且必须显式给两端运行 ID：旧写法 push 触发 +
+# 写死旧运行 ID 作默认，误触发就会拿旧包覆盖 V1.9.3 发布。
 on:
-  push:
-    branches: [main]
-    paths: ['ci/trigger-release.txt']
   workflow_dispatch:
     inputs:
       ios_run_id:
-        description: 'build-ios 运行 ID'
-        required: false
+        description: 'build-ios 运行 ID（必填，无默认）'
+        required: true
         type: string
       android_run_id:
-        description: 'build-android 运行 ID'
-        required: false
+        description: 'build-android 运行 ID（必填，无默认）'
+        required: true
         type: string
 permissions:
   contents: write
@@ -20,18 +19,26 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate run IDs (no silent old-package reissue)
+        env:
+          IOS_RUN_ID: ${{ inputs.ios_run_id }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+        run: |
+          case "$IOS_RUN_ID" in ''|*[!0-9]*) echo "::error::ios_run_id 必须是数字运行 ID，收到: $IOS_RUN_ID"; exit 1;; esac
+          case "$ANDROID_RUN_ID" in ''|*[!0-9]*) echo "::error::android_run_id 必须是数字运行 ID，收到: $ANDROID_RUN_ID"; exit 1;; esac
+          echo "本次发布取 iOS run $IOS_RUN_ID / Android run $ANDROID_RUN_ID 的工件覆盖 V1.9.3（同版本重打包须人工确认这两批是新包）"
       - name: Download iOS artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: ${{ inputs.ios_run_id || '51891480772' }}
+          run-id: ${{ inputs.ios_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: ${{ inputs.android_run_id || '51889818560' }}
+          run-id: ${{ inputs.android_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: List and rename files

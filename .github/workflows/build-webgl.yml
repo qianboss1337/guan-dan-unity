@@ -14,8 +14,23 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      package: ${{ steps.mode.outputs.package }}
     steps:
       - uses: actions/checkout@v4
+      - name: Decide package build (hotfix-only vs full)
+        id: mode
+        run: |
+          BUILTIN=$(grep -o 'BuiltinHotfixVersion = [0-9]*' Assets/Scripts/Boot.cs 2>/dev/null | grep -o '[0-9]*' || true)
+          HOTFIX=$(grep -o 'HotfixCodeVersion = [0-9]*' Assets/HotUpdate/Main.Hotfix.cs 2>/dev/null | grep -o '[0-9]*' || true)
+          if [ -n "$BUILTIN" ] && [ -n "$HOTFIX" ] && [ "$BUILTIN" != "$HOTFIX" ]; then
+            echo "package=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::热更专用运行：BuiltinHotfixVersion=$BUILTIN != HotfixCodeVersion=$HOTFIX，整包构建按 BuildGate 同号断言本就应拦，本次只编+发热更 DLL、跳过整包（不再长期红灯掩盖真失败）。要出整包先把两处版本号对齐再触发。"
+            echo "### 热更专用运行（跳过整包）Builtin=$BUILTIN Hotfix=$HOTFIX" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "package=true" >> "$GITHUB_OUTPUT"
+            echo "整包运行：Builtin=$BUILTIN Hotfix=$HOTFIX，整包构建失败即真失败。"
+          fi
       - name: Decode binary assets
         run: |
           find Assets/Resources Packages -name "*.b64" | while read f; do
@@ -41,25 +56,39 @@ jobs:
         with:
           name: HotUpdate-webgl-dll
           path: Assets/StreamingAssets/HotUpdate.dll.bytes
+          if-no-files-found: error
       - name: Publish hotfix DLL to prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=$(grep -o 'HotfixCodeVersion = [0-9]*' Assets/HotUpdate/Main.Hotfix.cs | grep -o '[0-9]*')
+          test -n "$V" && test -s Assets/StreamingAssets/HotUpdate.dll.bytes
           cp Assets/StreamingAssets/HotUpdate.dll.bytes "HotUpdate-webgl-v$V.dll.bytes"
-          gh release view hotfix-dlls >/dev/null 2>&1 || gh release create hotfix-dlls --prerelease --title "Hotfix DLLs" --notes "CI hotfix DLL artifacts" || true
-          for i in 1 2 3 4 5; do gh release upload hotfix-dlls "HotUpdate-webgl-v$V.dll.bytes" --clobber && break; sleep 5; done
+          if ! gh release view hotfix-dlls >/dev/null 2>&1; then
+            gh release create hotfix-dlls --prerelease --title "Hotfix DLLs" --notes "CI hotfix DLL artifacts" || gh release view hotfix-dlls >/dev/null
+          fi
+          ok=0
+          for i in 1 2 3 4 5; do
+            if gh release upload hotfix-dlls "HotUpdate-webgl-v$V.dll.bytes" --clobber; then ok=1; break; fi
+            echo "DLL 上传第 $i 次失败，5 秒后重试"; sleep 5
+          done
+          if [ "$ok" != 1 ]; then echo "::error::热更 DLL 上传 5 次全败，判失败（旧写法重试全败仍绿灯）"; exit 1; fi
+          gh release view hotfix-dlls --json assets --jq '.assets[].name' | grep -qx "HotUpdate-webgl-v$V.dll.bytes" || { echo "::error::预发布里查不到 HotUpdate-webgl-v$V.dll.bytes"; exit 1; }
+          echo "热更 DLL 已发布并核对在预发布资产里: HotUpdate-webgl-v$V.dll.bytes"
       - uses: buildalon/unity-action@v4
         name: Build WebGL
+        if: steps.mode.outputs.package == 'true'
         with:
           build-target: WebGL
           log-name: WebGL-Build
           args: -quit -batchmode -nographics -executeMethod BuildWebGL.Build
       - name: List WebGL output
+        if: steps.mode.outputs.package == 'true'
         run: |
           ls -lhR build/WebGL | head -50
           du -sh build/WebGL
       - name: Copy template icons and manifest
+        if: steps.mode.outputs.package == 'true'
         run: |
           base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-180.png.b64 > build/WebGL/icon-180.png
           base64 -d Assets/WebGLTemplates/YiQiLaiGuanDan/icon-192.png.b64 > build/WebGL/icon-192.png
@@ -67,14 +96,18 @@ jobs:
           cp Assets/WebGLTemplates/YiQiLaiGuanDan/manifest.json build/WebGL/
           ls -lh build/WebGL/icon-180.png build/WebGL/icon-192.png build/WebGL/icon-512.png build/WebGL/manifest.json
       - uses: actions/upload-artifact@v4
+        if: steps.mode.outputs.package == 'true'
         with:
           name: YiQiLaiGuanDan-webgl
           path: build/WebGL
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
+        if: steps.mode.outputs.package == 'true'
         with:
           path: build/WebGL
   deploy:
     needs: build
+    if: needs.build.outputs.package == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

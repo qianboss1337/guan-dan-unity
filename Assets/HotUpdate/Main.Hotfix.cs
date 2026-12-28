@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 45;
+    public const int HotfixCodeVersion = 46;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -74,6 +74,12 @@ public partial class Main
     private const string HotfixManifestFile = "manifest.json";
 #endif
     private const int HotfixMaxFileBytes = 8 * 1024 * 1024;
+    // 清单与整批下载的实际字节上限:声明 size 只在下完
+    // 后核对,下载过程不设防会被超大响应撑爆内存。
+    // 清单 64 文件条目远小于 256KB;整批 DLL+语音表+
+    // BGM+贴图远小于 32MB。
+    private const int HotfixMaxManifestBytes = 256 * 1024;
+    private const long HotfixMaxTotalBytes = 32L * 1024 * 1024;
     private const int HotfixMaxFiles = 64;
     // 首个必须带签名的清单版本（与 Boot 同值，签名
     // 纪元起点）：低于此版旧清单不验签兼容老缓存，
@@ -124,6 +130,14 @@ public partial class Main
     private static readonly Dictionary<string, Texture2D>
         hotfixTextures = new Dictionary<string, Texture2D>();
     private static Dictionary<string, object> hotfixConfig;
+    // 本次启动经本地清单(appVersion对+验签过+版本不旧于
+    // 代码版)+逐文件 size/sha256 校验通过的落盘文件名集。
+    // HotfixFilePath 只放行集内文件:整包升级后旧清单
+    // appVersion不符/版本旧于内置代码、Boot隔离删清单
+    // 删DLL时,残留的 BGM.mp3/VoiceData.json 等资源
+    // 不能再绕过清单直接被 Sound 读到生效。
+    private static readonly HashSet<string>
+        hotfixValidatedFiles = new HashSet<string>();
 
     private static string HotfixDir()
     {
@@ -133,17 +147,73 @@ public partial class Main
         return hotfixDirCache;
     }
 
-    // 已落盘热更文件路径（不存在返回 null），Sound 等外部用
+    // 已校验落盘热更文件路径（Sound 等外部用）。只认
+    // HotfixLoadLocal 本次启动校验通过的文件:清单不符/
+    // 签名无效/已被隔离删清单时残留文件一律不放行,
+    // 回退内置资源。LoadLocal 在 Awake 先于 Sound 读取。
     public static string HotfixFilePath(string fileName)
     {
         if (!HotfixEnabled) return null;
         try
         {
             if (!HotfixSafeName(fileName)) return null;
+            if (!hotfixValidatedFiles.Contains(fileName))
+                return null;
             string p = Path.Combine(HotfixDir(), fileName);
             return File.Exists(p) ? p : null;
         }
         catch (Exception) { return null; }
+    }
+
+    // 清理失效热更资源残留:清单缺失/解析失败/appVersion
+    // 不符/版本旧于代码版/签名无效时调用。删清单列出的
+    // 资源文件+已知资源名,不动 manifest.json/DLL(Boot
+    // 处置)与 failed-version/boot-state(隔离标记)。
+    // 删不掉也不怕:HotfixFilePath 已按校验集门禁。
+    private static void HotfixCleanupStaleResources(
+        Dictionary<string, object> root)
+    {
+        try
+        {
+            string dir = HotfixDir();
+            var names = new HashSet<string>
+            {
+                "BGM.mp3", "VoiceData.json", "config.json",
+            };
+            var files = root != null
+                && root.TryGetValue("files", out var fv)
+                ? fv as List<object> : null;
+            if (files != null)
+                foreach (var item in files)
+                {
+                    var f = item
+                        as Dictionary<string, object>;
+                    if (f == null) continue;
+                    if (GuandanJson.GetString(f, "kind", "")
+                        == "dll") continue;
+                    string file = GuandanJson.GetString(
+                        f, "file", "");
+                    if (HotfixSafeName(file)) names.Add(file);
+                }
+            int removed = 0;
+            foreach (string name in names)
+            {
+                if (name == "manifest.json"
+                    || name == "HotUpdate.dll.bytes"
+                    || name == "failed-version.txt"
+                    || name == "boot-state.txt") continue;
+                string path = Path.Combine(dir, name);
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                    removed++;
+                }
+            }
+            if (removed > 0)
+                RunLog(LOG_UPDATE,
+                    "热更新清理失效资源残留 " + removed + " 个");
+        }
+        catch (Exception) { }
     }
 
     private static bool HotfixSafeName(string name)
@@ -294,6 +364,7 @@ public partial class Main
         // 都安全；远端判定另再与代码版取 max 兜底。
         hotfixAppliedVersion = Math.Max(hotfixAppliedVersion,
             HotfixCodeVersion);
+        hotfixValidatedFiles.Clear();
         try
         {
             string dir = HotfixDir();
@@ -301,8 +372,10 @@ public partial class Main
                 "manifest.json");
             if (!File.Exists(manifestPath))
             {
-                // 首次安装包内代码即当前版：生效版记代码版，
-                // 检查时不再把同版清单当新版重复下载。
+                // 无清单:首次安装,或 Boot 隔离/验签失败删了
+                // 清单+DLL。残留资源(BGM/语音表等)无清单
+                // 背书一律清理不生效,回退内置。
+                HotfixCleanupStaleResources(null);
                 hotfixAppliedVersion = HotfixCodeVersion;
                 RunLog(LOG_UPDATE, "热更代码 v"
                     + HotfixCodeVersion + " 无本地清单");
@@ -311,27 +384,48 @@ public partial class Main
             var root = GuandanJson.Parse(
                 File.ReadAllText(manifestPath))
                 as Dictionary<string, object>;
-            if (root == null) return;
+            if (root == null)
+            {
+                HotfixCleanupStaleResources(null);
+                return;
+            }
             if (GuandanJson.GetString(root, "appVersion", "")
                 != AppVersion)
             {
+                // 整包升级跨版本:旧清单资源与新包不配套,
+                // 清理残留防 Sound 绕过清单继续读旧资源
                 RunLog(LOG_UPDATE,
-                    "热更新本地清单版本不符，忽略");
+                    "热更新本地清单版本不符，清理旧资源");
+                HotfixCleanupStaleResources(root);
                 return;
             }
             int localVersion = GuandanJson.GetInt(root,
                 "version", 0);
+            if (localVersion < HotfixCodeVersion)
+            {
+                // 清单旧于已加载代码(整包内置更新):旧资源
+                // 不能覆盖新包内置资源,清理残留。等于代码
+                // 版是同批资源照常应用;高于代码版是回滚
+                // 清单/新资源,靠验签+逐文件哈希把关。
+                RunLog(LOG_UPDATE, "热更新本地清单 v"
+                    + localVersion + " 旧于代码 v"
+                    + HotfixCodeVersion + "，清理旧资源");
+                HotfixCleanupStaleResources(root);
+                hotfixAppliedVersion = HotfixCodeVersion;
+                return;
+            }
             // 本地清单验签（H2）：Boot 已验 DLL，这里
             // 挡资源层（贴图/config/语音表）被本地篡改
             // 或投毒缓存应用。验不过整份本地热更忽略、
-            // 回退内置资源；不删文件（Boot 下次启动对
-            // DLL 另有处置，删留它决定）。
+            // 回退内置资源并清理资源残留;manifest/DLL
+            // 不动（Boot 下次启动对 DLL 另有处置）。
             if (HotfixVerifyManifest(root, localVersion)
                 != 1)
             {
                 RunLog(LOG_UPDATE,
                     "热更新本地清单签名无效，忽略本地热更 v"
                     + localVersion);
+                HotfixCleanupStaleResources(root);
                 hotfixAppliedVersion = HotfixCodeVersion;
                 return;
             }
@@ -352,37 +446,64 @@ public partial class Main
                 string kind = GuandanJson.GetString(f,
                     "kind", "");
                 if (!HotfixSafeName(name) ||
-                    !HotfixSafeName(file)) continue;
+                    !HotfixSafeName(file) ||
+                    (kind != "texture" && kind != "config"
+                     && kind != "voicedata"
+                     && kind != "dll")) continue;
                 string path = Path.Combine(dir, file);
                 if (!File.Exists(path)) continue;
-                if (kind == "texture")
+                // 逐文件 size+sha256 强校验（与下载时同
+                // 口径）:本地文件被篡改/半截落盘/新旧混
+                // 套时单文件跳过并删除,不应用不放行。
+                // DLL 由 Boot 另验,这里只登记不读内容。
+                if (kind != "dll")
                 {
-                    byte[] bytes = File.ReadAllBytes(path);
-                    var tex = new Texture2D(2, 2,
-                        TextureFormat.RGBA32, false);
-                    if (tex.LoadImage(bytes))
+                    string sha = GuandanJson.GetString(f,
+                        "sha256", "").ToLowerInvariant();
+                    int size = GuandanJson.GetInt(f,
+                        "size", 0);
+                    byte[] bytes = null;
+                    try { bytes = File.ReadAllBytes(path); }
+                    catch (Exception) { }
+                    if (bytes == null || size <= 0
+                        || size > HotfixMaxFileBytes
+                        || bytes.Length != size
+                        || sha.Length != 64
+                        || HotfixSha256(bytes) != sha)
                     {
-                        tex.name = name;
-                        hotfixTextures[name] = tex;
-                        loaded++;
+                        RunLog(LOG_UPDATE,
+                            "热更新本地文件校验失败跳过 "
+                            + file);
+                        try { File.Delete(path); }
+                        catch (Exception) { }
+                        continue;
                     }
-                    else Destroy(tex);
+                    hotfixValidatedFiles.Add(file);
+                    if (kind == "texture"
+                        && !file.EndsWith(".mp3",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        var tex = new Texture2D(2, 2,
+                            TextureFormat.RGBA32, false);
+                        if (tex.LoadImage(bytes))
+                        {
+                            tex.name = name;
+                            hotfixTextures[name] = tex;
+                            loaded++;
+                        }
+                        else Destroy(tex);
+                    }
+                    else if (kind == "config")
+                    {
+                        hotfixConfig = GuandanJson.Parse(
+                            System.Text.Encoding.UTF8
+                                .GetString(bytes))
+                            as Dictionary<string, object>;
+                        if (hotfixConfig != null) loaded++;
+                    }
+                    else loaded++; // voicedata/BGM:Sound 按校验集读取
                 }
-                else if (kind == "config")
-                {
-                    hotfixConfig = GuandanJson.Parse(
-                        File.ReadAllText(path))
-                        as Dictionary<string, object>;
-                    if (hotfixConfig != null) loaded++;
-                }
-                else if (kind == "voicedata")
-                {
-                    loaded++; // Sound 启动时按路径读取
-                }
-                else if (kind == "dll")
-                {
-                    loaded++; // Boot 启动时已加载（或回退内置）
-                }
+                else loaded++; // Boot 启动时已加载（或回退内置）
             }
             RunLog(LOG_UPDATE, "热更代码 v"
                 + HotfixCodeVersion + " 本地清单 v"
@@ -394,6 +515,7 @@ public partial class Main
                 + e.GetType().Name);
             hotfixTextures.Clear();
             hotfixConfig = null;
+            hotfixValidatedFiles.Clear();
             // 异常回退内置资源，但生效版下限不降（见上）
             hotfixAppliedVersion = Math.Max(
                 hotfixAppliedVersion, HotfixCodeVersion);
@@ -442,9 +564,31 @@ public partial class Main
     private int hotfixDownloadedVersion; // 已下待重启版
     private const float HotfixRecheckInterval = 300f;
 
+    private bool hotfixHealthyScheduled;
+
+    // 健康确认提前打:原口径等进首页空闲(kind0 还要等
+    // 回首页最长 10 分钟/CG 门等点开始),用户连着两次
+    // 启动后快速杀进程或停在对局没回首页,Boot 尝试
+    // 计数到 2 就把好版本误隔离。首次触发检查即证明
+    // 本版代码已跑到 Start/启动门,3 秒后无条件确认
+    // (崩溃循环版活不到这里);首页空闲的原确认保留。
+    private System.Collections.IEnumerator
+        HotfixHealthySoon()
+    {
+        yield return new WaitForSeconds(3f);
+        AotNative.MarkHotfixHealthy(hotfixAppliedVersion);
+        RunLog(LOG_UPDATE, "热更新健康确认 v"
+            + hotfixAppliedVersion);
+    }
+
     private void HotfixCheckTrigger(int kind)
     {
         if (!HotfixEnabled) return;
+        if (!hotfixHealthyScheduled)
+        {
+            hotfixHealthyScheduled = true;
+            StartCoroutine(HotfixHealthySoon());
+        }
         // CG 启动门未进首页前，冷启动(Start 里 kind 0)与
         // 切回前台(kind 1)不另开检查：门已在查/等下载/
         // 下载中，另开会双拉清单甚至双下载同版
@@ -594,38 +738,68 @@ public partial class Main
         int currentVersion = Math.Max(HotfixCodeVersion,
             Math.Max(hotfixAppliedVersion,
                 hotfixDownloadedVersion));
+        // 每源只在完成那帧解析+验签一次并缓存结论:
+        // 原实现竞速等待期每帧对已完成源重复 Parse+
+        // ECDSA 验签,慢源等满 2.5 秒就是上百次无谓
+        // 重算占帧。
+        var manifestEvaluated =
+            new bool[manifestReqs.Count];
+        var manifestValid = new bool[manifestReqs.Count];
+        var manifestNewer = new bool[manifestReqs.Count];
         while (Time.realtimeSinceStartup < manifestDeadline)
         {
             bool allDone = true;
             bool newerValid = false;
-            foreach (var req in manifestReqs)
+            for (int i = 0; i < manifestReqs.Count; i++)
             {
-                if (!req.isDone) { allDone = false; continue; }
-                if (req.result
-                        == UnityWebRequest.Result.Success)
+                var req = manifestReqs[i];
+                if (!req.isDone)
                 {
-                    var p = GuandanJson.Parse(
-                        req.downloadHandler.text)
-                        as Dictionary<string, object>;
-                    if (p != null
-                        && GuandanJson.GetString(p,
-                            "appVersion", "") == AppVersion
-                        && HotfixVerifyManifest(p,
-                            GuandanJson.GetInt(p,
-                                "version", 0)) == 1)
+                    allDone = false;
+                    // 清单实际大小上限:超限立即掐断,
+                    // 不等它下完撑内存
+                    if (req.downloadedBytes
+                        > (ulong)HotfixMaxManifestBytes)
+                        req.Abort();
+                    continue;
+                }
+                if (!manifestEvaluated[i])
+                {
+                    manifestEvaluated[i] = true;
+                    if (req.result
+                            == UnityWebRequest.Result.Success
+                        && req.downloadedBytes
+                            <= (ulong)HotfixMaxManifestBytes)
                     {
-                        if (firstValidAt < 0f)
-                            firstValidAt =
-                                Time.realtimeSinceStartup;
-                        // 只有先到的是新版才竞速判定；
-                        // 先到旧版不等慢源会漏掉另一源
-                        // 的新版（v37 没更新上嫌疑），
-                        // 给慢源最多 2.5 秒宽限。
-                        if (GuandanJson.GetInt(p,
-                                "version", 0)
-                            > currentVersion)
-                            newerValid = true;
+                        var parsed = GuandanJson.Parse(
+                            req.downloadHandler.text)
+                            as Dictionary<string, object>;
+                        if (parsed != null
+                            && GuandanJson.GetString(parsed,
+                                "appVersion", "")
+                                == AppVersion
+                            && HotfixVerifyManifest(parsed,
+                                GuandanJson.GetInt(parsed,
+                                    "version", 0)) == 1)
+                        {
+                            manifestValid[i] = true;
+                            // 只有先到的是新版才竞速判定；
+                            // 先到旧版不等慢源会漏掉另一源
+                            // 的新版（v37 没更新上嫌疑），
+                            // 给慢源最多 2.5 秒宽限。
+                            manifestNewer[i] =
+                                GuandanJson.GetInt(parsed,
+                                    "version", 0)
+                                > currentVersion;
+                        }
                     }
+                }
+                if (manifestValid[i])
+                {
+                    if (firstValidAt < 0f)
+                        firstValidAt =
+                            Time.realtimeSinceStartup;
+                    if (manifestNewer[i]) newerValid = true;
                 }
             }
             if (allDone || newerValid) break;
@@ -653,7 +827,9 @@ public partial class Main
         for (int i = 0; i < manifestReqs.Count; i++)
         {
             var req = manifestReqs[i];
-            if (req.result == UnityWebRequest.Result.Success)
+            if (req.result == UnityWebRequest.Result.Success
+                && req.downloadedBytes
+                    <= (ulong)HotfixMaxManifestBytes)
             {
                 string text = req.downloadHandler.text;
                 var parsed = GuandanJson.Parse(text)
@@ -809,6 +985,9 @@ public partial class Main
         string tmpDir = Path.Combine(dir, "tmp");
         try
         {
+            // 上轮崩溃/断电残留的 tmp 先清,防旧文件混入本批
+            if (Directory.Exists(tmpDir))
+                Directory.Delete(tmpDir, true);
             Directory.CreateDirectory(tmpDir);
         }
         catch (Exception)
@@ -824,6 +1003,16 @@ public partial class Main
             var f0 = item as Dictionary<string, object>;
             if (f0 != null)
                 totalBytes += GuandanJson.GetInt(f0, "size", 0);
+        }
+        if (totalBytes <= 0
+            || totalBytes > HotfixMaxTotalBytes)
+        {
+            RunLog(LOG_UPDATE, "热更新清单总大小异常 "
+                + totalBytes);
+            try { Directory.Delete(tmpDir, true); }
+            catch (Exception) { }
+            HotfixDownloadFailed(triggerKind, 0f);
+            yield break;
         }
         long doneBytes = 0;
         if (triggerKind == 3)
@@ -888,6 +1077,16 @@ public partial class Main
                     var op = req.SendWebRequest();
                     while (!op.isDone)
                     {
+                        // 实际大小上限:响应超过清单声明
+                        // size 立即掐断,不等下完再核对
+                        // (声明上限只挡清单本身,挡不住
+                        // 服务器/中间人发超大响应撑内存)
+                        if (req.downloadedBytes
+                            > (ulong)size)
+                        {
+                            req.Abort();
+                            break;
+                        }
                         if (totalBytes > 0)
                         {
                             float frac = (doneBytes
@@ -938,14 +1137,37 @@ public partial class Main
             yield break;
         }
 
+        // 落盘非原子防护:逐个删旧移新中途失败/断电会
+        // 留下新旧混套。进程内失败靠备份回滚整套旧版;
+        // 断电/崩溃无法回滚时靠 Boot DLL sha 与
+        // HotfixLoadLocal 逐文件 sha 门禁兜底(混套文件
+        // 对不上旧清单哈希会被跳过/拒载,下轮重新下载
+        // 自愈),清单仍最后落盘不指向半套新文件。
+        string backupDir = Path.Combine(tmpDir, "backup");
+        var movedFiles = new List<string>();
+        bool manifestMoved = false;
         try
         {
+            Directory.CreateDirectory(backupDir);
+            foreach (string file in staged)
+            {
+                string dst = Path.Combine(dir, file);
+                if (File.Exists(dst))
+                    File.Copy(dst,
+                        Path.Combine(backupDir, file), true);
+            }
+            string mDst0 = Path.Combine(dir, "manifest.json");
+            if (File.Exists(mDst0))
+                File.Copy(mDst0,
+                    Path.Combine(backupDir, "manifest.json"),
+                    true);
             foreach (string file in staged)
             {
                 string dst = Path.Combine(dir, file);
                 string src = Path.Combine(tmpDir, file);
                 if (File.Exists(dst)) File.Delete(dst);
                 File.Move(src, dst);
+                movedFiles.Add(file);
             }
             // 本地清单文本把 dll 服务器文件名替换成统一
             // 落盘名再存：Boot 字符串解析找
@@ -968,12 +1190,38 @@ public partial class Main
             string mDst = Path.Combine(dir, "manifest.json");
             if (File.Exists(mDst)) File.Delete(mDst);
             File.Move(mTmp, mDst);
+            manifestMoved = true;
             Directory.Delete(tmpDir, true);
         }
         catch (Exception e)
         {
-            RunLog(LOG_UPDATE, "热更新落盘失败 "
+            RunLog(LOG_UPDATE, "热更新落盘失败回滚 "
                 + e.GetType().Name);
+            // 回滚已移动文件与清单到落盘前整套旧版
+            try
+            {
+                foreach (string file in movedFiles)
+                {
+                    string dst = Path.Combine(dir, file);
+                    string bak = Path.Combine(backupDir, file);
+                    if (File.Exists(dst)) File.Delete(dst);
+                    if (File.Exists(bak))
+                        File.Copy(bak, dst, true);
+                }
+                if (manifestMoved)
+                {
+                    string mDst = Path.Combine(dir,
+                        "manifest.json");
+                    string mBak = Path.Combine(backupDir,
+                        "manifest.json");
+                    if (File.Exists(mDst)) File.Delete(mDst);
+                    if (File.Exists(mBak))
+                        File.Copy(mBak, mDst, true);
+                }
+                if (Directory.Exists(tmpDir))
+                    Directory.Delete(tmpDir, true);
+            }
+            catch (Exception) { }
             HotfixDownloadFailed(triggerKind, 1f);
             yield break;
         }
@@ -1463,9 +1711,15 @@ public static class AotNative
     // （老壳 Boot 无 VerifyManifest，调用方按签名
     // 纪元规则决定放行还是冻结）。验签实现只在
     // AOT，本文件不新增密码学 TypeRef（v13 教训）。
+    // 验签桥曾抛异常:与老壳无桥(-1 放行)严格区分。
+    // 原实现异常后把方法置 null,下次调用返回 -1 被
+    // 当老壳放行,一次异常就永久降级关掉验签。
+    private static bool verifyManifestBroken;
+
     public static int VerifyManifest(
         string canonical, string sig, string keyId)
     {
+        if (verifyManifestBroken) return 0;
         Lookup();
         if (verifyManifestM == null) return -1;
         try
@@ -1474,7 +1728,12 @@ public static class AotNative
                 new object[] { canonical, sig, keyId });
             return r is int ? (int)r : 0;
         }
-        catch (Exception) { verifyManifestM = null; return 0; }
+        catch (Exception)
+        {
+            verifyManifestBroken = true;
+            verifyManifestM = null;
+            return 0;
+        }
     }
 
     // 健康确认（H1）：老壳无此桥静默跳过（老 Boot

@@ -60,6 +60,9 @@ static class Program
         Tribute();
         Settle();
         AiBlockSingle();
+        AiBlockSameType();
+        FeedPartnerSmallest();
+        HintBlockLead();
         HintBreak();
         Fuzz();
         Console.WriteLine("\n{0}/{1} 通过", passed, passed + failed);
@@ -413,6 +416,222 @@ Eq("逢人配 " + row[0] + " main", info.MainRank, (int)row[2]);
         var ctxStrong = Ctx(10, 1, 1, 1, null, new[] { 1, 7, 10, 9 }, strong: true);
         r = GuandanEngine.Decide(H("♠3 ♠5 ♠7 ♠8 ♥8 ♣8 ♦8"), null, "2", ctxStrong).Cards;
         Check("托管强档不送单", r.Count != 1, Ranks(r));
+    }
+
+    // ------------------------------------------------------------ AI 同型封堵回归
+    // 下家剩余张数=桌面张数时可能同型一手走完（剩2对子/3三张/
+    // 5顺子等），旧口径只封堵剩1单张，跟牌用最小同型、队友
+    // 正赢直接不出，都会把下家送走。seat=1：下家对手 seat0、
+    // 队友 seat3、上家对手 seat2。
+    static void AiBlockSameType()
+    {
+        var prevPair3 = GuandanEngine.Classify(H("♠3 ♥3"), "2");
+        var prevTrio3 = GuandanEngine.Classify(H("♠3 ♥3 ♣3"), "2");
+        var handPair = H("♠4 ♥4 ♠K ♥K ♠6 ♠8 ♠10");
+
+        var r = GuandanEngine.Decide(handPair, prevPair3, "2",
+            Ctx(10, 2, 2, 1, 2, new[] { 2, 7, 10, 10 })).Cards;
+        Eq("跟对子下家剩2用最大对封堵", Ranks(r), "13,13");
+        r = GuandanEngine.FindFollow(handPair, prevPair3, "2",
+            Ctx(10, 2, 2, 1, 2, new[] { 2, 7, 10, 10 }));
+        Eq("FindFollow跟对子下家剩2封堵", Ranks(r), "13,13");
+
+        // 队友正赢（队友领对3、剩5）也不能让，下家对子走完
+        r = GuandanEngine.Decide(handPair, prevPair3, "2",
+            Ctx(5, 2, 2, 1, 3, new[] { 2, 7, 10, 5 })).Cards;
+        Eq("队友正赢对子下家剩2照样封堵", Ranks(r), "13,13");
+
+        r = GuandanEngine.Decide(H("♠4 ♥4 ♣4 ♠K ♥K ♣K ♠6 ♠8"),
+            prevTrio3, "2",
+            Ctx(10, 3, 3, 1, 2, new[] { 3, 8, 10, 10 })).Cards;
+        Eq("跟三张下家剩3用最大三张封堵", Ranks(r), "13,13,13");
+
+        // 队友正赢三张、下家剩3、无大三张：最小炸弹封死
+        r = GuandanEngine.Decide(H("♠4 ♥4 ♣4 ♠8 ♥8 ♣8 ♦8 ♠6 ♠9"),
+            prevTrio3, "2",
+            Ctx(5, 3, 3, 1, 3, new[] { 3, 9, 10, 5 })).Cards;
+        Eq("队友正赢三张下家剩3炸弹封堵", Ranks(r), "8,8,8,8");
+
+        // 最大同型已封死（级牌对）不交炸弹
+        r = GuandanEngine.Decide(H("♠4 ♥4 ♠2 ♣2 ♠8 ♥8 ♣8 ♦8 ♠6 ♠9"),
+            prevPair3, "2",
+            Ctx(10, 2, 2, 1, 2, new[] { 2, 10, 10, 10 })).Cards;
+        Eq("级牌对封死不交炸弹", Ranks(r), "2,2");
+
+        // 最大对子要拆三张拼、无炸弹：拆组大对封堵，
+        // 前瞻池不能选回不拆组的小对
+        r = GuandanEngine.Decide(H("♠K ♥K ♣K ♠4 ♥4 ♠6 ♠8 ♠10"),
+            prevPair3, "2",
+            Ctx(10, 2, 2, 1, 2, new[] { 2, 8, 10, 10 })).Cards;
+        Eq("拆三张大对封堵不选回小对", Ranks(r), "13,13");
+
+        // 五张同型：跟顺子下家剩5用最大顺子封堵
+        var prevStraight = GuandanEngine.Classify(
+            H("♠3 ♥4 ♣5 ♦6 ♠7"), "2");
+        r = GuandanEngine.Decide(
+            H("♠4 ♥5 ♣6 ♦7 ♠8 ♠10 ♥J ♣Q ♦K ♠A ♠9"),
+            prevStraight, "2",
+            Ctx(10, 5, 5, 1, 2, new[] { 5, 11, 10, 10 })).Cards;
+        Eq("跟顺子下家剩5用最大顺子封堵", Ranks(r), "10,11,12,13,14");
+
+        // 五张同型：跟三带二下家剩5用最大三带二封堵
+        var prevFull = GuandanEngine.Classify(H("♠3 ♥3 ♣3 ♠4 ♥4"), "2");
+        r = GuandanEngine.Decide(
+            H("♠5 ♥5 ♣5 ♠6 ♥6 ♠K ♥K ♣K ♠Q ♥Q ♠7 ♠8"),
+            prevFull, "2",
+            Ctx(10, 5, 5, 1, 2, new[] { 5, 12, 10, 10 })).Cards;
+        Check("跟三带二下家剩5用最大三带二封堵",
+            GuandanEngine.Classify(r, "2").Type == "full"
+            && GuandanEngine.Classify(r, "2").MainRank == 13,
+            Ranks(r));
+
+        // 六张同型：跟连对下家剩6用最大连对封堵
+        var prevPairSeq = GuandanEngine.Classify(
+            H("♠3 ♥3 ♠4 ♥4 ♠5 ♥5"), "2");
+        r = GuandanEngine.Decide(
+            H("♠6 ♣6 ♥7 ♦7 ♠8 ♣8 ♥9 ♦9 ♠10 ♣10 ♥J ♦J ♠3"),
+            prevPairSeq, "2",
+            Ctx(10, 6, 6, 1, 2, new[] { 6, 13, 10, 10 })).Cards;
+        Eq("跟连对下家剩6用最大连对封堵", Ranks(r),
+            "9,9,10,10,11,11");
+
+        // 对照：不告急照常最小管、队友正赢照常不出
+        r = GuandanEngine.Decide(handPair, prevPair3, "2",
+            Ctx(10, 9, 9, 1, 2, new[] { 9, 7, 10, 10 })).Cards;
+        Eq("不告急跟对子最小管", Ranks(r), "4,4");
+        r = GuandanEngine.Decide(handPair, prevPair3, "2",
+            Ctx(5, 9, 9, 1, 3, new[] { 9, 7, 10, 5 })).Cards;
+        Eq("不告急队友正赢不出", r.Count, 0);
+
+        // 领出不送同型：对手剩3不领小三张
+        r = GuandanEngine.Decide(H("♠4 ♥4 ♣4 ♠6 ♠8 ♥8 ♣8 ♦8"),
+            null, "2", Ctx(10, 3, 3, 1, null, new[] { 3, 8, 10, 10 })).Cards;
+        Eq("领出对手剩3不领小三张", Ranks(r), "6");
+    }
+
+    // ------------------------------------------------------------ 送队友最小单回归
+    // 旧口径按拆损选送单：拆对子的小单罚分高于散牌大单，
+    // 会送 A/7 不送 3，队友剩1多半管不上。点数最小优先。
+    static void FeedPartnerSmallest()
+    {
+        var hand = H("♠3 ♥3 ♠A ♠7 ♥7 ♣7 ♠9 ♥9 ♣9");
+        var r = GuandanEngine.Decide(hand, null, "2",
+            Ctx(1, 5, 5, 1, null, new[] { 5, 8, 9, 1 })).Cards;
+        Eq("送队友剩1送3不送A", Ranks(r), "3");
+        r = GuandanEngine.FindLead(hand, "2", 1, 5);
+        Eq("FindLead送队友送3不送A", Ranks(r), "3");
+
+        var advice = GuandanEngine.HintAdvice(hand, null, "2",
+            Ctx(1, 5, 5, 1, null, new[] { 5, 8, 9, 1 }));
+        Check("提示送队友首选3",
+            advice.Combos.Count > 0 && Ranks(advice.Combos[0]) == "3",
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
+
+        // 队友剩3抢先手档（有炸弹控制）同样送最小单
+        r = GuandanEngine.Decide(H("♠3 ♥3 ♠10 ♠8 ♥8 ♣8 ♦8 ♠6 ♠9"),
+            null, "2", Ctx(3, 9, 9, 1, null, new[] { 9, 9, 10, 3 })).Cards;
+        Eq("送队友剩3抢先手送最小单", Ranks(r), "3");
+    }
+
+    // ------------------------------------------------------------ 提示封堵/领出回归
+    static void HintBlockLead()
+    {
+        var prevPair3 = GuandanEngine.Classify(H("♠3 ♥3"), "2");
+        var prevTrio3 = GuandanEngine.Classify(H("♠3 ♥3 ♣3"), "2");
+        var prevSingle3 = GuandanEngine.Classify(H("♠3"), "2");
+
+        // 跟对子下家剩2：首选封堵（有炸弹用最小炸弹封死），
+        // 不首选小对，炸弹在备选里
+        var advice = GuandanEngine.HintAdvice(
+            H("♠4 ♥4 ♠K ♥K ♠8 ♥8 ♣8 ♦8 ♠6 ♠10"), prevPair3, "2",
+            Ctx(10, 2, 2, 1, 2, new[] { 2, 10, 10, 10 }));
+        Check("提示跟对子下家剩2首选封堵",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "8,8,8,8",
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
+        Check("提示跟对子封堵文案", advice.Note.Contains("封堵"),
+            advice.Note);
+
+        // 队友正赢对子下家剩2：不建议不出，首选最大对封堵
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♥4 ♠K ♥K ♠6 ♠8 ♠10"), prevPair3, "2",
+            Ctx(5, 2, 2, 1, 3, new[] { 2, 7, 10, 5 }));
+        Check("提示队友正赢对子下家剩2封堵",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "13,13"
+            && advice.PassAdvice.Length == 0,
+            (advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合")
+            + advice.PassAdvice);
+
+        // 跟三张下家剩3：炸弹进备选且首选封堵
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♥4 ♣4 ♠8 ♥8 ♣8 ♦8 ♠6 ♠9 ♠10"), prevTrio3, "2",
+            Ctx(10, 3, 3, 1, 2, new[] { 3, 10, 10, 10 }));
+        Check("提示跟三张下家剩3炸弹封堵",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "8,8,8,8"
+            && advice.Combos.Any(c =>
+                GuandanEngine.Classify(c, "2").IsBomb),
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
+
+        // 队友正赢单张下家剩1：不建议不出，首选最大单封堵
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♠K ♠6 ♠8 ♠10"), prevSingle3, "2",
+            Ctx(5, 1, 1, 1, 3, new[] { 1, 5, 10, 5 }));
+        Check("提示队友正赢单张下家剩1封堵",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "13"
+            && advice.PassAdvice.Length == 0,
+            (advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合")
+            + advice.PassAdvice);
+
+        // 领出对手剩2：不首选小对子，整组炸弹进备选
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♥4 ♠6 ♠9 ♠J ♠8 ♥8 ♣8 ♦8"), null, "2",
+            Ctx(10, 2, 2, 1, null, new[] { 2, 8, 10, 10 }));
+        Check("提示领出对手剩2不首选小对",
+            advice.Combos.Count > 0
+            && GuandanEngine.Classify(advice.Combos[0], "2").Type
+                != "pair",
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
+        Check("提示领出对手剩2炸弹进备选",
+            advice.Combos.Any(c =>
+                GuandanEngine.Classify(c, "2").IsBomb),
+            string.Join(" | ", advice.Combos.Select(Ranks)));
+        Check("提示领出对手剩2文案", advice.Note.Contains("小对子"),
+            advice.Note);
+
+        // 领出对手剩2只有小对+炸弹：小对垫底、炸弹在备选
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♥4 ♠8 ♥8 ♣8 ♦8"), null, "2",
+            Ctx(10, 2, 2, 1, null, new[] { 2, 6, 10, 10 }));
+        Check("提示领出只有小对炸弹小对垫底",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[advice.Combos.Count - 1]) == "4,4"
+            && advice.Combos.Any(c =>
+                GuandanEngine.Classify(c, "2").IsBomb),
+            string.Join(" | ", advice.Combos.Select(Ranks)));
+
+        // 领出对手剩1只有散单+炸弹：首选炸弹封堵不送单
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♠6 ♠9 ♠8 ♥8 ♣8 ♦8"), null, "2",
+            Ctx(10, 1, 1, 1, null, new[] { 1, 7, 10, 10 }));
+        Check("提示领出对手剩1炸弹封堵",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "8,8,8,8",
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
+
+        // 领出对手剩3：不首选小三张，炸弹进备选
+        advice = GuandanEngine.HintAdvice(
+            H("♠4 ♥4 ♣4 ♠6 ♠9 ♠8 ♥8 ♣8 ♦8"), null, "2",
+            Ctx(10, 3, 3, 1, null, new[] { 3, 9, 10, 10 }));
+        Check("提示领出对手剩3不首选小三张",
+            advice.Combos.Count > 0
+            && GuandanEngine.Classify(advice.Combos[0], "2").Type
+                != "trio"
+            && advice.Combos.Any(c =>
+                GuandanEngine.Classify(c, "2").IsBomb),
+            advice.Combos.Count > 0 ? Ranks(advice.Combos[0]) : "无组合");
     }
 
     // 提示拆组合回归（2026-12-27 实机截图）：跟顺子只能拆三列

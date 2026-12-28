@@ -2006,6 +2006,130 @@ public static class GuandanEngine
         return best;
     }
 
+    // 送队友单张选牌：队友要能管上走牌，点数最小优先，拆损
+    // 只作同点数时的次序。旧口径按 FollowCost 选，拆对子的
+    // 小单（3）罚分高于散牌大单（A/7），会送大单不送小单，
+    // 队友剩 1 张时多半管不上、送单失效。
+    private static Cand BestFeedSingle(List<Cand> singles,
+        GroupedTiers grouped, int level)
+    {
+        Cand best = null;
+        int bestCost = 0;
+        foreach (Cand c in singles)
+        {
+            int cost = FollowCost(c.Cards, grouped, c.Info, level);
+            if (best == null || c.Info.MainRank < best.Info.MainRank
+                || (c.Info.MainRank == best.Info.MainRank
+                    && cost < bestCost))
+            {
+                best = c;
+                bestCost = cost;
+            }
+        }
+        return best;
+    }
+
+    // 残局同型封堵威胁：下家剩余张数恰等于桌面张数时，下家
+    // 可能同型一手走完（剩 1 单张/2 对子/3 三张/5 顺子或
+    // 三带二/6 连对或钢板），必须封堵，队友正赢也不能让。
+    // 桌面已是同型最大（大王单/对、三张或三带二到级牌、
+    // 顺子类到顶）时下家同型管不住，不构成威胁照常。
+    private static bool IsBlockThreat(ComboInfo last, int nextOpponent)
+    {
+        if (last == null || last.IsBomb) return false;
+        if (nextOpponent != last.Count) return false;
+        switch (last.Type)
+        {
+            case "single":
+            case "pair":
+                return last.MainRank < 100;
+            case "trio":
+            case "full":
+                return last.MainRank < 90;
+            case "straight":
+            case "pairSeq":
+            case "trioSeq":
+                return last.MainRank < 14;
+            default:
+                return false;
+        }
+    }
+
+    // 封堵候选是否已封死同型：级牌/王档（单/对/三/三带二
+    // main≥90）、顺子类到顶（main=14），或记牌确认外面
+    // 没有更大的单/对。封死就不用交炸弹。
+    private static bool IsBossBlock(ComboInfo info, SeenInfo seen)
+    {
+        switch (info.Type)
+        {
+            case "single":
+                return info.MainRank >= 90
+                    || (seen != null && seen.Known
+                        && info.MainRank >= seen.MaxUnseenSingle);
+            case "pair":
+                return info.MainRank >= 90
+                    || (seen != null && seen.Known
+                        && info.MainRank >= seen.MaxUnseenPair);
+            case "trio":
+            case "full":
+                return info.MainRank >= 90;
+            case "straight":
+            case "pairSeq":
+            case "trioSeq":
+                return info.MainRank >= 14;
+            default:
+                return false;
+        }
+    }
+
+    // 同型封堵选牌（AI 跟牌与提示共用）：不拆组的最大同型
+    // 已封死用它；否则有炸弹用最小炸弹封死（候选看全部能
+    // 管的牌，含拆组拼的炸弹，不受不拆组过滤限制，下家
+    // 走完代价高于拆组）；无炸弹用全部候选里最大同型
+    // （含拆组拼的大对/大三张），绝不用最小同型送走。
+    private static Cand BlockCandidate(List<Cand> beatAll,
+        List<Cand> intact, GroupedTiers grouped, int level,
+        ComboInfo last, SeenInfo seen)
+    {
+        Cand biggestIntact = null;
+        int biggestIntactCost = 0;
+        foreach (Cand c in intact)
+        {
+            if (c.Info.IsBomb || c.Info.Type != last.Type) continue;
+            int cost = FollowCost(c.Cards, grouped, c.Info, level);
+            if (biggestIntact == null
+                || c.Info.MainRank > biggestIntact.Info.MainRank
+                || (c.Info.MainRank == biggestIntact.Info.MainRank
+                    && cost < biggestIntactCost))
+            {
+                biggestIntact = c;
+                biggestIntactCost = cost;
+            }
+        }
+        if (biggestIntact != null
+            && IsBossBlock(biggestIntact.Info, seen))
+            return biggestIntact;
+        List<Cand> bombs = beatAll.FindAll(c => c.Info.IsBomb);
+        if (bombs.Count > 0)
+            return BestByCost(bombs, grouped, level, false);
+        Cand biggestAll = null;
+        int biggestAllCost = 0;
+        foreach (Cand c in beatAll)
+        {
+            if (c.Info.IsBomb || c.Info.Type != last.Type) continue;
+            int cost = FollowCost(c.Cards, grouped, c.Info, level);
+            if (biggestAll == null
+                || c.Info.MainRank > biggestAll.Info.MainRank
+                || (c.Info.MainRank == biggestAll.Info.MainRank
+                    && cost < biggestAllCost))
+            {
+                biggestAll = c;
+                biggestAllCost = cost;
+            }
+        }
+        return biggestAll;
+    }
+
     private static string IdKey(List<ICard> cards)
     {
         List<int> ids = new List<int>();
@@ -2297,7 +2421,8 @@ public static class GuandanEngine
         // 送队友小单张守卫：队友剩 ≤2 且下家剩 1 时不领小单
         // （下家紧跟出手，会先走完或截胡；队友剩 2 下家剩 1
         // 正是此情形）。送单也不拆炸弹，与提示同口径；无不
-        // 拆炸弹单张时落到普通领出。
+        // 拆炸弹单张时落到普通领出。选牌点数最小优先（拆损
+        // 只作同点次序），不按拆损选散牌大单。
         if (ctx.PartnerRemaining > 0 && ctx.PartnerRemaining <= 2
             && ctx.NextOpponent != 1
             && (ctx.PartnerRemaining == 1
@@ -2307,7 +2432,7 @@ public static class GuandanEngine
                 cands.FindAll(c => c.Info.Type == "single"),
                 grouped, handSize);
             if (singles.Count > 0)
-                return BestByCost(singles, grouped, level, false).Cards;
+                return BestFeedSingle(singles, grouped, level).Cards;
         }
         // 送队友抢先手（V1.8）：队友剩 3~4 张、自己还留有控制
         // （炸弹组或记牌确认的大单）且对手不告急时，领小单让
@@ -2331,8 +2456,8 @@ public static class GuandanEngine
                         && c.Info.MainRank <= 10),
                     grouped, handSize);
                 if (smallSingles.Count > 0)
-                    return BestByCost(smallSingles, grouped, level,
-                        false).Cards;
+                    return BestFeedSingle(smallSingles, grouped,
+                        level).Cards;
             }
         }
         // 分级让牌（领出）：队友剩 5~6 张、自己牌多且有控制、
@@ -2353,8 +2478,8 @@ public static class GuandanEngine
                         && c.Info.MainRank <= 9),
                     grouped, handSize);
                 if (smallSingles5.Count > 0)
-                    return BestByCost(smallSingles5, grouped, level,
-                        false).Cards;
+                    return BestFeedSingle(smallSingles5, grouped,
+                        level).Cards;
             }
         }
         // 不拆炸弹，与提示领出同口径：非炸弹不拆组优先，其次
@@ -2385,7 +2510,8 @@ public static class GuandanEngine
         List<Cand> pool = nonBomb.Count > 0 ? nonBomb
             : (wholeBombs.Count > 0 ? wholeBombs : cands);
         // 不送对手走（V1.8）：对手剩 1 张不领单张、剩 2 张不领
-        // 小对子（有其他可选时）；级牌/王对子对手管不住可领。
+        // 小对子、剩 3 张不领小三张（有其他可选时）；级牌/王
+        // 对子对手管不住可领。只剩危险牌型时整组炸弹封堵。
         if (ctx.OpponentMin == 1)
         {
             List<Cand> noSingle = pool.FindAll(
@@ -2430,6 +2556,16 @@ public static class GuandanEngine
             List<Cand> noSmallPair = pool.FindAll(c =>
                 !(c.Info.Type == "pair" && c.Info.MainRank < 90));
             if (noSmallPair.Count > 0) pool = noSmallPair;
+            else if (wholeBombs.Count > 0) pool = wholeBombs;
+        }
+        else if (ctx.OpponentMin == 3)
+        {
+            // 对手剩 3 张不领小三张（同型一手走完），有其他
+            // 可选时避开；只剩小三张时整组炸弹封堵优先。
+            List<Cand> noSmallTrio = pool.FindAll(c =>
+                !(c.Info.Type == "trio" && c.Info.MainRank < 90));
+            if (noSmallTrio.Count > 0) pool = noSmallTrio;
+            else if (wholeBombs.Count > 0) pool = wholeBombs;
         }
         return BestByCost(pool, grouped, level, true).Cards;
     }
@@ -2476,53 +2612,29 @@ public static class GuandanEngine
         // 只有拆炸弹能管时，残局封堵才放行，否则宁可不出、
         // 保留炸弹整组（BombWorth 含 V1.8 记牌/接风口径）。
         List<Cand> intact = IntactCandidates(cands, grouped, handSize);
+        // 同型封堵威胁（下家张数=桌面张数）：只有拆炸弹能管
+        // 也放行封堵，不受 BombWorth 门槛限制。
+        bool blockThreat = IsBlockThreat(last, ctx.NextOpponent);
         if (intact.Count == 0)
         {
-            if (!BombWorth(handSize, last, ctx, seen, 0.0))
+            if (!blockThreat
+                && !BombWorth(handSize, last, ctx, seen, 0.0))
                 return new List<ICard>();
         }
         else cands = intact;
-        // 下家对手剩 1 张、桌面是单张：绝不用最小单张跟
-        // （下家打掉就走完），过牌同样送他打桌面单张。
-        // 封堵口径：不拆组的大单已是级牌/王或记牌确认外面
-        // 管不住用最大单；否则有炸弹用最小炸弹封死（封堵
-        // 候选看全部能管的牌，含拆组拼的炸弹/大单，不受
-        // 不拆组过滤限制，下家走完代价高于拆组）；无炸弹
-        // 用最大单张。桌面已是大王（100，下家管不住）才
-        // 照常。队友正赢也一样封堵，不让下家打掉队友的
-        // 小单走完
-        if (last.Type == "single" && ctx.NextOpponent == 1
-            && last.MainRank < 100)
+        // 残局同型封堵：下家剩余张数恰等于桌面张数时（剩 1
+        // 单张/2 对子/3 三张/5 顺子或三带二/6 连对或钢板），
+        // 绝不用最小同型跟、也不能过牌（下家同型打掉就一手
+        // 走完）。封堵口径见 BlockCandidate：最大同型已封死
+        // 用它，否则最小炸弹封死，无炸弹用最大同型。队友
+        // 正赢也一样封堵，不让下家打掉队友的小牌走完；桌面
+        // 已是同型最大时下家管不住，不进此分支照常。
+        if (blockThreat)
         {
-            List<Cand> beatAll = allCands.FindAll(
-                c => CanBeatI(c.Info, last));
-            List<Cand> singles = cands.FindAll(
-                c => c.Info.Type == "single" && !c.Info.IsBomb);
-            List<Cand> singlesAll = beatAll.FindAll(
-                c => c.Info.Type == "single" && !c.Info.IsBomb);
-            List<Cand> bombs = beatAll.FindAll(
-                c => c.Info.IsBomb);
-            Cand biggest = null;
-            foreach (Cand c in singles)
-                if (biggest == null
-                    || c.Info.MainRank > biggest.Info.MainRank)
-                    biggest = c;
-            Cand biggestAll = null;
-            foreach (Cand c in singlesAll)
-                if (biggestAll == null
-                    || c.Info.MainRank
-                        > biggestAll.Info.MainRank)
-                    biggestAll = c;
-            if (biggest != null
-                && (biggest.Info.MainRank >= 90
-                    || (seen != null && seen.Known
-                        && biggest.Info.MainRank
-                            >= seen.MaxUnseenSingle)))
-                return biggest.Cards;
-            if (bombs.Count > 0)
-                return BestByCost(bombs, grouped, level,
-                    false).Cards;
-            if (biggestAll != null) return biggestAll.Cards;
+            Cand block = BlockCandidate(
+                allCands.FindAll(c => CanBeatI(c.Info, last)),
+                intact, grouped, level, last, seen);
+            if (block != null) return block.Cards;
             return new List<ICard>();
         }
         if (ctx.PartnerWinning)
@@ -2804,7 +2916,7 @@ public static class GuandanEngine
 
     private static HintAdvice HintAdviceI(List<ICard> hand, ComboInfo last, int level,
         bool partnerWinning, int partnerRemaining, int opponentMin,
-        int nextOpponent = 27)
+        int nextOpponent = 27, SeenInfo seen = null)
     {
         // Combos 先存内部牌，公开 HintAdvice 再换回原 Card（见下方包装）
         List<List<ICard>> combosI = new List<List<ICard>>();
@@ -2830,7 +2942,11 @@ public static class GuandanEngine
                 return MakeAdvice(combosI, passAdvice, note, level,
                 last == null ? null : last.Type);
             }
-            if (finishing.Count == 0 && partnerWinning
+            // 同型封堵威胁（下家张数=桌面张数）时队友正赢也
+            // 不能建议不出：下家同型打掉队友的牌就一手走完，
+            // 必须封堵（与 AI FollowFrom 同口径）。
+            bool blockThreat = IsBlockThreat(last, nextOpponent);
+            if (finishing.Count == 0 && partnerWinning && !blockThreat
                 && partnerRemaining <= 10 && partnerRemaining > 0)
             {
                 passAdvice = "队友正赢，建议点「不出」让队友走";
@@ -2842,6 +2958,7 @@ public static class GuandanEngine
             // 只有残局封堵（对手 ≤2 张/自己 ≤6 张/桌面炸弹且对手 ≤4 张）
             // 且别无不拆炸弹的管法时，拆炸弹才作最后手段放行。
             bool bombWorth = opponentMin <= 2 || hand.Count <= 6
+                || blockThreat
                 || (last.IsBomb && opponentMin <= 4);
             List<Cand> intact = beatable.FindAll(c =>
                 c.Cards.Count == hand.Count
@@ -2874,7 +2991,36 @@ public static class GuandanEngine
             }
             List<Cand> pool = nonBomb.Count == 0 || bombWorth
                 ? usable : nonBomb;
-            combosI = DedupSorted(pool, grouped, level, false);
+            if (blockThreat)
+            {
+                // 封堵首选置顶（最大同型封死/最小炸弹/最大
+                // 同型，见 BlockCandidate），其余候选（含整组
+                // 炸弹备选）随后轮换；绝不首选最小同型送走。
+                Cand block = BlockCandidate(beatable, intact,
+                    grouped, level, last, seen);
+                List<Cand> blockPool = new List<Cand>(pool);
+                if (block != null && !blockPool.Contains(block))
+                    blockPool.Add(block);
+                combosI = DedupSorted(blockPool, grouped, level,
+                    false);
+                if (block != null)
+                {
+                    combosI = combosI.FindAll(cs =>
+                    {
+                        ComboInfo ci = block.Info.IsBomb
+                            ? ClassifyI(cs, level)
+                            : ClassifyAsI(cs, level, last.Type);
+                        return ci == null
+                            || ci.Type != block.Info.Type
+                            || ci.MainRank != block.Info.MainRank
+                            || ci.Count != block.Info.Count
+                            || ci.Power != block.Info.Power;
+                    });
+                    combosI.Insert(0, block.Cards);
+                }
+            }
+            else
+                combosI = DedupSorted(pool, grouped, level, false);
             if (nonBomb.Count == 0 && !bombWorth && finishing.Count == 0
                 && combosI.Count > 0)
                 // 只剩整组炸弹能管（或本要拆炸弹才拼得出普通牌型）：
@@ -2882,6 +3028,8 @@ public static class GuandanEngine
                 note = intact.Count < beatable.Count
                     ? "管牌需拆炸弹，建议点「不出」；整组炸弹备选"
                     : "只能整组炸弹管牌，建议点「不出」；整组炸弹备选";
+            else if (blockThreat && combosI.Count > 0)
+                note = "下家只剩 " + nextOpponent + " 张，封堵！";
             else if (opponentMin <= 2 && combosI.Count > 0)
                 note = "对手只剩 " + opponentMin + " 张，封堵！";
         }
@@ -2909,7 +3057,10 @@ public static class GuandanEngine
                     List<Cand> rest = allCands.FindAll(c =>
                         c.Info.Type != "single" && !c.Info.IsBomb
                         && !BreaksBombGroup(c.Cards, grouped));
-                    combosI = DedupSorted(singles, grouped, level, false);
+                    // 送单点数最小优先（拆损只作同点次序），
+                    // 不按拆损把散牌大单排到拆对小单前面
+                    combosI = DedupSorted(singles, grouped, level,
+                        false, (c) => c.Info.MainRank * 100000);
                     combosI.AddRange(DedupSorted(rest, grouped, level, true));
                     note = "队友只剩 " + partnerRemaining + " 张，出小牌送队友";
                     return MakeAdvice(combosI, passAdvice, note, level,
@@ -2923,21 +3074,47 @@ public static class GuandanEngine
                 && !BreaksBombGroup(c.Cards, grouped));
             List<Cand> wholeBombs = allCands.FindAll(c => c.Info.IsBomb
                 && !BreaksBombGroup(c.Cards, grouped));
-            List<Cand> pool = nonBomb.Count > 0 ? nonBomb
-                : (wholeBombs.Count > 0 ? wholeBombs : allCands);
-            combosI = DedupSorted(pool, grouped, level, true, (c) =>
+            // 对手残局领出不送同型：剩 1 不首选单张、剩 2 不
+            // 首选小对子、剩 3 不首选小三张（对手同型一手
+            // 走完）。安全候选在前、整组炸弹作备选居中、
+            // 危险牌型垫底轮换；旧口径只给小对子加 3000 罚
+            // 分抵不过牌型偏好差、且炸弹根本不进备选池，
+            // 小对子照样首选把对手送走。各层截断保炸弹备选
+            // 不被 40 组上限挤掉。
+            Func<Cand, bool> dangerous = (c) =>
+                (opponentMin == 1 && c.Info.Type == "single"
+                    && c.Info.MainRank < 100)
+                || (opponentMin == 2 && c.Info.Type == "pair"
+                    && c.Info.MainRank < 90)
+                || (opponentMin == 3 && c.Info.Type == "trio"
+                    && c.Info.MainRank < 90);
+            List<Cand> safe = nonBomb.FindAll(c => !dangerous(c));
+            List<Cand> risky = nonBomb.FindAll(c => dangerous(c));
+            if (opponentMin >= 1 && opponentMin <= 3
+                && (risky.Count > 0 || wholeBombs.Count > 0))
             {
-                int extra = 0;
-                if (opponentMin == 1)
-                {
-                    if (c.Info.Type == "single") extra += 50000;
-                    if (c.Info.Type == "pair") extra -= 5000;
-                }
-                if (opponentMin == 2 && c.Info.Type == "pair") extra += 3000;
-                return extra;
-            });
-            if (opponentMin == 1)
-                note = "对手只剩 1 张，不出单张封堵他";
+                List<List<ICard>> safeCombos = DedupSorted(safe,
+                    grouped, level, true);
+                combosI.AddRange(safeCombos.GetRange(0,
+                    Math.Min(24, safeCombos.Count)));
+                combosI.AddRange(DedupSorted(wholeBombs, grouped,
+                    level, false));
+                List<List<ICard>> riskyCombos = DedupSorted(risky,
+                    grouped, level, true);
+                combosI.AddRange(riskyCombos.GetRange(0,
+                    Math.Min(8, riskyCombos.Count)));
+                note = opponentMin == 1
+                    ? "对手只剩 1 张，不出单张封堵他"
+                    : opponentMin == 2
+                        ? "对手只剩 2 张，不出小对子封堵他"
+                        : "对手只剩 3 张，不出小三张封堵他";
+            }
+            else
+            {
+                List<Cand> pool = nonBomb.Count > 0 ? nonBomb
+                    : (wholeBombs.Count > 0 ? wholeBombs : allCands);
+                combosI = DedupSorted(pool, grouped, level, true);
+            }
         }
         // 一手走完插到最前（跟牌时）
         if (finishing.Count > 0)
@@ -2983,9 +3160,10 @@ public static class GuandanEngine
     {
         int level = LevelToInt(levelRank);
         Ctx ctx = ParseContext(context);
-        return HintAdviceI(ToInternal(hand), PrevInfo(prev, level), level,
+        List<ICard> handI = ToInternal(hand);
+        return HintAdviceI(handI, PrevInfo(prev, level), level,
             ctx.PartnerWinning, ctx.PartnerRemaining, ctx.OpponentMin,
-            ctx.NextOpponent);
+            ctx.NextOpponent, AnalyzeSeen(handI, level, ctx.SeenCards));
     }
 
     /// <summary>提示第 hintStep 组（连点轮换，超出取模）；无可提示返回空数组。</summary>
@@ -3412,7 +3590,9 @@ public static class GuandanEngine
         }
 
         // 战略池：与门槛结论同类（炸弹/非炸弹），跟牌只看能管上的
-        ComboInfo baseInfo = ClassifyI(baseCards, level);
+        // 门槛结论按桌面牌型解释（连对/钢板歧义时与跟牌意图一致，
+        // 同型封堵守卫才能认出 base 的牌型/main）
+        ComboInfo baseInfo = ClassifyForPrevI(baseCards, level, last);
         bool baseIsBomb = baseInfo != null && baseInfo.IsBomb;
         List<Cand> pool = allCands.FindAll(c =>
         {
@@ -3473,21 +3653,34 @@ public static class GuandanEngine
                 !(c.Info.Type == "pair" && c.Info.MainRank < 90));
             if (noSmallPair.Count > 0) pool = noSmallPair;
         }
-        // 下家剩 1 张跟单张封堵（与 FollowFrom 同口径）：
-        // 前瞻池只留最大单张，防评分把最大单封堵选回最小
-        // 单送走
-        if (last != null && last.Type == "single"
-            && ctx.NextOpponent == 1 && !baseIsBomb)
+        else if (last == null && ctx.OpponentMin == 3)
         {
-            List<Cand> poolSingles = pool.FindAll(
-                c => c.Info.Type == "single");
-            if (poolSingles.Count > 0)
+            List<Cand> noSmallTrio = pool.FindAll(c =>
+                !(c.Info.Type == "trio" && c.Info.MainRank < 90));
+            if (noSmallTrio.Count > 0) pool = noSmallTrio;
+        }
+        // 残局同型封堵（与 FollowFrom 同口径）：前瞻池只留
+        // 门槛结论的封堵档（最大同型 main，或最小炸弹的
+        // power/main），防评分把封堵选回最小同型送走、或
+        // 换成更大的炸弹浪费。门槛结论可能是拆组拼的最大
+        // 同型（不在不拆组池里），故同型池从全部候选取。
+        if (last != null && IsBlockThreat(last, ctx.NextOpponent))
+        {
+            if (baseIsBomb && baseInfo != null)
             {
-                int top = int.MinValue;
-                foreach (Cand c in poolSingles)
-                    top = Math.Max(top, c.Info.MainRank);
-                pool = poolSingles.FindAll(
-                    c => c.Info.MainRank == top);
+                List<Cand> sameBomb = pool.FindAll(c =>
+                    c.Info.IsBomb
+                    && c.Info.Power == baseInfo.Power
+                    && c.Info.MainRank == baseInfo.MainRank);
+                if (sameBomb.Count > 0) pool = sameBomb;
+            }
+            else if (baseInfo != null && baseInfo.Type == last.Type)
+            {
+                List<Cand> poolSame = allCands.FindAll(c =>
+                    !c.Info.IsBomb && c.Info.Type == last.Type
+                    && c.Info.MainRank == baseInfo.MainRank
+                    && CanBeatI(c.Info, last));
+                if (poolSame.Count > 0) pool = poolSame;
             }
         }
 

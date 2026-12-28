@@ -290,7 +290,19 @@ public class GuandanSound : MonoBehaviour
                     Time.realtimeSinceStartup + 20f;
                 while (!op.isDone
                     && Time.realtimeSinceStartup < deadline)
+                {
+                    // 实际大小上限与热更单文件口径一致
+                    // (8MB,BGM 约 1.3MB):超限掐断防超大
+                    // 响应撑内存;本地 file:// 路径已由
+                    // Main.HotfixFilePath 校验集门禁
+                    if (req.downloadedBytes
+                        > 8UL * 1024 * 1024)
+                    {
+                        req.Abort();
+                        break;
+                    }
                     yield return null;
+                }
                 if (!op.isDone)
                 {
                     ulong bytes = req.downloadedBytes;

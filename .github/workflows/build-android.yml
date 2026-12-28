@@ -21,6 +21,10 @@ on:
           - V1.1
           - V1.2
         default: current
+      allow_debug_signing:
+        description: '允许 debug 签名（仅模拟器/测试包；正式包禁止，默认关）'
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
@@ -31,12 +35,34 @@ jobs:
         with:
           ref: ${{ (inputs.version == 'current' || inputs.version == '') && 'main' || inputs.version }}
           fetch-depth: 0
+      - name: Decide package build (hotfix-only vs full)
+        id: mode
+        run: |
+          BUILTIN=$(grep -o 'BuiltinHotfixVersion = [0-9]*' Assets/Scripts/Boot.cs 2>/dev/null | grep -o '[0-9]*' || true)
+          HOTFIX=$(grep -o 'HotfixCodeVersion = [0-9]*' Assets/HotUpdate/Main.Hotfix.cs 2>/dev/null | grep -o '[0-9]*' || true)
+          if [ -n "$BUILTIN" ] && [ -n "$HOTFIX" ] && [ "$BUILTIN" != "$HOTFIX" ]; then
+            echo "package=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::热更专用运行：BuiltinHotfixVersion=$BUILTIN != HotfixCodeVersion=$HOTFIX，整包构建按 BuildGate 同号断言本就应拦，本次只编+发热更 DLL、跳过整包（不再长期红灯掩盖真失败）。要出整包先把两处版本号对齐再触发。"
+            echo "### 热更专用运行（跳过整包）Builtin=$BUILTIN Hotfix=$HOTFIX" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "package=true" >> "$GITHUB_OUTPUT"
+            echo "整包运行：Builtin=$BUILTIN Hotfix=$HOTFIX，整包构建失败即真失败。"
+          fi
       - name: Overlay Android adaptation for old versions
         if: inputs.version != 'current' && inputs.version != ''
         run: |
           git fetch origin main
           git checkout origin/main -- Assets/Editor/BuildAndroid.cs Assets/Editor/AndroidPostProcess.cs Assets/Editor/iOSPostProcess.cs Packages/manifest.json ci/android-keystore.enc.b64 ci/android-backport.py
           python3 ci/android-backport.py
+          # 旧 tag 无 BuildGate.cs，而覆盖来的现行 BuildAndroid.cs
+          # 调用 BuildGate.Check——不补桩必编译失败（旧版补包路径
+          # 已断的根因）。旧版无热更/整包同号概念，桩只放行并警告；
+          # 现行版不走本步、仍用真 BuildGate。
+          if [ ! -f Assets/Editor/BuildGate.cs ]; then
+            printf '%s\n' 'using UnityEngine;' '// 旧版补包桩：由 build-android 工作流 overlay 步生成，勿提交。' 'public static class BuildGate' '{' '    public static bool Check(string platform)' '    {' '        Debug.LogWarning("BUILD_GATE_STUB 旧版补包跳过整包门禁 platform=" + platform);' '        return true;' '    }' '}' > Assets/Editor/BuildGate.cs
+            echo "已生成旧版 BuildGate 桩"
+          fi
+          ls -l Assets/Editor/BuildAndroid.cs Assets/Editor/BuildGate.cs Assets/Editor/AndroidPostProcess.cs
       - name: Decode binary assets
         run: |
           find Assets/Resources Packages -name "*.b64" | while read f; do
@@ -58,11 +84,19 @@ jobs:
           license: 'personal'
           username: ${{ secrets.UNITY_EMAIL }}
           password: ${{ secrets.UNITY_PASSWORD }}
-      - name: Decrypt Android keystore (optional)
+      - name: Decrypt Android keystore (required for package builds)
+        if: steps.mode.outputs.package == 'true' || (inputs.version != 'current' && inputs.version != '')
         env:
           ANDROID_KEYSTORE_PASSPHRASE: ${{ secrets.ANDROID_KEYSTORE_PASSPHRASE }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ALLOW_DEBUG_SIGNING: ${{ inputs.allow_debug_signing }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_PASSPHRASE" ]; then
+            if [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::keystore 口令已配但 ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD 缺失，签名配置不全，停构建"
+              exit 1
+            fi
             openssl enc -d -aes-256-cbc -md sha256 -base64 \
               -in ci/android-keystore.enc.b64 \
               -out "$RUNNER_TEMP/yiqilaiguandan.keystore" \
@@ -71,8 +105,11 @@ jobs:
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/yiqilaiguandan.keystore" \
               >> "$GITHUB_ENV"
             echo "已解密自定义 keystore（内容不打印）"
+          elif [ "$ALLOW_DEBUG_SIGNING" = "true" ]; then
+            echo "::warning::未配置签名 secret，且已显式 allow_debug_signing=true，本次 debug 签名（只能全新安装，不能覆盖正式版）"
           else
-            echo "未配置 ANDROID_KEYSTORE_PASSPHRASE，本次 debug 签名"
+            echo "::error::未配置 ANDROID_KEYSTORE_PASSPHRASE：拒绝静默 debug 签名出包（装不上/覆盖不了正式版还看不出来）。配好 secret，或仅测试包时显式勾 allow_debug_signing。"
+            exit 1
           fi
       - uses: buildalon/unity-action@v4
         name: HybridCLR Prepare Android
@@ -86,17 +123,29 @@ jobs:
         with:
           name: HotUpdate-android-dll
           path: Assets/StreamingAssets/HotUpdate.dll.bytes
+          if-no-files-found: error
       - name: Publish hotfix DLL to prerelease
         if: inputs.version == 'current' || inputs.version == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=$(grep -o 'HotfixCodeVersion = [0-9]*' Assets/HotUpdate/Main.Hotfix.cs | grep -o '[0-9]*')
+          test -n "$V" && test -s Assets/StreamingAssets/HotUpdate.dll.bytes
           cp Assets/StreamingAssets/HotUpdate.dll.bytes "HotUpdate-android-v$V.dll.bytes"
-          gh release view hotfix-dlls >/dev/null 2>&1 || gh release create hotfix-dlls --prerelease --title "Hotfix DLLs" --notes "CI hotfix DLL artifacts" || true
-          for i in 1 2 3 4 5; do gh release upload hotfix-dlls "HotUpdate-android-v$V.dll.bytes" --clobber && break; sleep 5; done
+          if ! gh release view hotfix-dlls >/dev/null 2>&1; then
+            gh release create hotfix-dlls --prerelease --title "Hotfix DLLs" --notes "CI hotfix DLL artifacts" || gh release view hotfix-dlls >/dev/null
+          fi
+          ok=0
+          for i in 1 2 3 4 5; do
+            if gh release upload hotfix-dlls "HotUpdate-android-v$V.dll.bytes" --clobber; then ok=1; break; fi
+            echo "DLL 上传第 $i 次失败，5 秒后重试"; sleep 5
+          done
+          if [ "$ok" != 1 ]; then echo "::error::热更 DLL 上传 5 次全败，判失败（旧写法重试全败仍绿灯）"; exit 1; fi
+          gh release view hotfix-dlls --json assets --jq '.assets[].name' | grep -qx "HotUpdate-android-v$V.dll.bytes" || { echo "::error::预发布里查不到 HotUpdate-android-v$V.dll.bytes"; exit 1; }
+          echo "热更 DLL 已发布并核对在预发布资产里: HotUpdate-android-v$V.dll.bytes"
       - uses: buildalon/unity-action@v4
         name: Build Android APK
+        if: steps.mode.outputs.package == 'true' || (inputs.version != 'current' && inputs.version != '')
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           GUANDAN_ANDROID_ARCH: ${{ inputs.arch }}
@@ -109,8 +158,11 @@ jobs:
           log-name: Android-Build
           args: -quit -batchmode -nographics -executeMethod BuildAndroid.Build
       - name: List APK
+        if: steps.mode.outputs.package == 'true' || (inputs.version != 'current' && inputs.version != '')
         run: ls -lh build/Android/YiQiLaiGuanDan.apk
       - uses: actions/upload-artifact@v4
+        if: steps.mode.outputs.package == 'true' || (inputs.version != 'current' && inputs.version != '')
         with:
           name: YiQiLaiGuanDan-apk
           path: build/Android/YiQiLaiGuanDan.apk
+          if-no-files-found: error

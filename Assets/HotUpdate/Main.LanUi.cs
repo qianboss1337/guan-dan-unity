@@ -4018,14 +4018,17 @@ public partial class Main : IGuandanNetGame
         if (view != null) view.Error = errorLabel;
 
         yield return null;
-        var d = lanDraft;
+        // 闭包一律读字段 lanDraft 不捕获局部草稿:本页
+        // 预建缓存长驻,期间 lanDraft 会被 Clone 换新
+        // (编辑房间设置),捕获旧对象点选项写旧草稿、
+        // 刷新与确认读新草稿,改了等于没改
         // 规则 + 子选项（正下方切换）
         LanSettingRow("rule", 55f, 128f, "规则",
             new[] { "过几", "局数", "对局时间" },
-            d.RuleMode == "pass" ? 0 : d.RuleMode == "rounds" ? 1 : 2,
+            lanDraft.RuleMode == "pass" ? 0 : lanDraft.RuleMode == "rounds" ? 1 : 2,
             i =>
             {
-                d.RuleMode = i == 0 ? "pass" : i == 1 ? "rounds" : "time";
+                lanDraft.RuleMode = i == 0 ? "pass" : i == 1 ? "rounds" : "time";
                 BuildLanLobby();
             }, ink, subBlue, goldBtn);
         // 三个规则子行全建藏起，刷新按 RuleMode 显一藏二，
@@ -4036,11 +4039,11 @@ public partial class Main : IGuandanNetGame
         overlayLayer = passBox.transform;
         LanSettingRow("pass", 55f, 176f, "过几",
                 new[] { "过8", "过10", "过A", "翻山" },
-                d.PassTarget == "8" ? 0 : d.PassTarget == "10" ? 1
-                    : d.PassTarget == "flip" ? 3 : 2,
+                lanDraft.PassTarget == "8" ? 0 : lanDraft.PassTarget == "10" ? 1
+                    : lanDraft.PassTarget == "flip" ? 3 : 2,
                 i =>
                 {
-                    d.PassTarget = i == 0 ? "8" : i == 1 ? "10"
+                    lanDraft.PassTarget = i == 0 ? "8" : i == 1 ? "10"
                         : i == 3 ? "flip" : "A";
                     BuildLanLobby();
                 }, ink, subBlue, goldBtn);
@@ -4050,14 +4053,14 @@ public partial class Main : IGuandanNetGame
         overlayLayer = roundsBox.transform;
         LanSettingRow("rounds", 55f, 176f, "局数",
                 new[] { "3局", "6局", "9局", "自定义" },
-                d.Rounds == 3 ? 0 : d.Rounds == 6 ? 1
-                    : d.Rounds == 9 ? 2 : 3,
+                lanDraft.Rounds == 3 ? 0 : lanDraft.Rounds == 6 ? 1
+                    : lanDraft.Rounds == 9 ? 2 : 3,
                 i =>
                 {
-                    if (i < 3) d.Rounds = i == 0 ? 3 : i == 1 ? 6 : 9;
-                    else if (d.Rounds == 3 || d.Rounds == 6 || d.Rounds == 9)
-                        d.Rounds = 5;
-                    lanCustomText = d.Rounds.ToString();
+                    if (i < 3) lanDraft.Rounds = i == 0 ? 3 : i == 1 ? 6 : 9;
+                    else if (lanDraft.Rounds == 3 || lanDraft.Rounds == 6 || lanDraft.Rounds == 9)
+                        lanDraft.Rounds = 5;
+                    lanCustomText = lanDraft.Rounds.ToString();
                     BuildLanLobby();
                 }, ink, subBlue, goldBtn);
         overlayLayer = keepLayer1;
@@ -4066,13 +4069,13 @@ public partial class Main : IGuandanNetGame
         overlayLayer = timeBox.transform;
         LanSettingRow("minutes", 55f, 176f, "对局时间",
                 new[] { "30分钟", "60分钟", "自定义" },
-                d.Minutes == 30 ? 0 : d.Minutes == 60 ? 1 : 2,
+                lanDraft.Minutes == 30 ? 0 : lanDraft.Minutes == 60 ? 1 : 2,
                 i =>
                 {
-                    if (i < 2) d.Minutes = i == 0 ? 30 : 60;
-                    else if (d.Minutes == 30 || d.Minutes == 60)
-                        d.Minutes = 45;
-                    lanCustomText = d.Minutes.ToString();
+                    if (i < 2) lanDraft.Minutes = i == 0 ? 30 : 60;
+                    else if (lanDraft.Minutes == 30 || lanDraft.Minutes == 60)
+                        lanDraft.Minutes = 45;
+                    lanCustomText = lanDraft.Minutes.ToString();
                     BuildLanLobby();
                 }, ink, subBlue, goldBtn);
         overlayLayer = keepLayer1;
@@ -4083,13 +4086,13 @@ public partial class Main : IGuandanNetGame
         Transform keepLayer2 = overlayLayer;
         overlayLayer = customBox.transform;
         var customLabel = LabelLeft(overlayLayer,
-            d.RuleMode == "rounds" ? "自定义局数" : "自定义分钟",
+            lanDraft.RuleMode == "rounds" ? "自定义局数" : "自定义分钟",
             15, subBlue, 500f, 320f);
         lanCustomInput = LanMakeInput(660f, 320f, 130f, 34f,
             "输入数字", lanCustomText, 3, 15f, true,
             v => lanCustomText = v);
         var customHint = LabelLeft(overlayLayer,
-            d.RuleMode == "rounds" ? "填 1-99" : "填 1-600",
+            lanDraft.RuleMode == "rounds" ? "填 1-99" : "填 1-600",
             12, WithA(subBlue, 0.75f), 735f, 320f);
         overlayLayer = keepLayer2;
         if (view != null)
@@ -4102,45 +4105,45 @@ public partial class Main : IGuandanNetGame
         yield return null;
         LanSettingRow("spectate", 500f, 128f, "观战",
             new[] { "禁止", "允许", "第一视角" },
-            d.Spectate == "off" ? 0 : d.Spectate == "first" ? 2 : 1,
+            lanDraft.Spectate == "off" ? 0 : lanDraft.Spectate == "first" ? 2 : 1,
             i =>
             {
-                d.Spectate = i == 0 ? "off" : i == 2 ? "first" : "allow";
+                lanDraft.Spectate = i == 0 ? "off" : i == 2 ? "first" : "allow";
                 BuildLanLobby();
             }, ink, subBlue, goldBtn);
         LanSettingRow("arrange", 500f, 176f, "一键理牌",
-            new[] { "启用", "不启用" }, d.Arrange ? 0 : 1,
-            i => { d.Arrange = i == 0; BuildLanLobby(); },
+            new[] { "启用", "不启用" }, lanDraft.Arrange ? 0 : 1,
+            i => { lanDraft.Arrange = i == 0; BuildLanLobby(); },
             ink, subBlue, goldBtn);
         yield return null;
         LanSettingRow("turn", 500f, 224f, "出牌时间",
             new[] { "15秒", "30秒", "60秒", "无托管" },
-            d.TurnSeconds == 15 ? 0 : d.TurnSeconds == 30 ? 1
-                : d.TurnSeconds == 60 ? 2 : 3,
+            lanDraft.TurnSeconds == 15 ? 0 : lanDraft.TurnSeconds == 30 ? 1
+                : lanDraft.TurnSeconds == 60 ? 2 : 3,
             i =>
             {
-                d.TurnSeconds = i == 0 ? 15 : i == 1 ? 30
+                lanDraft.TurnSeconds = i == 0 ? 15 : i == 1 ? 30
                     : i == 2 ? 60 : 0;
                 BuildLanLobby();
             }, ink, subBlue, goldBtn);
         LanSettingRow("deal", 500f, 272f, "发牌类型",
             new[] { "随机", "不洗牌", "牌力均衡" },
-            d.DealType == "random" ? 0
-                : d.DealType == "noshuffle" ? 1 : 2,
+            lanDraft.DealType == "random" ? 0
+                : lanDraft.DealType == "noshuffle" ? 1 : 2,
             i =>
             {
-                d.DealType = i == 0 ? "random"
+                lanDraft.DealType = i == 0 ? "random"
                     : i == 1 ? "noshuffle" : "balanced";
                 BuildLanLobby();
             }, ink, subBlue, goldBtn);
         yield return null;
         LanSettingRow("tribute", 55f, 224f, "级牌",
-            new[] { "进还贡", "无进还贡" }, d.Tribute ? 0 : 1,
-            i => { d.Tribute = i == 0; BuildLanLobby(); },
+            new[] { "进还贡", "无进还贡" }, lanDraft.Tribute ? 0 : 1,
+            i => { lanDraft.Tribute = i == 0; BuildLanLobby(); },
             ink, subBlue, goldBtn);
         LanSettingRow("ai", 55f, 272f, "添加人机",
-            new[] { "禁止", "允许" }, d.AllowAi ? 1 : 0,
-            i => { d.AllowAi = i == 1; BuildLanLobby(); },
+            new[] { "禁止", "允许" }, lanDraft.AllowAi ? 1 : 0,
+            i => { lanDraft.AllowAi = i == 1; BuildLanLobby(); },
             ink, subBlue, goldBtn);
 
         yield return null;
@@ -4155,7 +4158,7 @@ public partial class Main : IGuandanNetGame
             15f, true, v => lanRoomPwdText = v);
         overlayLayer = keepLayer3;
         if (view != null) view.PwdInput = lanRoomPwdInput;
-        var summaryLabel = LabelLeft(overlayLayer, d.Summary(),
+        var summaryLabel = LabelLeft(overlayLayer, lanDraft.Summary(),
             14, WithA(subBlue, 0.85f), 55f, 372f);
         summaryLabel.horizontalOverflow =
             HorizontalWrapMode.Overflow;
@@ -6927,7 +6930,12 @@ public partial class Main : IGuandanNetGame
                 phase = "tribute";
                 break;
             case "settlement":
-                phase = "settlement";
+                // 结算动画期(settling,面板2.6s后弹)再收到
+                // settlement快照不能覆盖phase:覆盖后Update
+                // 的settling分支永不触发、面板永不弹出,
+                // 且lanSettlementShown已置true不会重触发
+                if (phase != "settling")
+                    phase = "settlement";
                 break;
             default:
                 phase = currentSeat == 0 && !trustee && !IsSpectatorView ? "my" : "ai";

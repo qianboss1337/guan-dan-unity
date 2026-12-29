@@ -21,6 +21,7 @@
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-iPhone%20%2F%20Android%20%2F%20Web-purple" alt="平台 iPhone / Android / Web">
   <a href="https://t.me/qianboss1337"><img src="https://img.shields.io/badge/Telegram-%40qianboss1337-26A5E4?logo=telegram&logoColor=white" alt="Telegram @qianboss1337"></a>
   <a href="https://discord.com/users/690141142372581427"><img src="https://img.shields.io/badge/Discord-Q1an-5865F2?logo=discord&logoColor=white" alt="Discord Q1an"></a>
+  <a href="https://qm.qq.com/q/f7zE9kDkNG"><img src="https://img.shields.io/badge/%E5%AE%98%E6%96%B9QQ%20Group-%E7%82%B9%E5%87%BB%E8%BF%9B%E7%BE%A4%201130177206-12B7F5?logo=tencentqq&logoColor=white" alt="官方QQ Group 点击进群 1130177206"></a>
 </p>
 
 <p align="center">

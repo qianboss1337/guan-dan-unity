@@ -62,6 +62,7 @@ static class Program
         AiBlockSingle();
         AiBlockSameType();
         FeedPartnerSmallest();
+        AiLeadBlockFiveSix();
         HintBlockLead();
         HintBreak();
         Fuzz();
@@ -531,6 +532,90 @@ Eq("逢人配 " + row[0] + " main", info.MainRank, (int)row[2]);
         r = GuandanEngine.Decide(H("♠3 ♥3 ♠10 ♠8 ♥8 ♣8 ♦8 ♠6 ♠9"),
             null, "2", Ctx(3, 9, 9, 1, null, new[] { 9, 9, 10, 3 })).Cards;
         Eq("送队友剩3抢先手送最小单", Ranks(r), "3");
+    }
+
+    // ------------------------------------------------------------ AI 领出封堵剩5/6回归
+    // 对手剩 5 张领小三带二/小顺子、剩 6 张领小连对/小钢板，
+    // 对手同型一手走完。旧口径只有剩 1/2/3 有领出过滤，
+    // 剩 5/6 只有局势罚分（1800/1500）抵不过 LeadScore
+    // 牌型偏好差约 40000，照样首领小同型把对手送走。
+    // seat=1：下家对手 seat0、队友 seat3、上家对手 seat2。
+    static void AiLeadBlockFiveSix()
+    {
+        var handFull = H("♠4 ♥4 ♣4 ♠3 ♥3 ♠6 ♠9 ♠J");
+        var r = GuandanEngine.Decide(handFull, null, "2",
+            Ctx(10, 5, 5, 1, null, new[] { 5, 8, 10, 10 })).Cards;
+        Eq("领出对手剩5不领小三带二", Ranks(r), "4,4,4");
+        r = GuandanEngine.FindLead(handFull, "2", 10, 5);
+        Eq("FindLead对手剩5不领小三带二", Ranks(r), "4,4,4");
+        r = GuandanEngine.Decide(handFull, null, "2",
+            Ctx(10, 5, 5, 1, null, new[] { 5, 8, 10, 10 },
+                strong: true)).Cards;
+        Check("托管强档对手剩5不领小三带二",
+            GuandanEngine.Classify(r, "2").Type != "full",
+            Ranks(r));
+
+        r = GuandanEngine.Decide(H("♠3 ♥4 ♣5 ♦6 ♠7 ♠9 ♠J ♠Q"),
+            null, "2", Ctx(10, 5, 5, 1, null,
+                new[] { 5, 8, 10, 10 })).Cards;
+        Eq("领出对手剩5不领小顺子", Ranks(r), "9");
+
+        r = GuandanEngine.Decide(H("♠3 ♥3 ♠4 ♥4 ♠5 ♥5 ♠8 ♠10"),
+            null, "2", Ctx(10, 6, 6, 1, null,
+                new[] { 6, 8, 10, 10 })).Cards;
+        Eq("领出对手剩6不领小连对", Ranks(r), "8");
+
+        // 对手剩 6 有三带二可选时领三带二，不领钢板解释
+        r = GuandanEngine.Decide(H("♠3 ♥3 ♣3 ♠4 ♥4 ♣4 ♠8 ♠10"),
+            null, "2", Ctx(10, 6, 6, 1, null,
+                new[] { 6, 8, 10, 10 })).Cards;
+        Eq("领出对手剩6领三带二不领小钢板", Ranks(r), "3,3,3,4,4");
+
+        // 大组合（main≥12）对手同型多半管不住，照常领
+        r = GuandanEngine.Decide(H("♠K ♥K ♣K ♠3 ♥3 ♠6 ♠9 ♠J"),
+            null, "2", Ctx(10, 5, 5, 1, null,
+                new[] { 5, 8, 10, 10 })).Cards;
+        Eq("领出对手剩5大三带二照常领", Ranks(r), "13,13,13,3,3");
+
+        // 对照：对手不告急照常领小三带二
+        r = GuandanEngine.Decide(handFull, null, "2",
+            Ctx(10, 9, 9, 1, null, new[] { 9, 8, 10, 10 })).Cards;
+        Eq("不告急照常领小三带二", Ranks(r), "4,4,4,3,3");
+
+        // 一手走完优先于封堵
+        r = GuandanEngine.Decide(H("♠4 ♥4 ♣4 ♠3 ♥3"), null, "2",
+            Ctx(10, 5, 5, 1, null, new[] { 5, 5, 10, 10 })).Cards;
+        Eq("对手剩5一手走完优先", Ranks(r), "4,4,4,3,3");
+
+        // 只剩小三带二+炸弹：领拆出的三张，不送同型不浪费炸弹
+        r = GuandanEngine.Decide(H("♠4 ♥4 ♣4 ♠3 ♥3 ♠8 ♥8 ♣8 ♦8"),
+            null, "2", Ctx(10, 5, 5, 1, null,
+                new[] { 5, 9, 10, 10 })).Cards;
+        Eq("对手剩5只有小三带二炸弹领三张", Ranks(r), "4,4,4");
+
+        // 提示同口径：首选安全牌、危险同型垫底轮换、文案
+        var advice = GuandanEngine.HintAdvice(handFull, null, "2",
+            Ctx(10, 5, 5, 1, null, new[] { 5, 8, 10, 10 }));
+        Check("提示领出对手剩5不首选小三带二",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "6"
+            && advice.Combos.Any(c =>
+                GuandanEngine.Classify(c, "2").Type == "full"),
+            advice.Combos.Count > 0
+                ? string.Join(" | ", advice.Combos.Select(Ranks))
+                : "无组合");
+        Check("提示领出对手剩5文案",
+            advice.Note.Contains("小三带二"), advice.Note);
+        advice = GuandanEngine.HintAdvice(
+            H("♠3 ♥3 ♠4 ♥4 ♠5 ♥5 ♠8 ♠10"), null, "2",
+            Ctx(10, 6, 6, 1, null, new[] { 6, 8, 10, 10 }));
+        Check("提示领出对手剩6不首选小连对",
+            advice.Combos.Count > 0
+            && Ranks(advice.Combos[0]) == "8"
+            && advice.Note.Contains("小连对"),
+            (advice.Combos.Count > 0
+                ? Ranks(advice.Combos[0]) : "无组合")
+            + advice.Note);
     }
 
     // ------------------------------------------------------------ 提示封堵/领出回归

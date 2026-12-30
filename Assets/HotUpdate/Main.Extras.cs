@@ -5213,7 +5213,16 @@ public partial class Main
         {
             // 条目渲染为小圆点 + 文字（首元素不显示，见
             // BuildChangelogPage），文案不带图标
-            Version = "V1.9.3", Current = true,
+            Version = "V1.9.4", Current = true,
+            Items = new[]
+            {
+                new[] { "•", "修复多项已知问题" },
+                new[] { "•", "流畅度大幅优化" },
+            },
+        },
+        new ChangelogSection
+        {
+            Version = "V1.9.3", Current = false,
             Items = new[]
             {
                 new[] { "•", "新增国风启动画面" },

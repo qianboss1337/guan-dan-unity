@@ -1,6 +1,6 @@
-name: release-v193
+name: release-v194
 # 只许手动触发且必须显式给两端运行 ID：旧写法 push 触发 +
-# 写死旧运行 ID 作默认，误触发就会拿旧包覆盖 V1.9.3 发布。
+# 写死旧运行 ID 作默认，误触发就会拿旧包覆盖 V1.9.4 发布。
 on:
   workflow_dispatch:
     inputs:
@@ -26,7 +26,7 @@ jobs:
         run: |
           case "$IOS_RUN_ID" in ''|*[!0-9]*) echo "::error::ios_run_id 必须是数字运行 ID，收到: $IOS_RUN_ID"; exit 1;; esac
           case "$ANDROID_RUN_ID" in ''|*[!0-9]*) echo "::error::android_run_id 必须是数字运行 ID，收到: $ANDROID_RUN_ID"; exit 1;; esac
-          echo "本次发布取 iOS run $IOS_RUN_ID / Android run $ANDROID_RUN_ID 的工件覆盖 V1.9.3（同版本重打包须人工确认这两批是新包）"
+          echo "本次发布取 iOS run $IOS_RUN_ID / Android run $ANDROID_RUN_ID 的工件覆盖 V1.9.4（同版本重打包须人工确认这两批是新包）"
       - name: Download iOS artifact
         uses: actions/download-artifact@v4
         with:
@@ -44,20 +44,19 @@ jobs:
       - name: List and rename files
         run: |
           ls -lh dist
-          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.3.apk
-          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.3.ipa
+          mv dist/YiQiLaiGuanDan.apk dist/YiQiLaiGuanDan-V1.9.4.apk
+          mv dist/YiQiLaiGuanDan.ipa dist/YiQiLaiGuanDan-V1.9.4.ipa
           ls -lh dist
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: V1.9.3
-          name: 一起来掼蛋 V1.9.3
+          tag_name: V1.9.4
+          name: 一起来掼蛋 V1.9.4
           make_latest: true
           overwrite_files: true
           body: |
-            • 新增国风启动画面
-            • 优化 AI 出牌逻辑
-            • 流畅度优化，修复已知问题
+            • 修复多项已知问题
+            • 流畅度大幅优化
           files: |
-            dist/YiQiLaiGuanDan-V1.9.3.ipa
-            dist/YiQiLaiGuanDan-V1.9.3.apk
+            dist/YiQiLaiGuanDan-V1.9.4.ipa
+            dist/YiQiLaiGuanDan-V1.9.4.apk

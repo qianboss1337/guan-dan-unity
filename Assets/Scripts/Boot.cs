@@ -14,10 +14,13 @@
 // （failed-version.txt，Main.Hotfix 见同版不再下载）、
 // 回退内置；同名程序集占位已被污染时本启动内置也可能
 // 加载失败红屏，但坏缓存已删，杀掉重开必进内置版，
-// 不再循环。加载前记尝试次数，Main 到首页空闲经桥
-// MarkHotfixHealthy 确认健康清零；连续 2 次启动未确认
-// 健康（崩在挂载后/原生崩溃 catch 拦不住）下次启动
-// 直接隔离该版不加载。
+// 不再循环。加载/挂载阶段先记 stage=loading，挂载
+// 成功后才记一次未确认尝试（stage=attached），Main
+// 启动后约 3 秒经桥 MarkHotfixHealthy 确认健康清零；
+// 连续 3 次启动挂载成功却未确认健康（崩在挂载后/
+// 原生崩溃 catch 拦不住）下次启动直接隔离该版不
+// 加载，连续 2 次死在加载/挂载阶段同样隔离。CG 门
+// 内手快杀进程两次不再误隔离好版本（V1.9.4 修订）。
 //
 // 清单签名（H2）：version>=19 的清单必须带 ECDSA
 // P-256 签名（sig/keyId/platform 字段在 files 之后，
@@ -61,22 +64,38 @@ public class Boot : MonoBehaviour
     // 拒收，不再下错平台 DLL 中毒。V1.9.1 包内置
     // 已是 v23，清单 v23 不大于内置、Boot 忽略下载
     // DLL 用内置同号代码，后续热更从 v24 起。
-    private const int BuiltinHotfixVersion = 35;
+    private const int BuiltinHotfixVersion = 47;
     // 首个必须带签名的清单版本：发布工具从此版起每份
     // 清单都签名，低于此版的旧清单（老包时代）不验签
     // 照常接受，兼容已落盘的旧缓存。整包发布时本值
     // 不随版本号改，它是签名纪元起点不是当前版本。
     internal const int SigRequiredFromVersion = 19;
     // 连续未确认健康的启动次数上限：达到即隔离该版
-    // 下载 DLL（给用户留一次手快杀进程的余量，坏版
-    // 最多多红屏/多崩一次就自愈，不无限循环）。
-    private const int MaxUnconfirmedAttempts = 2;
+    // 下载 DLL。健康确认约在启动后 3 秒打，CG 门内
+    // 手快杀进程两次不该误隔离好版本，给两次余量；
+    // 真坏版崩在挂载后最多多崩一次仍自愈（V1.9.4
+    // 由 2 升 3，配合 attempt 改到挂载成功后才记）。
+    private const int MaxUnconfirmedAttempts = 3;
+    // 连续死在加载/挂载阶段的上限：该阶段只有亚秒级
+    // 窗口，连续两次没走到挂载成功基本是原生崩溃
+    // （catch 拦不住），达到即隔离，防崩溃循环。
+    private const int MaxLoadingDeaths = 2;
     private string fail;
+    // AOT 元数据是否完整加载：list/条目拉取失败（弱网/
+    // CDN，WebGL 常见）或加载报错时置 false，本启动
+    // 跳过下载 DLL（不记 attempt、不隔离，网络失败
+    // 不是坏 DLL），走内置，下次启动重试。
+    private bool aotMetadataOk = true;
     // 本次启动选中的下载 DLL 身份（DownloadedDllPath
     // 校验通过时填，隔离/尝试计数/健康确认都认它）
     private int downloadedVersion;
     private string downloadedSha;
     private bool quarantinedThisBoot;
+    // 本启动是否真挂载了下载 DLL：MarkHealthy 清计数
+    // 的前提。元数据不完整跳过下载 DLL 时内置 Main
+    // 的健康确认不许误清下载版的未确认计数（没证明
+    // 下载版能跑，清了会推迟真坏版的隔离）。
+    private static bool downloadedAttachedThisBoot;
 
     private void Awake()
     {
@@ -106,6 +125,12 @@ public class Boot : MonoBehaviour
     // v13 那样每次冷启动都红屏只能删 App。
     private string FailText(Exception e)
     {
+        // 元数据不完整时内置也可能因缺泛型元数据失败：
+        // 这是网络/部署问题不是坏热更，文案分开说，
+        // 不误导用户以为版本损坏（也不写隔离标记）。
+        if (!aotMetadataOk)
+            return "启动资源未加载完整（网络不稳定），"
+                + "请检查网络后重新打开\n" + e;
         return quarantinedThisBoot
             ? "已隔离损坏的热更新，请杀掉游戏重新打开\n"
                 + e
@@ -141,10 +166,17 @@ public class Boot : MonoBehaviour
     private void LoadAndAttachSync()
     {
         LoadAotMetadata();
-        string downloaded = DownloadedDllPath();
+        // 元数据不完整不碰下载 DLL：不评估隔离/尝试，
+        // 免得弱网/部署问题把好版本记成坏版；走内置。
+        string downloaded = aotMetadataOk
+            ? DownloadedDllPath() : null;
+        if (!aotMetadataOk)
+            Debug.LogError("BOOT_AOT incomplete, skip "
+                + "downloaded dll this boot "
+                + "(no attempt/quarantine), use builtin");
         if (downloaded != null)
         {
-            BeginDownloadedAttempt();
+            BeginDownloadedLoad();
             try
             {
                 byte[] bytes = File.ReadAllBytes(downloaded);
@@ -157,6 +189,7 @@ public class Boot : MonoBehaviour
                 Debug.Log("BOOT_DLL downloaded sha="
                     + ShaPrefix(bytes));
                 AttachMain(t);
+                ConfirmDownloadedAttached();
                 return;
             }
             catch (Exception e)
@@ -199,10 +232,18 @@ public class Boot : MonoBehaviour
     private IEnumerator BootAsync()
     {
         yield return LoadAotMetadataAsync();
-        string downloaded = DownloadedDllPath();
+        // 元数据不完整（list/条目拉取失败多为弱网/CDN）
+        // 不碰下载 DLL：不记 attempt、不隔离，网络失败
+        // 不是坏 DLL；本启动走内置，下次启动重试拉取。
+        string downloaded = aotMetadataOk
+            ? DownloadedDllPath() : null;
+        if (!aotMetadataOk)
+            Debug.LogError("BOOT_AOT incomplete, skip "
+                + "downloaded dll this boot "
+                + "(no attempt/quarantine), use builtin");
         if (downloaded != null)
         {
-            BeginDownloadedAttempt();
+            BeginDownloadedLoad();
             try
             {
                 byte[] bytes = File.ReadAllBytes(downloaded);
@@ -215,6 +256,7 @@ public class Boot : MonoBehaviour
                 Debug.Log("BOOT_DLL downloaded sha="
                     + ShaPrefix(bytes));
                 AttachMain(main);
+                ConfirmDownloadedAttached();
                 yield break;
             }
             catch (Exception e)
@@ -230,7 +272,7 @@ public class Boot : MonoBehaviour
             }
         }
         byte[] builtinBytes = null;
-        yield return LoadStreamingBytes(
+        yield return LoadStreamingBytesWithRetry(
             "HotUpdate.dll.bytes", b => builtinBytes = b);
         try
         {
@@ -278,15 +320,43 @@ public class Boot : MonoBehaviour
         }
     }
 
+    // 流式资源拉取重试一次：WebGL 走网络，偶发失败
+    // （弱网/CDN）不该误判成坏 DLL 或直接红屏；安卓
+    // jar 内文件失败重试无害。两次都失败才 done(null)
+    // （空字节是服务器的明确应答，不重试，交上层判）。
+    private IEnumerator LoadStreamingBytesWithRetry(
+        string relativePath, Action<byte[]> done)
+    {
+        byte[] result = null;
+        yield return LoadStreamingBytes(
+            relativePath, b => result = b);
+        if (result == null)
+        {
+            yield return new WaitForSecondsRealtime(0.5f);
+            yield return LoadStreamingBytes(
+                relativePath, b => result = b);
+        }
+        done(result);
+    }
+
     // WebGL 的 list.txt 由 HybridBuild 生成时只写
     // PatchedAOTAssemblyList（全量元数据进网页包太
     // 大），这里照单加载即可，三端逻辑一致。
     private IEnumerator LoadAotMetadataAsync()
     {
         byte[] listBytes = null;
-        yield return LoadStreamingBytes(
+        yield return LoadStreamingBytesWithRetry(
             "aot/list.txt", b => listBytes = b);
-        if (listBytes == null) yield break;
+        if (listBytes == null)
+        {
+            // list 两次都拉不到是网络/部署问题，不是
+            // 下载 DLL 坏：标记不完整，上层跳过下载
+            // DLL 走内置（不记 attempt、不隔离）。
+            aotMetadataOk = false;
+            Debug.LogError("BOOT_AOT list fetch failed, "
+                + "metadata incomplete");
+            yield break;
+        }
         string list = System.Text.Encoding.UTF8.GetString(
             listBytes);
         foreach (string raw in list.Split('\n'))
@@ -294,13 +364,23 @@ public class Boot : MonoBehaviour
             string name = raw.Trim();
             if (name.Length == 0) continue;
             byte[] bytes = null;
-            yield return LoadStreamingBytes(
+            yield return LoadStreamingBytesWithRetry(
                 "aot/" + name, b => bytes = b);
-            if (bytes == null) continue;
+            if (bytes == null)
+            {
+                aotMetadataOk = false;
+                Debug.LogError("BOOT_AOT " + name
+                    + " fetch failed, metadata incomplete");
+                continue;
+            }
             var err = RuntimeApi.LoadMetadataForAOTAssembly(
                 bytes, HomologousImageMode.SuperSet);
             if (err != LoadImageErrorCode.OK)
-                Debug.LogError("BOOT_AOT " + name + " " + err);
+            {
+                aotMetadataOk = false;
+                Debug.LogError("BOOT_AOT " + name + " " + err
+                    + ", metadata incomplete");
+            }
         }
     }
 #endif
@@ -378,23 +458,43 @@ public class Boot : MonoBehaviour
             string dir = Path.Combine(
                 Application.streamingAssetsPath, "aot");
             string listPath = Path.Combine(dir, "list.txt");
-            if (!File.Exists(listPath)) return;
+            if (!File.Exists(listPath))
+            {
+                // 清单缺失是整包/部署问题，不是下载 DLL
+                // 坏：标记不完整，上层跳过下载 DLL 走
+                // 内置（不记 attempt、不隔离）。
+                aotMetadataOk = false;
+                Debug.LogError("BOOT_AOT list.txt missing, "
+                    + "metadata incomplete");
+                return;
+            }
             foreach (string name in
                 File.ReadAllLines(listPath))
             {
                 string n = name.Trim();
                 if (n.Length == 0) continue;
                 string p = Path.Combine(dir, n);
-                if (!File.Exists(p)) continue;
+                if (!File.Exists(p))
+                {
+                    aotMetadataOk = false;
+                    Debug.LogError("BOOT_AOT " + n
+                        + " missing, metadata incomplete");
+                    continue;
+                }
                 var err = RuntimeApi.LoadMetadataForAOTAssembly(
                     File.ReadAllBytes(p),
                     HomologousImageMode.SuperSet);
                 if (err != LoadImageErrorCode.OK)
-                    Debug.LogError("BOOT_AOT " + n + " " + err);
+                {
+                    aotMetadataOk = false;
+                    Debug.LogError("BOOT_AOT " + n + " " + err
+                        + ", metadata incomplete");
+                }
             }
         }
         catch (Exception e)
         {
+            aotMetadataOk = false;
             Debug.LogError("BOOT_AOT failed: " + e.Message);
         }
     }
@@ -414,7 +514,7 @@ public class Boot : MonoBehaviour
             if (!File.Exists(dll) ||
                 !File.Exists(manifest)) return null;
             string text = File.ReadAllText(manifest);
-            if (!text.Contains("\"V1.9.3\"")) return null;
+            if (!text.Contains("\"V1.9.4\"")) return null;
             int at = text.IndexOf("HotUpdate.dll.bytes",
                 StringComparison.Ordinal);
             if (at < 0) return null;
@@ -456,7 +556,15 @@ public class Boot : MonoBehaviour
             int q2 = text.IndexOf('"', q1 + 1);
             if (q2 < 0) return null;
             string expect = text.Substring(q1 + 1, q2 - q1 - 1);
-            if (expect.Length != 64) return null;
+            if (expect.Length != 64)
+            {
+                // 清单 sha 字段损坏同缓存损坏处置：删
+                // DLL+清单重下，不写失败标记（见下）。
+                Debug.LogError("BOOT_DLL sha field invalid, "
+                    + "delete cache for re-download");
+                DeleteDownloadedCache();
+                return null;
+            }
             using (var sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(
@@ -465,8 +573,16 @@ public class Boot : MonoBehaviour
                     .Replace("-", "").ToLowerInvariant();
                 if (actual != expect.ToLowerInvariant())
                 {
+                    // sha 不符=缓存损坏/半截落盘，不是坏
+                    // 版本：删 DLL+清单、不写失败标记，
+                    // Main 见无清单按内置版查更新，同版
+                    // 可重下自愈。只忽略不删则每启动复检
+                    // 不符、Main 又以为同版已生效永不重
+                    // 下，热更冻结在内置版（V1.9.4 修）。
                     Debug.LogError(
-                        "BOOT_DLL sha mismatch, ignore");
+                        "BOOT_DLL sha mismatch, "
+                        + "delete cache for re-download");
+                    DeleteDownloadedCache();
                     return null;
                 }
             }
@@ -505,7 +621,7 @@ public class Boot : MonoBehaviour
                         text, "keyId");
                 string canonical = platform == null ? null
                     : ManifestSig.CanonicalFromText(
-                        text, manifestVersion, "V1.9.3",
+                        text, manifestVersion, "V1.9.4",
                         platform);
                 if (sig == null
                     || platform != ManifestSig.OwnPlatform
@@ -520,18 +636,21 @@ public class Boot : MonoBehaviour
                     return null;
                 }
             }
-            // H1 尝试计数：同一 DLL 已连续启动
-            // MaxUnconfirmedAttempts 次都没确认健康
-            // （崩在挂载后或原生崩溃），这次直接隔离
-            // 不加载，防崩溃循环。
+            // H1 尝试计数：同一 DLL 已连续
+            // MaxUnconfirmedAttempts 次挂载成功却未
+            // 确认健康（崩在挂载后或原生崩溃），或连续
+            // MaxLoadingDeaths 次死在加载/挂载阶段，
+            // 这次直接隔离不加载，防崩溃循环。
             if (UnconfirmedAttempts(manifestVersion, dllSha)
-                >= MaxUnconfirmedAttempts)
+                    >= MaxUnconfirmedAttempts
+                || LoadingDeaths(manifestVersion, dllSha)
+                    >= MaxLoadingDeaths)
             {
                 downloadedVersion = manifestVersion;
                 downloadedSha = dllSha;
                 Debug.LogError("BOOT_DLL v" + manifestVersion
-                    + " unconfirmed too many times, "
-                    + "quarantine");
+                    + " unconfirmed/loading deaths too "
+                    + "many times, quarantine");
                 QuarantineDownloaded("unconfirmed attempts");
                 return null;
             }
@@ -553,8 +672,11 @@ public class Boot : MonoBehaviour
 
     // ---- H1 隔离/健康状态（hotfix/boot-state.txt）----
     // key=value 一行一条：attemptVersion/attemptSha/
-    // attemptCount（加载前记，健康确认清零）、
-    // healthyVersion、failedVersion/failedSha。
+    // attemptCount（挂载成功后记，健康确认清零）、
+    // attemptStage（loading/attached/healthy/
+    // quarantined）/loadingCount（连续死在加载/挂载
+    // 阶段次数）、healthyVersion、failedVersion/
+    // failedSha。
     // failed-version.txt 是给 Main.Hotfix 读的简版标记
     // （"版本 sha"），两处由 QuarantineDownloaded 同步
     // 写。所有读写吞异常：状态文件坏了最差退回旧行为
@@ -613,17 +735,51 @@ public class Boot : MonoBehaviour
             foreach (var kv in map)
                 sb.Append(kv.Key).Append('=')
                     .Append(kv.Value).Append('\n');
-            // 先写临时名再替换，断电不留半截状态
-            string tmp = p + ".tmp";
-            File.WriteAllText(tmp, sb.ToString());
-            if (File.Exists(p)) File.Delete(p);
-            File.Move(tmp, p);
+            AtomicWriteAllText(p, sb.ToString());
             SyncPersistentIfWebGL();
         }
         catch (Exception e)
         {
             Debug.LogError("BOOT_STATE write failed: "
                 + e.Message);
+        }
+    }
+
+    // 真原子写（状态/失败标记共用）：同目录 tmp 写满
+    // 刷盘后 rename 替换，断电/被杀只留旧文件或新
+    // 文件，不留半截、也不留「删了旧的新的还没移」
+    // 的缺失窗口（旧写法删旧移新之间崩了状态全丢）。
+    // File.Replace 在个别平台文件系统（WebGL）可能
+    // 不支持，失败回退删旧移新，最差不比旧写法差。
+    private static void AtomicWriteAllText(
+        string path, string content)
+    {
+        string tmp = path + ".tmp";
+        byte[] bytes = Encoding.UTF8.GetBytes(content);
+        using (var fs = new FileStream(tmp,
+            FileMode.Create, FileAccess.Write,
+            FileShare.None))
+        {
+            fs.Write(bytes, 0, bytes.Length);
+            fs.Flush();
+            // 落盘刷盘：不支持的平台抛错吞掉，rename
+            // 原子性不受影响
+            try { fs.Flush(true); }
+            catch (Exception) { }
+        }
+        if (!File.Exists(path))
+        {
+            File.Move(tmp, path);
+            return;
+        }
+        try
+        {
+            File.Replace(tmp, path, null);
+        }
+        catch (Exception)
+        {
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
         }
     }
 
@@ -689,7 +845,7 @@ public class Boot : MonoBehaviour
         try
         {
             Directory.CreateDirectory(HotfixDirPath());
-            File.WriteAllText(
+            AtomicWriteAllText(
                 Path.Combine(HotfixDirPath(),
                     "failed-version.txt"),
                 downloadedVersion + " "
@@ -698,7 +854,9 @@ public class Boot : MonoBehaviour
                 "failedVersion",
                 downloadedVersion.ToString(),
                 "failedSha", downloadedSha ?? "",
-                "attemptCount", "0");
+                "attemptCount", "0",
+                "loadingCount", "0",
+                "attemptStage", "quarantined");
             DeleteDownloadedCache();
             Debug.LogError("BOOT_QUARANTINE v"
                 + downloadedVersion + " sha="
@@ -731,36 +889,100 @@ public class Boot : MonoBehaviour
         catch (Exception) { return 0; }
     }
 
-    // 加载下载 DLL 前记一次尝试：进程若崩在挂载后，
-    // 计数已落盘，下次启动能数出来。健康确认清零。
-    private void BeginDownloadedAttempt()
+    // 连续死在加载/挂载阶段的次数：上次启动 stage 停
+    // 在 loading（没走到挂载成功）才算一次死亡记录，
+    // stage=attached/healthy 说明上次挂载成功过，不算。
+    private static int LoadingDeaths(int version, string sha)
     {
-        int count = UnconfirmedAttempts(
-            downloadedVersion, downloadedSha) + 1;
-        SetState(
-            "attemptVersion", downloadedVersion.ToString(),
-            "attemptSha", downloadedSha ?? "",
-            "attemptCount", count.ToString());
-        Debug.Log("BOOT_DLL attempt " + count + " v"
-            + downloadedVersion);
+        try
+        {
+            if (GetState("attemptStage") != "loading")
+                return 0;
+            if (GetState("attemptSha") != sha) return 0;
+            int v;
+            if (!int.TryParse(GetState("attemptVersion"),
+                    out v) || v != version)
+                return 0;
+            int count;
+            return int.TryParse(GetState("loadingCount"),
+                out count) ? count : 0;
+        }
+        catch (Exception) { return 0; }
     }
 
-    // Main 到首页空闲后经桥确认：这一版真能跑，清尝试
-    // 计数。version 传生效版（清单版，含回滚清单指向
-    // 旧代码的情形），与 attemptVersion 对上才清。
+    // 加载下载 DLL 前只记阶段、不记尝试：stage=loading
+    // 落盘，进程若原生崩在加载/挂载（catch 拦不住），
+    // 下次启动 LoadingDeaths 能数出来，连续
+    // MaxLoadingDeaths 次隔离；挂载成功后
+    // ConfirmDownloadedAttached 才记 attempt。上次也
+    // 死在 loading 阶段才累加 loadingCount，正常挂载
+    // 过（stage=attached/healthy）重新从 1 数。保留
+    // 既有 attemptCount 不动（SetState 合并写）。
+    private void BeginDownloadedLoad()
+    {
+        try
+        {
+            int deaths = LoadingDeaths(
+                downloadedVersion, downloadedSha);
+            SetState(
+                "attemptVersion",
+                downloadedVersion.ToString(),
+                "attemptSha", downloadedSha ?? "",
+                "attemptStage", "loading",
+                "loadingCount", (deaths + 1).ToString());
+            Debug.Log("BOOT_DLL loading v"
+                + downloadedVersion
+                + " priorLoadingDeaths=" + deaths);
+        }
+        catch (Exception) { }
+    }
+
+    // 下载 DLL 真正加载且 Main 挂载成功（Awake 已跑完）
+    // 才记一次未确认尝试：加载/挂载失败走 catch 立即
+    // 隔离不经这里；CG 门内手快杀进程、健康确认（约
+    // 3 秒）还没打到，靠阈值 3 给两次余量，不再杀两
+    // 次就误隔离好版本。健康确认清零。
+    private void ConfirmDownloadedAttached()
+    {
+        downloadedAttachedThisBoot = true;
+        try
+        {
+            int count = UnconfirmedAttempts(
+                downloadedVersion, downloadedSha) + 1;
+            SetState(
+                "attemptVersion",
+                downloadedVersion.ToString(),
+                "attemptSha", downloadedSha ?? "",
+                "attemptStage", "attached",
+                "loadingCount", "0",
+                "attemptCount", count.ToString());
+            Debug.Log("BOOT_DLL attempt " + count + " v"
+                + downloadedVersion);
+        }
+        catch (Exception) { }
+    }
+
+    // Main 启动后约 3 秒（及到首页空闲）经桥确认：这
+    // 一版真能跑，清尝试与 loading 计数。version 传
+    // 生效版（清单版，含回滚清单指向旧代码的情形），
+    // 与 attemptVersion 对上、且本启动真挂载了下载
+    // DLL 才清（内置版的健康确认不替下载版背书）。
     internal static void MarkHealthy(int version)
     {
         try
         {
             int attemptVersion;
-            bool match = int.TryParse(
+            bool match = downloadedAttachedThisBoot
+                && int.TryParse(
                     GetState("attemptVersion"),
                     out attemptVersion)
                 && attemptVersion == version;
             if (match)
                 SetState(
                     "healthyVersion", version.ToString(),
-                    "attemptCount", "0");
+                    "attemptCount", "0",
+                    "loadingCount", "0",
+                    "attemptStage", "healthy");
             else
                 SetState(
                     "healthyVersion", version.ToString());

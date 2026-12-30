@@ -813,8 +813,9 @@ public class GuandanLan : MonoBehaviour
         public long LastReadyBroadcastMs; // ready 广播限速（房主侧）
         bool _connecting;
         IAsyncResult _connectResult;
-        // 在线服务器连接：无 TCP，消息经 OnlineRelay 裸 JSON 收发
-        // （服务器权威，所有人都是 guest；断开即本连接断开）。
+        // 在线服务器连接：无 TCP，消息经 OnlineRelay 收发
+        // （/ws/game 裸 JSON、/ws/relay 定向信封，见 OnlineRelay
+        // 类头；断开即本连接断开）。
         public OnlineRelay Relay;
         public readonly Queue<Dictionary<string, object>> Inbox =
             new Queue<Dictionary<string, object>>();
@@ -1154,11 +1155,18 @@ public class GuandanLan : MonoBehaviour
     }
 
 
-    // ---------- 在线服务器连接（WebSocket，服务器权威） ----------
-    // 服务器 ws(s)://<ServerConfig 地址>/ws/game/<房间号>：牌局在
-    // 服务器上算，所有人（包括建房者）都是 guest，裸 JSON 消息
-    // 直发直收（无信封）。后台线程收消息入队，主线程 Update 里
-    // DispatchOnline 分发；发送走信号量串行化，避免并发 SendAsync。
+    // ---------- 在线服务器连接（WebSocket） ----------
+    // 现行路径 ws(s)://<ServerConfig 地址>/ws/game/<房间号>：
+    // 牌局在服务器上算，所有人（包括建房者）都是 guest，裸
+    // JSON 直发直收——/ws/game 不认信封，无条件套信封会让
+    // join/ping/房主上行全部失效，故绝不能套。
+    // 旧中继路径 /ws/relay/<房间号>（老版房主权威、服务器只
+    // 转发）：发送走定向信封 {"__relay":1,"from":<clientId>,
+    // "to":<"host"或对方clientId>,"msg":{原消息}}，服务器据
+    // 此只投递给收件人（快照不再全房可见、客人伪造不了房主
+    // 消息）；接收在 DispatchOnline 拆信封且兼容裸消息（服务
+    // 器 joined/error、老端裸广播）。后台线程收消息入队，主
+    // 线程 Update 里 DispatchOnline 分发；发送串行保序。
     public class OnlineRelay
     {
 #if UNITY_WEBGL
@@ -1171,6 +1179,19 @@ public class GuandanLan : MonoBehaviour
         public volatile bool ClosedFlag;
         public int WebGen; // WebGL 连接代次，旧 socket 回调靠它丢弃
         public const int MaxInboxMsgs = 128;
+        // 是否旧中继端点（/ws/relay/）：只有它走信封；
+        // /ws/game 服务器权威端点恒裸 JSON（见类头注释）。
+        public readonly bool IsRelayEndpoint;
+        // 信封身份：from=本机 clientId（客人用 join 的 token，
+        // 重连不变，服务器 join 时绑连接、后续 from 不符丢弃）；
+        // to 默认 "host"（客人上行），房主下行用 SendTo 指定
+        // 对方 clientId。服务器要求两者均为 1..64 字符。
+        public string RelayClientId = "";
+        public string RelayPeerId = "host";
+        // 中继 ?auth=1：连上后第一条须裸发 relayAuth（密码
+        // sha256+昵称，服务器消费不转发），之后才发信封 join
+        readonly bool _relayAuthViaMsg;
+        bool _relayAuthSent;
         readonly ConcurrentQueue<string> _inbox =
             new ConcurrentQueue<string>();
         // 发送有序链：Send/Close 都按调用顺序排队执行。旧实现
@@ -1189,8 +1210,36 @@ public class GuandanLan : MonoBehaviour
         // （走 GuandanLan 重连逻辑）。网页版无回退，地址在
         // ConnectOnlineGuest 按页面协议选好（http 页面 ws
         // 直连 IP、https 页面 wss 域名）。
+        static bool IsRelayUrl(string u)
+        {
+            return !string.IsNullOrEmpty(u)
+                && u.IndexOf("/ws/relay/",
+                    StringComparison.Ordinal) >= 0;
+        }
+
+        // 设信封身份（ConnectOnlineGuest 建连接后调）：clientId
+        // 传 join token 保证重连同 id；peerId 客人恒 "host"。
+        public void ConfigureRelayEnvelope(string clientId,
+            string peerId = "host")
+        {
+            if (!string.IsNullOrEmpty(clientId)
+                && clientId.Length <= 64)
+                RelayClientId = clientId;
+            if (!string.IsNullOrEmpty(peerId)
+                && peerId.Length <= 64)
+                RelayPeerId = peerId;
+        }
+
         public OnlineRelay(string url, string fallbackUrl = null)
         {
+            IsRelayEndpoint = IsRelayUrl(url)
+                || IsRelayUrl(fallbackUrl);
+            _relayAuthViaMsg = IsRelayEndpoint
+                && ((url != null && url.IndexOf("auth=1",
+                        StringComparison.Ordinal) >= 0)
+                    || (fallbackUrl != null
+                        && fallbackUrl.IndexOf("auth=1",
+                            StringComparison.Ordinal) >= 0));
 #if UNITY_WEBGL
             Current = this;
             WebGen = AotNative.WsConnect(url);
@@ -1313,42 +1362,107 @@ public class GuandanLan : MonoBehaviour
 
         public void Send(Dictionary<string, object> msg)
         {
-            string text = GuandanJson.Stringify(msg);
+            SendTo(RelayPeerId, msg);
+        }
+
+        // 定向发送：/ws/game 裸发原消息（peerId 忽略）；
+        // /ws/relay 套信封只投递给 peerId（客人上行 "host"，
+        // 房主下行传对方 clientId，全房广播传 "all"，仅限
+        // lobby/emote/hostClosed 这类无隐私消息，快照必须
+        // 逐人定向）。注意服务器对信封按类型白名单过滤：
+        // 客人只许 join/ready/play/pass/trustee/leave/
+        // inviteSpectator/spectateView/emote/changeSeat/
+        // ping/pong 上行，服务器权威的 start/addAi/kick/
+        // settings/closeRoom 等上行在中继房会被丢弃（那是
+        // /ws/game 的协议，中继房房主动作应本地执行）。
+        public void SendTo(string peerId,
+            Dictionary<string, object> msg)
+        {
+            if (msg == null) return;
             lock (_sendGate)
             {
                 if (_closing || ClosedFlag) return;
-#if UNITY_WEBGL
-                // 网页版 JS 发送是同步调用，调用顺序即发送顺序
-                AotNative.WsSend(text);
-#else
-                // 挂到发送链尾：严格按调用顺序逐条发，
-                // closeRoom/leave 不会被后面的 Close 抢先
-                _sendTail = _sendTail.ContinueWith(async _ =>
+                if (!IsRelayEndpoint)
                 {
-                    try
-                    {
-                        var ws = _ws;
-                        if (ws != null
-                            && ws.State == WebSocketState.Open)
+                    EnqueueTextLocked(GuandanJson.Stringify(msg));
+                    return;
+                }
+                if (_relayAuthViaMsg && !_relayAuthSent)
+                {
+                    // 首条裸 relayAuth：密码/昵称从 join 取
+                    // （join 的 pwd 已是 sha256 hex，与服务器
+                    // relayAuth 期望一致）；非 join 首发也先
+                    // 发空密码 auth，否则服务器等 auth 超时
+                    // 或把信封当 auth 拒绝整条连接
+                    _relayAuthSent = true;
+                    EnqueueTextLocked(GuandanJson.Stringify(
+                        new Dictionary<string, object>
                         {
-                            byte[] data =
-                                Encoding.UTF8.GetBytes(text);
-                            using (var timeout =
-                                new CancellationTokenSource(8000))
-                                await ws.SendAsync(
-                                    new ArraySegment<byte>(data),
-                                    WebSocketMessageType.Text, true,
-                                    timeout.Token);
-                        }
-                    }
-                    catch (Exception)
+                            { "type", "relayAuth" },
+                            { "pwd", GuandanJson.GetString(
+                                msg, "pwd", "") },
+                            { "name", GuandanJson.GetString(
+                                msg, "nickname", "") },
+                        }));
+                }
+                if (string.IsNullOrEmpty(RelayClientId))
+                {
+                    // 未配置身份兜底：优先 join token（与
+                    // 房主座位 token 一致），否则生成一次
+                    // 并记住，保证本连接 from 恒定
+                    string tok = GuandanJson.GetString(
+                        msg, "token", "");
+                    RelayClientId = tok.Length >= 1
+                        && tok.Length <= 64
+                        ? tok : Guid.NewGuid().ToString();
+                }
+                string to = !string.IsNullOrEmpty(peerId)
+                    && peerId.Length <= 64 ? peerId : "host";
+                EnqueueTextLocked(GuandanJson.Stringify(
+                    new Dictionary<string, object>
                     {
-                        Connected = false;
-                        ClosedFlag = true;
-                    }
-                }, TaskScheduler.Default).Unwrap();
-#endif
+                        { "__relay", 1 },
+                        { "from", RelayClientId },
+                        { "to", to },
+                        { "msg", msg },
+                    }));
             }
+        }
+
+        // 调用方须持 _sendGate
+        void EnqueueTextLocked(string text)
+        {
+#if UNITY_WEBGL
+            // 网页版 JS 发送是同步调用，调用顺序即发送顺序
+            AotNative.WsSend(text);
+#else
+            // 挂到发送链尾：严格按调用顺序逐条发，
+            // closeRoom/leave 不会被后面的 Close 抢先
+            _sendTail = _sendTail.ContinueWith(async _ =>
+            {
+                try
+                {
+                    var ws = _ws;
+                    if (ws != null
+                        && ws.State == WebSocketState.Open)
+                    {
+                        byte[] data =
+                            Encoding.UTF8.GetBytes(text);
+                        using (var timeout =
+                            new CancellationTokenSource(8000))
+                            await ws.SendAsync(
+                                new ArraySegment<byte>(data),
+                                WebSocketMessageType.Text, true,
+                                timeout.Token);
+                    }
+                }
+                catch (Exception)
+                {
+                    Connected = false;
+                    ClosedFlag = true;
+                }
+            }, TaskScheduler.Default).Unwrap();
+#endif
         }
 
         // 关闭：排在已入队发送之后执行（closeRoom/leave 先发），
@@ -3297,6 +3411,10 @@ public class GuandanLan : MonoBehaviour
             _relay = new OnlineRelay(OnlineUrl(create),
                 OnlineUrl(create, true));
 #endif
+        // 旧中继端点才用得上：信封 from=join token（重连同
+        // id，服务器据此绑连接定向回包）、to="host" 上行；
+        // 现行 /ws/game 裸发，此配置不生效
+        _relay.ConfigureRelayEnvelope(_token, "host");
         _guestConn = new Conn(_relay);
         // 新进房先清掉上一房间的 hostSeat，等 welcome 下发；
         // 重连（MySeat 已有）保留，免房主按钮闪没
@@ -4240,9 +4358,37 @@ public class GuandanLan : MonoBehaviour
 
     // ---------- 轮询驱动 ----------
 
-    // 主线程分发服务器消息（裸 JSON）：密码不对与建房撞号
-    // 拒绝单独处理（建房换号重试 / 加入提示），其余入队
-    // guest 处理（GuestHandle 的 error 分支同样覆盖撞号）。
+    // 拆旧中继信封、兼容裸消息：无 __relay 字段按裸消息
+    // 原样返回（/ws/game 全部消息、服务器 joined/error、
+    // 老房主/老端裸广播都不挂）；信封只收 to 是本机
+    // clientId 或 all/broadcast/* 的，to=host（客人上行）
+    // 与 to=他人的（他人快照）整帧丢弃，混合广播下也不
+    // 把别人手牌喂进 GuestHandle。信封形态非法同样丢弃。
+    Dictionary<string, object> UnwrapRelayEnvelope(
+        Dictionary<string, object> msg)
+    {
+        if (msg == null || !msg.ContainsKey("__relay"))
+            return msg;
+        if (GuandanJson.GetLong(msg, "__relay", 0) != 1)
+            return null;
+        object innerObj;
+        var inner = msg.TryGetValue("msg", out innerObj)
+            ? innerObj as Dictionary<string, object> : null;
+        if (inner == null) return null;
+        string to = GuandanJson.GetString(msg, "to", "");
+        string me = _relay != null
+            && !string.IsNullOrEmpty(_relay.RelayClientId)
+            ? _relay.RelayClientId : _token;
+        if (to != "all" && to != "broadcast" && to != "*"
+            && to != me)
+            return null;
+        return inner;
+    }
+
+    // 主线程分发服务器消息（裸 JSON 或中继信封拆包后）：
+    // 密码不对与建房撞号拒绝单独处理（建房换号重试 /
+    // 加入提示），其余入队 guest 处理（GuestHandle 的
+    // error 分支同样覆盖撞号）。
     void DispatchOnline()
     {
         if (_relay == null) return;
@@ -4252,8 +4398,8 @@ public class GuandanLan : MonoBehaviour
                && _relay.TryDequeue(out raw))
         {
             dispatched++;
-            var msg = GuandanJson.Parse(raw)
-                as Dictionary<string, object>;
+            var msg = UnwrapRelayEnvelope(GuandanJson.Parse(raw)
+                as Dictionary<string, object>);
             if (msg == null) continue;
             string reason = GuandanJson.GetString(msg, "reason", "");
             bool badPassword =

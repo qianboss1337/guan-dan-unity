@@ -1,7 +1,7 @@
 // 「一起来掼蛋」声音系统（Unity 版），逐项移植 Godot 版 sound.gd
 // （688 行，本身对照 iOS SoundManager.swift 合成参数与安卓 Sound.kt
 // 队列上限/震动）。画面、参数、时序与现版一致，只换引擎 API：
-//  · BGM：Resources/BGM.mp3，音量 0.40，循环；原生端进首页自动播，
+//  · BGM：热更 BGM.mp3 优先（v48 编钟古琴 3 分钟）、包内 Resources 兜底，音量 0.40，循环；原生端进首页自动播，
 //    WebGL 等首次手势 StartBgm()（浏览器自动播放策略）；切后台暂停、
 //    回前台按开关恢复。
 //  · 合成音效：采样率 22050 单声道，attack/衰减/低通噪声参数与
@@ -200,10 +200,13 @@ public class GuandanSound : MonoBehaviour
 
     IEnumerator LoadBgm()
     {
-        // 失败不再静默：打日志+限次重试。WebGL 下 Resources
-        // 异步加载回来的 clip 可能还没加载音频数据（默认导入
-        // 无 .meta 时 preload 不保证），直接 Play 无声且
+        // 热更 BGM.mp3 优先（v48 编钟古琴 3 分钟版随
+        // 热更下发）：原生读已校验落盘文件、网页拉同源
+        // URL；拉不到/解码失败才回退包内 Resources 旧曲，
+        // 不静默无声。WebGL 下 Resources 异步加载回来的
+        // clip 可能还没加载音频数据，直接 Play 无声且
         // isPlaying 照常——显式 LoadAudioData 后再开播。
+        yield return LoadBgmFromHotfix();
         while (_bgmClip == null && _bgmLoadAttempts < 5)
         {
             _bgmLoadAttempts++;
@@ -216,11 +219,6 @@ public class GuandanSound : MonoBehaviour
             {
                 Main.RunLog(Main.LOG_AUDIO, "BGM 加载失败 第"
                     + _bgmLoadAttempts + "次");
-                // 网页包 Resources 里 BGM 资产缺失(实测
-                // data 无 BGM, LoadAsync 秒回空), 热更
-                // 清单带 BGM.mp3 文件兜底解码
-                yield return LoadBgmFromHotfix();
-                if (_bgmClip != null) break;
                 yield return new WaitForSeconds(2f);
             }
         }

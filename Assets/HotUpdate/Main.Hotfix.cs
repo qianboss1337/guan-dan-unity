@@ -61,7 +61,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 47;
+    public const int HotfixCodeVersion = 48;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID
@@ -560,6 +560,13 @@ public partial class Main
     private bool hotfixCheckRunning;
     private int hotfixRunningKind = -1; // 在跑的触发类型
     private bool hotfixManualPending; // 手动检查排队等让位
+    // CG 门清单拉不到的自动重试计数（v48）：域名源国内
+    // 常被拦、IP 源偶发抖动，一轮两源全灭就报检查失败
+    // 太脆。自动重试 2 轮（间隔 1.5 秒，期间保持检查
+    // 中界面），仍失败才显示检查失败+重试。只限清单拉
+    // 不到：下载/落盘失败不自动重试，防发现新版循环弹
+    // 下载。手动点重试与 StartGateCheck 重置计数。
+    private int gateAutoRetryCount;
     private float hotfixLastCheckAt = -9999f;
     private int hotfixDownloadedVersion; // 已下待重启版
     private const float HotfixRecheckInterval = 300f;
@@ -629,6 +636,24 @@ public partial class Main
         }
     }
 
+    // CG 门自动重试延时触发：等 1.5 秒且本轮检查的
+    // hotfixCheckRunning 已清（HotfixCheckRemote 的
+    // finally）再开下一轮 kind 3；已进首页/门已不在
+    // 检查态（用户点了开始/退出、或别的路径已放行）
+    // 就不再重试。等待上限 5 秒防 running 异常常驻
+    // 时协程永挂（到时直接触发，防重入会挡掉也无
+    // 害，界面仍在检查中可等手动路径兜底）。
+    private IEnumerator GateAutoRetryLater()
+    {
+        yield return new WaitForSeconds(1.5f);
+        float deadline = Time.realtimeSinceStartup + 5f;
+        while (hotfixCheckRunning
+            && Time.realtimeSinceStartup < deadline)
+            yield return null;
+        if (launchDone || gateState != 0) yield break;
+        HotfixCheckTrigger(3);
+    }
+
     // 「已是最新」胶囊：V1.9.3 起首页胶囊去掉（Hayden
     // 定版 CG 启动门后冷启动在门内查、切前台静默查，
     // 都不再弹胶囊/进度条，只记日志）；只有设置页手
@@ -654,8 +679,8 @@ public partial class Main
                     Mathf.Clamp01(frac) * 100f) + "%");
     }
 
-    // 下载/落盘失败分发：CG 门显示检查失败+重试+开始
-    // 游戏（不断网锁死），手动检查胶囊提示，自动检
+    // 下载/落盘失败分发：CG 门显示检查失败+重试（强制
+    // 更新不放行开始），手动检查胶囊提示，自动检
     // 查只记日志（调用方已记）
     private void HotfixDownloadFailed(int triggerKind,
         float frac)
@@ -911,8 +936,8 @@ public partial class Main
         }
         if (root == null)
         {
-            // 清单拉不到：CG 门显示检查失败+重试，同时
-            // 放行开始游戏（断网不锁死）；手动检查明确
+            // 清单拉不到：CG 门先自动重试、仍失败显示
+            // 检查失败+重试（强制更新不放行）；手动检查明确
             // 提示一次；冷启动/切前台自动检查只记日志
             // 不打扰。整包更新弹窗已待弹/在屏时手动也
             // 不再叠提示，双提示同屏只留整包弹窗。
@@ -922,6 +947,18 @@ public partial class Main
                 if (triggerKind == 3) GateOnReady();
                 else ShowLatestCapsule(triggerKind,
                     "当前已是最新版本");
+            }
+            else if (triggerKind == 3
+                && gateAutoRetryCount < 2)
+            {
+                // CG 门清单拉不到先自动重试 2 轮：界面保
+                // 持「正在检查更新…」（gateState 仍 0），
+                // 不闪失败弹窗。延时协程等本轮 running
+                // 清掉后再触发，防防重入挡掉重试轮次。
+                gateAutoRetryCount++;
+                RunLog(LOG_UPDATE, "CG启动门清单拉不到，自动重试 "
+                    + gateAutoRetryCount + "/2");
+                StartCoroutine(GateAutoRetryLater());
             }
             else if (triggerKind == 3)
                 GateOnFailed();

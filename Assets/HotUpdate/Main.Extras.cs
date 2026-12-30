@@ -784,13 +784,17 @@ public partial class Main
     // 「退出游戏」，点退出重启生效（网页刷新页面）；
     // 查完无新版（含已下载待重启/坏版隔离）才显示开始
     // 游戏红金按钮，点进首页。无底部白字、无扇形牌。
-    // 检查失败（断网）：弹窗「检查失败」+重试，同时
-    // 显示开始游戏可进，不锁死。开始游戏可点条件=
-    // 查完无新版（或检查失败）且预建完成（或超时上限
+    // 检查失败（断网）：先自动重试 2 轮（见
+    // Main.Hotfix.cs gateAutoRetryCount），仍失败弹窗
+    // 「检查失败/无法确认更新，请检查网络后重试」+
+    // 重试，强制更新：不显示开始游戏、查不到不让进，
+    // 只能重试到查清。更新完成（状态 3）弹窗副标题
+    // 说明「请退出游戏后重新打开生效」+退出游戏。
+    // 无新版（状态 4）开始按钮等预建完成（或超时上限
     // LaunchSeconds+6，同原启动动画口径）。
     // 状态机 gateState：0 检查中 1 发现新版等点下载
     // 2 下载中 3 更新完成等退出 4 无新版等点开始
-    // 5 检查失败（重试/开始）。检查/验签/下载落盘全
+    // 5 检查失败（只重试）。检查/验签/下载落盘全
     // 走 Main.Hotfix.cs kind 3 同一套逻辑，本节只管
     // 界面与回调。安全区翻转 BuildLaunch 重建界面，
     // 状态全在字段里不丢。
@@ -839,6 +843,7 @@ public partial class Main
     {
         gateStarted = true;
         gateEntered = false;
+        gateAutoRetryCount = 0;
         gateDownloadApproved = false;
         gateFrac = 0f;
         if (!HotfixEnabled)
@@ -893,7 +898,7 @@ public partial class Main
     {
         if (launchDone || gateState == 3) return;
         gateState = 5;
-        RunLog(LOG_BOOT, "CG启动门检查失败，可重试或开始游戏");
+        RunLog(LOG_BOOT, "CG启动门检查失败，强制更新只重试");
         ApplyGateVisual();
     }
 
@@ -919,6 +924,7 @@ public partial class Main
     {
         if (gateState != 5) return;
         gateDownloadApproved = false;
+        gateAutoRetryCount = 0; // 手动重试重新给满自动轮次
         gateFrac = 0f;
         gateState = 0;
         ApplyGateVisual();
@@ -927,7 +933,9 @@ public partial class Main
 
     private void GateStartClicked()
     {
-        if (gateState != 4 && gateState != 5) return;
+        // 只有查完无新版（状态 4）能开始；检查失败
+        // 强制更新不放行
+        if (gateState != 4) return;
         if (!GatePrebuildReady()) return;
         // 开始点击即手势：先解锁声音（网页），进首页
         // 放行 BGM 时能直接开播，不等下一次点击
@@ -1096,14 +1104,14 @@ public partial class Main
             W / 2f, SafeH - 54f, 228f, 46f, true, 21f,
             GateStartClicked, forceStyle: "guofeng")
             .gameObject;
-
         ApplyGateVisual();
         UpdateLaunchVisual();
     }
 
     // 按状态机显隐（签名不变不重写，逐帧调用无成本）；
-    // 开始游戏只在无新版/检查失败且预建就绪时出现，
-    // 检查中/发现新版/下载中/完成全程不显示
+    // 开始游戏只在无新版且预建就绪时出现；检查中/
+    // 发现新版/下载中/完成/检查失败全程不显示（强制
+    // 更新，查不到不让进）
     private void ApplyGateVisual()
     {
         if (gateStatusLabel == null) return;
@@ -1130,11 +1138,14 @@ public partial class Main
         else if (gateState == 2)
             title = "正在更新资源…";
         else if (gateState == 3)
+        {
             title = "更新完成";
+            sub = "请退出游戏后重新打开生效";
+        }
         else if (gateState == 5)
         {
             title = "检查失败";
-            sub = "网络连接失败，请重试";
+            sub = "无法确认更新，请检查网络后重试";
         }
         if (gateDialogTitle.text != title)
             gateDialogTitle.text = title;
@@ -1146,7 +1157,7 @@ public partial class Main
         // 超采样缩放重置为 1、字号翻倍（胶囊同坑）
         float dlgCy = SafeH * 0.55f;
         var titlePos = new Vector2(0f, H / 2f
-            - (gateState == 2 || gateState == 3
+            - (gateState == 2
                 ? dlgCy - 40f : dlgCy - 52f));
         if (gateDialogTitle.rectTransform.anchoredPosition
             != titlePos)
@@ -1167,8 +1178,7 @@ public partial class Main
         SetActiveIfChanged(gateExitBtn, gateState == 3);
         SetActiveIfChanged(gateRetryBtn, gateState == 5);
         SetActiveIfChanged(gateStartBtn,
-            (gateState == 4 || gateState == 5)
-            && prebuildReady);
+            gateState == 4 && prebuildReady);
 
         bool status = gateState == 0
             || (gateState == 4 && !prebuildReady);

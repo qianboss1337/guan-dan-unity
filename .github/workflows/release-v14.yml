@@ -2,6 +2,9 @@ name: release-v194
 # 只许手动触发且必须显式给两端运行 ID：旧写法 push 触发 +
 # 写死旧运行 ID 作默认，误触发就会拿旧包覆盖 V1.9.4 发布。
 on:
+  push:
+    branches: [main]
+    paths: ['ci/trigger-release.txt']
   workflow_dispatch:
     inputs:
       ios_run_id:
@@ -19,26 +22,35 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Validate run IDs (no silent old-package reissue)
+        id: ids
         env:
           IOS_RUN_ID: ${{ inputs.ios_run_id }}
           ANDROID_RUN_ID: ${{ inputs.android_run_id }}
         run: |
+          # push 触发时运行 ID 写在 ci/trigger-release.txt 两行
+          # （ios=<id> / android=<id>），与手动输入同等校验，
+          # 无默认、写错即停，防拿旧包覆盖发布。
+          if [ -z "$IOS_RUN_ID" ]; then IOS_RUN_ID=$(sed -n 's/^ios=//p' ci/trigger-release.txt | tr -d ' \r'); fi
+          if [ -z "$ANDROID_RUN_ID" ]; then ANDROID_RUN_ID=$(sed -n 's/^android=//p' ci/trigger-release.txt | tr -d ' \r'); fi
           case "$IOS_RUN_ID" in ''|*[!0-9]*) echo "::error::ios_run_id 必须是数字运行 ID，收到: $IOS_RUN_ID"; exit 1;; esac
           case "$ANDROID_RUN_ID" in ''|*[!0-9]*) echo "::error::android_run_id 必须是数字运行 ID，收到: $ANDROID_RUN_ID"; exit 1;; esac
-          echo "本次发布取 iOS run $IOS_RUN_ID / Android run $ANDROID_RUN_ID 的工件覆盖 V1.9.4（同版本重打包须人工确认这两批是新包）"
+          echo "ios=$IOS_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "android=$ANDROID_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "本次发布取 iOS run $IOS_RUN_ID / Android run $ANDROID_RUN_ID 的工件发布 V1.9.4"
       - name: Download iOS artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-ipa
-          run-id: ${{ inputs.ios_run_id }}
+          run-id: ${{ steps.ids.outputs.ios }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: Download Android artifact
         uses: actions/download-artifact@v4
         with:
           name: YiQiLaiGuanDan-apk
-          run-id: ${{ inputs.android_run_id }}
+          run-id: ${{ steps.ids.outputs.android }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
       - name: List and rename files

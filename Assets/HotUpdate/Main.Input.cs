@@ -293,7 +293,7 @@ public partial class Main
             int maxCount = 1;
             foreach (var g in groupedGroups)
                 maxCount = Mathf.Max(maxCount, g.Cards.Count);
-            float capH = HandH() + 54f - 18f;
+            float capH = GroupedHeight();
             float stepY = cw * 0.40f;
             if (maxCount > 1)
                 stepY = Mathf.Max(6f, Mathf.Min(stepY, (capH - ch) / (maxCount - 1)));

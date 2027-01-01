@@ -153,15 +153,11 @@ public class GuandanSound : MonoBehaviour
             foreach (var n in new[]
             {
                 "deal_whoosh", "deal_land", "click", "play_cards",
-                "play_cards_tone", "pass", "error", "bomb4", "bomb_noise4",
-                "sflush", "sflush_noise", "straight", "steel", "steel_knock",
+                "play_cards_tone", "pass", "error", "fx_blast", "fx_rocket",
+                "sflush", "sflush_noise", "straight", "fx_plate",
                 "pair_seq", "win", "lose", "alarm",
                 "emote0", "emote1", "emote2", "emote3",
                 "emote4", "emote5",
-                // 炸弹各张数也提前合成，避免首个大炸弹在出牌帧现合成
-                "bomb5", "bomb_noise5", "bomb6", "bomb_noise6",
-                "bomb7", "bomb_noise7", "bomb8", "bomb_noise8",
-                "bomb9", "bomb_noise9", "bomb10", "bomb_noise10",
             }) _prewarmQueue.Enqueue(n);
             // 前 6 项（deal_whoosh/deal_land/click/play_cards/
             // play_cards_tone/pass）先于语音解析逐帧建好，
@@ -278,9 +274,17 @@ public class GuandanSound : MonoBehaviour
         }
         else
         {
+#if UNITY_EDITOR
+            // Preview the supplied track without bundling a duplicate in Resources.
+            string path = Path.GetFullPath(Path.Combine(Application.dataPath,
+                "..", "..", "hotfix-v" + Main.HotfixCodeVersion, "BGM.mp3"));
+            if (!File.Exists(path)) yield break;
+            urls.Add(new Uri(path).AbsoluteUri);
+#else
             string path = Main.HotfixFilePath("BGM.mp3");
             if (path == null) yield break;
             urls.Add("file://" + path);
+#endif
         }
         foreach (string url in urls)
         {
@@ -459,11 +463,23 @@ public class GuandanSound : MonoBehaviour
 
     // 预热一种音效：合成波形并同帧建好 3 源池，首次 Play 不再
     // 现建 GameObject/AudioSource（旧版池在首次 Play 时才建）。
+    public int CoreSoundsReady { get; private set; }
+    public const int CoreSoundCount = 17; // deal_whoosh through alarm, excluding emotes
     void PrewarmStep()
     {
         string name = _prewarmQueue.Dequeue();
-        var clip = ClipFor(name);
-        if (clip != null) EnsurePool(name, clip);
+        // 合成失败也计数，CoreSoundsReady 必须能满，
+        // 不能让启动门卡到超时
+        try
+        {
+            var clip = ClipFor(name);
+            if (clip != null) EnsurePool(name, clip);
+        }
+        catch (System.Exception) { }
+        finally
+        {
+            if (!name.StartsWith("emote")) CoreSoundsReady++;
+        }
     }
 
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -742,12 +758,65 @@ public class GuandanSound : MonoBehaviour
 
     /// <summary>炸弹：低频轰鸣 + 噪声 + 震动。按张数轻微加长/加重
     /// （4 张与 iOS 完全一致，10 张封顶），张数播报仍走 Speak。</summary>
-    public void Bomb(int count = 4)
+    public void Bomb(int count = 4, bool rocket = false)
     {
-        int bucket = Mathf.Clamp(count, 4, 10);
-        Play("bomb" + bucket);
-        Play("bomb_noise" + bucket);
+        Play(rocket ? "fx_rocket" : "fx_blast");
         Haptic(60);
+    }
+
+    // One cached clip per effect. Timings are relative to the first card drop.
+    static AudioClip ImpactSound(string key)
+    {
+        bool rocket = key == "fx_rocket", steel = key == "fx_plate";
+        float[] samples = new float[(int)(SampleRate*(steel ? 1.02 : rocket ? 3.62 : 1.16))];
+        var random = new System.Random(147);
+        if (steel)
+        {
+            int[] partials = {196,523,847,1244};
+            for(int j=0;j<partials.Length;j++)
+            {
+                double amp=.15/(1+j), decay=Math.Pow(.001/amp,1/((.45-.05*j)*SampleRate));
+                for(int i=0;i<SampleRate/2;i++)
+                {
+                    double x=i*(double)partials[j]/SampleRate;
+                    samples[(int)(.49*SampleRate)+i]+=(float)(amp*(1-4*Math.Abs(x-Math.Floor(x+.5))));
+                    amp*=decay;
+                }
+            }
+        }
+        else
+        {
+            for(int hit=0;hit<(rocket?2:1);hit++)
+            {
+                int first=(int)((rocket?(hit==0?.16:2.02):.15)*SampleRate);
+                double low=0,phase=0,hz=rocket?110:95,cut=rocket?900:700;
+                double noise=rocket?.95:.72,bass=rocket?.9:.65;
+                double df=Math.Pow(32/hz,1/(.8*SampleRate)),dc=Math.Pow(45/cut,1/((rocket?1.4:.85)*SampleRate));
+                double dn=Math.Pow(.001/noise,1/((rocket?1.5:.95)*SampleRate)),db=Math.Pow(.001/bass,1/(.9*SampleRate));
+                for(int i=first;i<samples.Length && i-first<1.6*SampleRate;i++)
+                {
+                    double white=random.NextDouble()*2-1;
+                    low+=(white-low)*(6.283185*cut/SampleRate);
+                    phase+=6.283185*hz/SampleRate;
+                    samples[i]+=(float)(.73*(noise*low+bass*Math.Sin(phase))+(hit==1?.16*white*noise*noise:0));
+                    hz=Math.Max(32,hz*df);cut=Math.Max(45,cut*dc);noise*=dn;bass*=db;
+                }
+            }
+            if (rocket)
+            {
+                double lp=0,cut=320,g=.0001;
+                double dc=Math.Pow(2600.0/320,1/(1.3*SampleRate)),rise=Math.Pow(4000,1/(.6*SampleRate)),fade=Math.Pow(.0025,1.0/SampleRate);
+                for(int i=0;i<1.65*SampleRate;i++)
+                {
+                    lp+=(random.NextDouble()*2-1-lp)*(6.283185*cut/SampleRate);
+                    samples[(int)(.96*SampleRate)+i]+=(float)(lp*g);
+                    g*=i<.6*SampleRate?rise:fade;
+                    cut=Math.Min(2600,cut*dc);
+                }
+            }
+        }
+        for(int i=0;i<samples.Length;i++) samples[i]=Mathf.Clamp(samples[i],-.95f,.95f);
+        return MakeClip(key,samples);
     }
 
     /// <summary>同花顺：金色琶音上行 + 轻噪声。</summary>
@@ -757,7 +826,7 @@ public class GuandanSound : MonoBehaviour
     public void Straight() { Play("straight"); }
 
     /// <summary>钢板：金属铿锵 + 敲击低音。</summary>
-    public void Steel() { Play("steel"); Play("steel_knock"); }
+    public void Steel() { Play("fx_plate"); }
 
     /// <summary>三连对：三声节奏点亮。</summary>
     public void PairSeq() { Play("pair_seq"); }
@@ -905,6 +974,8 @@ public class GuandanSound : MonoBehaviour
         AudioClip clip = null;
         switch (clipName)
         {
+            case "fx_plate": case "fx_blast": case "fx_rocket":
+                clip = ImpactSound(clipName); break;
             case "click":
                 clip = Tone(clipName, new[] { new[] { 880.0, 0.05 } }, 0.25, "sine"); break;
             case "error":

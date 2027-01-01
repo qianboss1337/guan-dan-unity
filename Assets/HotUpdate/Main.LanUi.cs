@@ -8,7 +8,7 @@
 //    建房/加入后是围桌椭圆桌 + 上下左右四
 //    座位卡（对家上/右家右/左家左/房主下，主机坐标）、4 空座
 //    虚线卡、房主每座「+ AI」/「移除」、真人准备、满 4 座才能
-//    开始、联机自测、状态/错误一行。等待中关大厅 = 离开房间。
+//    开始、状态/错误一行。等待中关大厅 = 离开房间。
 //  · 局域网房主权威 / 在线服务器权威（所有人 guest 快照驱动）：
 //    本文件实现 IGuandanNetGame 全部回调（NetHostStart /
 //    NetRemotePlay / NetRemotePass / NetSetTrustee / 断线重连 /
@@ -97,6 +97,7 @@ public partial class Main : IGuandanNetGame
     private readonly HashSet<int> lanAlarmSeats = new HashSet<int>();
     private bool netSelftestFast;
     private bool lanSettlementShown;
+    private bool? guestResultWin; // null=结果未到，不播胜负音
     private bool lanSettlementPending; // 设置/规则盖住时先挂起结算面板
     private bool lanGreetPending;      // 本局首回合招呼语音未播
     private int lanTurnSeq;
@@ -1793,13 +1794,9 @@ public partial class Main : IGuandanNetGame
         float by = py + ph - 72f + 22f;
         if (lan.State == "idle")
         {
-            NavyBtn(overlayLayer, "创建房间", cx - 125f, by,
+            NavyBtn(overlayLayer, "创建房间", cx, by,
                 210f, 44f, true, 16,
                 () => LanActivate("lan_create"));
-            if (!lan.SelftestRunning)
-                NavyBtn(overlayLayer, "联机自测", cx + 125f, by,
-                    210f, 44f, false, 16,
-                    () => LanActivate("lan_selftest"));
         }
         else if ((lan.State == "hosting" || LanIsRoomHost())
             && !lan.InGame)
@@ -1986,12 +1983,14 @@ public partial class Main : IGuandanNetGame
         Color accent = esport ? Neon : Gold;
         Color ink = new Color(0.14f, 0.11f, 0.02f);
         Color subBlue = new Color(0.73f, 0.79f, 0.89f);
-        Color inputBg = new Color(0.04f, 0.09f, 0.20f, 0.92f);
+        Color inputBg = btnStyle=="esport" ? new Color(.04f,.09f,.20f,.92f) : new Color(.01f,.09f,.07f,.94f);
 
         GradPanel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0.03f, 0.07f, 0.16f), new Color(0.05f, 0.13f, 0.28f),
+            btnStyle=="esport" ? new Color(.03f,.07f,.16f) : new Color(.014f,.09f,.08f),
+            btnStyle=="esport" ? new Color(.05f,.13f,.28f) : new Color(.02f,.25f,.19f),
             0f);
-        LanEllipse(150f, 45f, 260f, 260f, WithA(accent, 0.10f));
+        Panel(overlayLayer,377f,253f,1.5f,310f,WithA(accent,.35f),false);
+        LanEllipse(150f, 45f, 260f, 260f, WithA(accent, 0.05f));
         LanEllipse(875f, 400f, 340f, 340f, WithA(accent, 0.08f));
         LanEllipse(800f, 40f, 180f, 180f, WithA(accent, 0.07f));
         var starRng = new System.Random(7);
@@ -2090,11 +2089,10 @@ public partial class Main : IGuandanNetGame
             {
                 string selfLabel = lan.SelftestLines.Count > 0
                     ? lan.SelftestLines[lan.SelftestLines.Count - 1]
-                    : "联机自测";
+                    : "开房后可复制邀请链接";
                 float selfW = Mathf.Min(300f,
                     MeasureText(selfLabel, 12.5f) + 16f);
-                lanDynNoteBtn = LanTextBtn(leftCx, noteCy, selfW, 26f,
-                    () => LanActivate("lan_selftest")).gameObject;
+                lanDynNoteBtn = null;
                 lanDynNoteLabel = Label(overlayLayer, selfLabel, 12.5f,
                     WithA(subBlue, 0.65f), leftCx, noteCy, selfW, 18);
                 lanDynNoteLabel.horizontalOverflow =
@@ -2363,7 +2361,7 @@ public partial class Main : IGuandanNetGame
             lanPwdLayerSig = LanPwdSig();
             bool esport = btnStyle == "esport";
             Color accent = esport ? Neon : Gold;
-            Color inputBg = new Color(0.04f, 0.09f, 0.20f, 0.92f);
+            Color inputBg = btnStyle=="esport" ? new Color(.04f,.09f,.20f,.92f) : new Color(.01f,.09f,.07f,.94f);
             Transform keepLayer = overlayLayer;
             overlayLayer = lanPwdLayer.transform;
             try
@@ -2476,9 +2474,9 @@ public partial class Main : IGuandanNetGame
                     note = lan.SelftestLines.Count > 0
                         ? lan.SelftestLines[
                             lan.SelftestLines.Count - 1]
-                        : "联机自测";
+                        : "开房后可复制邀请链接";
                     col = WithA(subBlue, 0.65f);
-                    selfBtn = true;
+
                 }
                 else
                 {
@@ -2758,7 +2756,7 @@ public partial class Main : IGuandanNetGame
         if (state != "home" || overlay != "") return;
         lanEntryTimer -= dt;
         if (lanEntryTimer > 0f) return;
-        if (HomePointerEdge() || dt > 0.0125f)
+        if (HomePointerEdge() || dt > 0.05f)
         {
             lanEntryTimer = 0.05f;
             return;
@@ -3958,7 +3956,8 @@ public partial class Main : IGuandanNetGame
         Color subBlue = new Color(0.73f, 0.79f, 0.89f);
         Color goldBtn = new Color(0.83f, 0.68f, 0.22f);
         GradPanel(overlayLayer, W / 2f, H / 2f, W, H,
-            new Color(0.03f, 0.07f, 0.16f), new Color(0.05f, 0.13f, 0.28f),
+            btnStyle=="esport" ? new Color(.03f,.07f,.16f) : new Color(.014f,.09f,.08f),
+            btnStyle=="esport" ? new Color(.05f,.13f,.28f) : new Color(.02f,.25f,.19f),
             0f);
         var starRng = new System.Random(3);
         for (int i = 0; i < 70; i++)
@@ -4995,9 +4994,6 @@ public partial class Main : IGuandanNetGame
                 {
                     lan.LeaveRoom(); // 客人离开 -> NetRoomEnded 回首页
                 }
-                break;
-            case "lan_selftest":
-                lan.RunSelfTest();
                 break;
             case "lan_ai_add":
                 lan.HostAddAi(seat);
@@ -6278,14 +6274,15 @@ public partial class Main : IGuandanNetGame
             // Bomb() 内部已带一次震动，这里不要再补 Haptic，
             // 否则客人炸弹震两下
             if (info.Type == "bomb" || info.Type == "jokerBomb")
-                lanSound.Bomb(count);
+                lanSound.Bomb(count, info.Type == "jokerBomb");
+            else if (info.Type == "trioSeq") lanSound.Steel();
             return;
         }
         switch (info.Type)
         {
             case "bomb":
             case "jokerBomb":
-                lanSound.Bomb(count);
+                lanSound.Bomb(count, info.Type == "jokerBomb");
                 break;
             case "sflush": lanSound.Sflush(); break;
             case "straight": lanSound.Straight(); break;
@@ -6494,7 +6491,7 @@ public partial class Main : IGuandanNetGame
         LanSyncSound();
         if (lanSound != null)
         {
-            if (winTeam == 0) lanSound.Win();
+            if ((matchOver ? matchWinner : winTeam) == 0) lanSound.Win();
             else lanSound.Lose();
         }
         if (partnerRank == 2)
@@ -7085,8 +7082,14 @@ public partial class Main : IGuandanNetGame
                 {
                     // 客人只出牌声+炸弹声，震动由 Bomb() 内部带一次
                     LanPlayComboSound(info, cs.Count, true);
-                    string fx = FxWord(info, cs.Count);
-                    if (fx != "") ShowFx(fx);
+                    int actor = GuandanJson.GetInt(ev, "seat", -1);
+                    if (actor >= 0 && actor < 4)
+                        ShowFx(info, cs, (actor-r+4)%4);
+                    else
+                    {
+                        string fx = FxWord(info, cs.Count);
+                        if (fx != "") ShowFx(fx);
+                    }
                 }
             }
             else
@@ -7118,6 +7121,15 @@ public partial class Main : IGuandanNetGame
         if (snapPhase == "settlement" && settleDict != null
             && !lanSettlementShown)
         {
+            if (!lanSettlementPending)
+            {
+                LanSyncSound();
+                if (lanSound != null && guestResultWin.HasValue)
+                {
+                    if (guestResultWin.Value) lanSound.Win();
+                    else lanSound.Lose();
+                }
+            }
             if (overlay == "settings" || overlay == "rules"
                 || overlay == "lanReturn"
                 || (overlay == "lan" && lanLobbyPinnedInGame))
@@ -7127,11 +7139,11 @@ public partial class Main : IGuandanNetGame
             }
             else
             {
-                // 先播获胜动画，面板 2.6s 后弹（与单机/房主一致）
+                // 先播获胜动画，面板 1.55s 后弹（与单机/房主一致）
                 settlementFxStarted = true;
                 ShowSettlementFx();
                 phase = "settling";
-                settleDelay = 2.60f;
+                settleDelay = 1.55f;
                 lanSettlementShown = true;
                 RefreshTable();
             }
@@ -7195,6 +7207,7 @@ public partial class Main : IGuandanNetGame
     {
         if (info == null || r < 0 || r > 3) return;
         bool win = GuandanJson.GetInt(info, "winTeam", 0) == r % 2;
+        guestResultWin = win;
         string[] rankNames = { "头游", "二游", "三游", "末游" };
         string rankLine = "";
         var fin = LanParseIntList(LanSnapGet(info, "finished"));
@@ -7211,6 +7224,7 @@ public partial class Main : IGuandanNetGame
         int bombN = Mathf.Clamp(
             GuandanJson.GetInt(info, "bombCount", 0), 0, 20);
         int mult = Mathf.Min(32, (int)Mathf.Pow(2f, bombN));
+        fxLevelNote = "";
         if (GuandanJson.GetBool(info, "matchWin", false))
         {
             var cfg = RoomCfg;
@@ -7219,16 +7233,18 @@ public partial class Main : IGuandanNetGame
                 teamLevelIdx[1], win ? 0 : 1);
             int winner = GuandanJson.GetInt(info, "matchWinner", -1);
             bool wonMatch = winner < 0 ? fallback == 0 : winner == r % 2;
+            guestResultWin = wonMatch;
             settlementTitle = "★ " + (wonMatch ? "我方" : "对方") + " 赢下整场！";
             settlementText = GuandanEngine.MatchReason(cfg.RuleMode, cfg.PassTarget,
                 cfg.Rounds, cfg.Minutes, teamLevelIdx[0] == teamLevelIdx[1])
-                + "点击下一局重新从打 2 开始。";
+                + RestartHint();
         }
         else
         {
             settlementTitle = win ? "我方获胜" : "对方获胜";
             int up = Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3);
             int next = Mathf.Clamp(GuandanJson.GetInt(info, "roundLevelAfter", 2), 2, 14);
+            if (mode != "quick") fxLevelNote = LanUpgradeText(up,next) + " · 下一局打 " + GuandanEngine.RankText(next);
             settlementText = (win ? "我方" : "对方") + "头游，队友第 "
                 + Mathf.Clamp(GuandanJson.GetInt(info, "partnerRank", 4), 1, 4)
                 + " 名，" + LanUpgradeText(up, next) + "。下一局打 "
@@ -7562,23 +7578,34 @@ public partial class Main : IGuandanNetGame
     // Fx 预热：真 ShowFx 一遍（炸弹火花池建满 44）再
     // 同帧拆根藏火花池，状态恢复；对局特效进行中跳过。
     // fxLayer 在牌桌层下、启动/首页牌桌未激活，不露画面。
-    private void WarmFxBuild()
+    private static readonly string[] launchEffects = {
+        "四张炸弹","同花顺","天王炸","顺子","三连对","钢板","我方获胜","对方获胜"
+    };
+    private int readyEffects;
+    private void WarmFxBuild(string title)
     {
-        if (fxT >= 0f || fxRoot != null) return;
+        // 跳过/失败也计数，readyEffects 必须能满
+        if (fxT >= 0f || fxRoot != null || demoRoot != null)
+        {
+            readyEffects++;
+            return;
+        }
         string keepKind = fxKind, keepSuit = fxSuit;
         int keepCount = fxCount;
         Vector2 keepOrigin = fxOrigin;
         try
         {
-            ShowFx("四张炸弹");
-            // 结算粒子最多（金币彩带星星约120），同帧预建满池，
-            // 首局结算不再新建几十个图元卡帧
-            fxKind = "settlement";
-            fxOrigin = new Vector2(W / 2f, SafeH * 0.40f);
-            BuildFx("我方获胜");
+            if (title == "我方获胜" || title == "对方获胜")
+            {
+                fxKind = "settlement";
+                fxOrigin = new Vector2(W / 2f, SafeH * 0.40f);
+                BuildFx(title);
+            }
+            else ShowFx(title);
         }
         finally
         {
+            readyEffects++;
             fxT = -1f;
             ClearFxParts();
             if (fxRoot != null)
@@ -7591,8 +7618,7 @@ public partial class Main : IGuandanNetGame
                 fxSparkRoot.SetActive(false);
             fxGroup = null;
             fxSparkGroup = null;
-            fxLabel = null;
-            fxShadowLabel = null;
+            fxHeadline = null;
             fxKind = keepKind;
             fxSuit = keepSuit;
             fxCount = keepCount;
@@ -7709,7 +7735,7 @@ public partial class Main : IGuandanNetGame
         WarmBuild(() =>
         {
             float by = SafeH / 2f;
-            string[] labels = { "创建房间", "联机自测",
+            string[] labels = { "创建房间",
                 "开始游戏", "开始游戏（还差 3 座）", "解散房间",
                 "观战中，等房主开始", "离开房间", "准备",
                 "取消准备", "邀请观战", "邀请观战·开",
@@ -7770,8 +7796,18 @@ public partial class Main : IGuandanNetGame
         PrewarmGoldParticlePool(60);
         WarmUpdateDeviceIdentity();
         yield return null;
-        WarmFxBuild();
-        yield return null;
+        // Grow the image pool in capped batches before warming the actual settlement animation.
+        int target = Mathf.RoundToInt(220f * ParticleScale());
+        while (fxSparkPool.Count < target && !launchDone && fxT<0f)
+        {
+            PrewarmFxSparksBatch(target);
+            yield return null;
+        }
+        foreach (string title in launchEffects)
+        {
+            WarmFxBuild(title);
+            yield return null;
+        }
         WarmBubbleBuild();
         yield return null;
         WarmToastBuild();

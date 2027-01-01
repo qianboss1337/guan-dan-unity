@@ -1739,6 +1739,10 @@ public class GuandanLan : MonoBehaviour
     {
         string ip = ServerConfig.HttpIpBase() + path;
         string dom = ServerConfig.HttpsDomainBase() + path;
+#if UNITY_EDITOR
+        if (ip.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
+            return new[] { dom };
+#endif
         return ServerConfig.IpCleartextAllowed
             ? new[] { ip, dom } : new[] { dom, ip };
     }

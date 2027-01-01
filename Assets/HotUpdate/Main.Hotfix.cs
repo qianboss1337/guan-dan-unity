@@ -50,7 +50,12 @@ public partial class Main
     // 三端全开（2026-12-21 Hayden 定安卓/网页也接热
     // 更新）：WebGL 走 HybridCLR 真 DLL 热更，落盘后
     // syncfs 同步 IndexedDB，刷新页面下次启动生效。
+#if UNITY_EDITOR
+    // Play Mode runs the local source. Do not mix it with remote hotfix assets.
+    public static readonly bool HotfixEnabled = false;
+#else
     public const bool HotfixEnabled = true;
+#endif
     // 本 DLL 的热更版本号（每次发热更 +1，与清单 version
     // 一致；整包时 Boot.BuiltinHotfixVersion 同步改，
     // BuildGate 构建期断言两者相等，不等停构建）。
@@ -61,7 +66,7 @@ public partial class Main
     // 拒收=冻结旧版热更靠整包升级，旧安卓误拉 iOS
     // 清单也因 appVersion 不符拒收不再中毒（详见
     // Boot.BuiltinHotfixVersion 注释）。
-    public const int HotfixCodeVersion = 50;
+    public const int HotfixCodeVersion = 51;
     // 本平台清单文件名（服务器侧分平台，本地落盘统一
     // manifest.json）
 #if UNITY_ANDROID

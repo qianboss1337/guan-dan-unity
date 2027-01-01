@@ -274,8 +274,8 @@ public partial class Main
     // 渐变 / 电竞 EsportCore），只把芯 alpha 从 0.96~0.97 降到
     // GlassCoreAlpha；边框走描边环（中心透明），不能垫实心边框
     // 图，否则边色透过半透明芯把整框染成边色。
-    private const float GlassDimAlpha = 0.25f;  // 框外遮罩（原 0.62）
-    private const float GlassCoreAlpha = 0.40f; // 玻璃芯
+    private const float GlassDimAlpha = 0.43f;  // 框外遮罩（原 0.62）
+    private const float GlassCoreAlpha = 0.78f; // 玻璃芯
     // 四页弹窗统一过渡（设置/规则/日志/许可）：开 0.34s、
     // 关 0.18s 只淡出不缩放+低 alpha 截尾（Hayden 2026-
     // 12-21 拍板 B+C：日志证实残影主因是透明玻璃全屏
@@ -284,8 +284,8 @@ public partial class Main
     // 开/关中途反向不跳变。
     // 原开从 t=0.35 起跳、关把 t 压到 0.22，alpha 当帧
     // 0.56/0.35 跳变是过渡生硬主因。
-    private const float OverlayOpenDur = 0.34f;
-    private const float OverlayCloseDur = 0.18f;
+    private const float OverlayOpenDur = 0.22f;
+    private const float OverlayCloseDur = 0.16f;
     // 截尾点：t 降到此值（alpha≈0.086）直接收尾隐藏，
     // 不再呈现低 alpha 淡轮廓尾巴
     private const float OverlayCloseCutT = 0.18f;
@@ -548,11 +548,7 @@ public partial class Main
             if (Input.GetMouseButtonDown(0))
                 AotNative.ResumeLaunchVideo();
             launchT += dt;
-            // CG 门期间预建照常分帧跑（Hayden：进入游戏
-            // 前全部初始化好）：四页浮层等全建好藏着，
-            // 没建齐开始游戏不显示，上限 LaunchSeconds
-            // +6 秒（同原启动动画超时口径），超时未建齐
-            // 的转首页空闲续建，不无限卡启动
+            // 核心资源优先，非核心页面可在首页续建。
             LaunchPrebuildTick();
             if (gateEntered && GatePrebuildReady())
             {
@@ -833,9 +829,32 @@ public partial class Main
     public bool LaunchDone { get { return launchDone; } }
     public bool LaunchActive { get { return extrasInited && !launchDone; } }
 
+    private int readyTextures;
+    private Image localTrack, localFill;
+    private bool CoreReady()
+    {
+        return prewarmStep > PrewarmLastStep && LaunchWarmPrebuildDone()
+            && readyTextures == preloadNames.Length && readyEffects == launchEffects.Length
+            && lanSound != null && (!lanSound.SfxOn || lanSound.CoreSoundsReady >= GuandanSound.CoreSoundCount);
+    }
+
+    private int CorePercent()
+    {
+        int total = PrewarmLastStep + 1 + preloadNames.Length + launchEffects.Length
+            + GuandanSound.CoreSoundCount + 1;
+        int done = Mathf.Min(prewarmStep, PrewarmLastStep + 1) + readyTextures
+            + readyEffects + (lanSound == null ? 0 : !lanSound.SfxOn ? GuandanSound.CoreSoundCount : lanSound.CoreSoundsReady)
+            + (launchWarmDone ? 1 : 0);
+        int pct = Mathf.Clamp(done * 100 / total, 0, 100);
+        return LaunchPrebuildAllDone() ? pct : Mathf.Min(pct, 99);
+    }
+
     private bool GatePrebuildReady()
     {
-        return LaunchPrebuildAllDone()
+        // Hayden 口径：进入游戏之前全部初始化好才放行，
+        // 核心资源+四页/入口页预建全齐才显开始游戏；
+        // 超时上限仍保留，防异常无限卡启动
+        return (CoreReady() && LaunchPrebuildAllDone())
             || launchT >= LaunchSeconds + 6f;
     }
 
@@ -1020,6 +1039,10 @@ public partial class Main
             "正在检查更新…", 19, Cream, W / 2f,
             SafeH - 96f, 460, 26));
 
+        localTrack = Panel(extrasLaunchLayer,W/2f,SafeH-66f,300f,10f,
+            new Color(0f,0f,0f,.55f),true,false,5f);
+        localFill = Panel(extrasLaunchLayer,W/2f-148f,SafeH-66f,4f,6f,Gold,true,false,3f);
+
         // 国风金边透明弹窗（预览居中偏下）：半透明深芯+
         // 金描边环+内细线+四角金点，内容按状态切换
         float dlgCy = SafeH * 0.55f;
@@ -1116,7 +1139,7 @@ public partial class Main
     {
         if (gateStatusLabel == null) return;
         bool prebuildReady = GatePrebuildReady();
-        int pct = Mathf.RoundToInt(gateFrac * 100f);
+        int pct = gateState == 4 ? CorePercent() : Mathf.RoundToInt(gateFrac * 100f);
         int sig = gateState * 1000 + pct * 2
             + (prebuildReady ? 1 : 0);
         if (sig == gateVisualSig) return;
@@ -1180,13 +1203,21 @@ public partial class Main
         SetActiveIfChanged(gateStartBtn,
             gateState == 4 && prebuildReady);
 
+        bool local = gateState == 4 && !prebuildReady;
+        SetActiveIfChanged(localTrack.gameObject, local);
+        SetActiveIfChanged(localFill.gameObject, local && pct > 0);
+        if (local)
+        {
+            float width = 2.96f * pct;
+            SetRectAbs(localFill.rectTransform,W/2f-148f+width/2f,SafeH-66f,width,6f);
+        }
         bool status = gateState == 0
             || (gateState == 4 && !prebuildReady);
         SetActiveIfChanged(gateStatusLabel.gameObject, status);
         if (status)
         {
             string text = gateState == 0
-                ? "正在检查更新…" : "正在加载…";
+                ? "正在检查更新…" : "正在加载… " + pct + "%";
             if (gateStatusLabel.text != text)
                 gateStatusLabel.text = text;
         }
@@ -2301,6 +2332,14 @@ public partial class Main
     private IEnumerator UpdateRequestRoutine(int gen, int sourceIdx,
         string url)
     {
+#if UNITY_EDITOR
+        // Editor previews keep Unity's default HTTP policy. Retain source indices for HTTPS.
+        if (url.StartsWith("http:",StringComparison.OrdinalIgnoreCase))
+        {
+            if (gen==updateGen && --updatePendingSources==0) FinishUpdateRound(gen);
+            yield break;
+        }
+#endif
         string text = null;
         var req = UnityWebRequest.Get(url);
         updateActiveReqs.Add(req);
@@ -3984,6 +4023,14 @@ public partial class Main
     // 设置页检查更新行（高 52，照 Godot 设置页该行：玻璃行圆角 26、
     // 左侧图标圈 + 标题 16/副标题 11、右侧风格按钮 118×34）；
     // 网页版不显示。返回行高，调用方据此下移后续内容
+    private Button AboutRowButton(Transform parent, string title, float cx, float cy,
+        float rowWidth, bool prominent, Action click)
+    {
+        const float width = 144f, height = 38f, rightInset = 14f;
+        return ExtrasBtn(parent, title, cx + (rowWidth - width) / 2f - rightInset,
+            cy, width, height, prominent, 16, click);
+    }
+
     public float BuildUpdateSettingsRow(Transform parent, float cx,
         float cy, float w, out Action sync)
     {
@@ -4000,10 +4047,8 @@ public partial class Main
         var subLabel = LabelLeft(parent,
             UpdateSettingsSubtitle(), 11,
             WithA(Cream, 0.6f), left + 56f, cy + 12f);
-        var updBtn = ExtrasBtn(parent,
-            UpdateSettingsButtonText(),
-            cx + w / 2f - 14f - 59f, cy, 118f, 34f,
-            updateStatus == "newer", 14,
+        var updBtn = AboutRowButton(parent, UpdateSettingsButtonText(),
+            cx, cy, w, updateStatus == "newer",
             () => { ClickHaptic(); CheckUpdateManual(); });
         var btnLabel = updBtn != null
             ? updBtn.GetComponentInChildren<Text>() : null;
@@ -4452,7 +4497,7 @@ public partial class Main
             homeTopSigSafe == safeKey &&
             homeTopRoot.transform.parent == homeLayer)
         {
-            PlaceHomeTopBelowFloats();
+            KeepHomeTopVisible();
             return;
         }
         if (homeTopRoot != null)
@@ -4473,36 +4518,18 @@ public partial class Main
         // 首页根画布；层序仍由 SetAsLastSibling 保最上
         var root = homeTopRoot.transform;
         float logW = 54f + MeasureText("更新日志", 14f);
-        float licW = 54f + MeasureText("开源许可", 14f);
         float logCx = W - safeM - 14f - logW / 2f;
-        float licCx = logCx - logW / 2f - 10f - licW / 2f;
         float cy = 6f + 33f / 2f;
-        MakeHomeTopBtn(root, "开源许可", licCx, cy, licW,
-            () => OpenExtrasPage("licenses"));
         MakeHomeTopBtn(root, "更新日志", logCx, cy, logW,
             () => OpenExtrasPage("changelog"));
-        PlaceHomeTopBelowFloats();
+        KeepHomeTopVisible();
     }
 
-    // 右上钮降到漂浮牌之下（牌视觉顶层可拖，点按转发）；
-    // 无漂浮牌时置最上
-    private void PlaceHomeTopBelowFloats()
+    private void KeepHomeTopVisible()
     {
-        if (homeTopRoot == null ||
-            homeTopRoot.transform.parent != homeLayer) return;
-        int idx = homeLayer.childCount - 1;
-        bool hasFloat = false;
-        foreach (var rt in floatCards)
-            if (rt != null && rt.parent == homeLayer)
-            { idx = rt.GetSiblingIndex(); hasFloat = true; break; }
-        int topIdx = homeTopRoot.transform.GetSiblingIndex();
-        // 目标是第一张漂浮牌正下方：已在下方时 want=idx-1
-        // 且恒定。原写法拿 idx 当目标，topIdx 恒为 idx-1
-        // 永不相等，每帧把右上钮与第一张漂浮牌换位再换
-        // 回，层级逐帧标脏（回首页连串帧持续脏源）
-        int want = hasFloat && topIdx < idx ? idx - 1 : idx;
-        if (topIdx != want)
-            homeTopRoot.transform.SetSiblingIndex(want);
+        if(homeTopRoot==null || homeTopRoot.transform.parent!=homeLayer)return;
+        if(homeTopRoot.transform.GetSiblingIndex()!=homeLayer.childCount-1)
+            homeTopRoot.transform.SetAsLastSibling();
     }
 
     private void MakeHomeTopBtn(Transform root, string label, float cx,
@@ -5623,7 +5650,7 @@ public partial class Main
         PrewarmGlyphs(preSub.ToString(), 12f, fontOverlay);
         PrewarmGlyphs("开源许可◆", 24f, fontOverlay);
         PrewarmGlyphs("◆", 10f, fontOverlay);
-        PrewarmGlyphs("返回首页", 17f, fontOverlay);
+        PrewarmGlyphs("关闭", 17f, fontOverlay);
         yield return null; // 字形预热一块
         // 双风格预览定版：透明玻璃框（同更新三处透明度）+
         // 每节一卡（国风玉绿/电竞深蓝斜切），标题双风格，
@@ -5745,14 +5772,14 @@ public partial class Main
             pw - 80f, 20));
         yield return null; // 标题一块
 
-        float btnW = 108f + MeasureText("返回首页", 17f);
+        float btnW = 108f + MeasureText("关闭", 17f);
         chunk = OverlayChunk(root, groups, true, ExtrasAlphaNow());
         if (esport)
-            ExtrasBtn(chunk, "返回首页", pcx, py + ph - 39f,
+            ExtrasBtn(chunk, "关闭", pcx, py + ph - 39f,
                 btnW, 46f, true, 17f,
                 () => { ClickHaptic(); CloseExtrasPage(); });
         else
-            NavyBtn(chunk, "返回首页", pcx, py + ph - 39f,
+            NavyBtn(chunk, "关闭", pcx, py + ph - 39f,
                 btnW, 46f, true, 17f,
                 () => { ClickHaptic(); CloseExtrasPage(); });
     }
@@ -6146,7 +6173,7 @@ public partial class Main
 
     private float FloatCardWExtras()
     {
-        return Mathf.Min(64f, Mathf.Max(42f, SafeW * 0.075f));
+        return Mathf.Clamp(SafeW*.05f,38f,48f);
     }
 
     private static Vector2 AnchoredToPt(Vector2 ap)
@@ -6189,7 +6216,7 @@ public partial class Main
         for (int i = 0; i < floatCards.Count; i++)
         {
             floatKnown.Add(floatCards[i]);
-            float target = ExtrasRand(30f, 52f);
+            float target = ExtrasRand(18f, 32f);
             floatTarget.Add(target);
             floatVr.Add(ExtrasRand(-9f, 9f) * Mathf.Deg2Rad);
             floatWasDragging.Add(false);
@@ -6318,7 +6345,7 @@ public partial class Main
                         ExtrasRand(32f, 50f);
                 }
                 if (i < floatVel.Count) floatVel[i] = v;
-                floatTarget[i] = ExtrasRand(30f, 52f);
+                floatTarget[i] = ExtrasRand(18f, 32f);
             }
             // 射线常开：按钮优先改由 FloatCardDrag 的
             // ICanvasRaycastFilter 按点按落点穿透，不再整牌关射线
@@ -6479,6 +6506,15 @@ public partial class Main
                 continue; // 按住抓住：暂停漂移，松开继续飘
             Vector2 pos = posList[i];
             Vector2 vel = floatVel[i];
+            // Wider portrait protection when the tablet crop magnifies the left illustration.
+            float crop=artworkSize.y>H ? Mathf.Clamp01((artworkSize.y-H)/275f) : 0f;
+            var face=new Vector2((pos.x-150f-98f*crop)/(190f+68f*crop),(pos.y-132f)/(151f+36f*crop));
+            // Steer around the title instead of changing individual card opacity.
+            var titleDelta=pos-new Vector2(Mathf.Min(W*.735f,W-safeM-195f),87f);
+            if(Mathf.Abs(titleDelta.x)<182f && Mathf.Abs(titleDelta.y)<75f)
+                vel+=new Vector2(Mathf.Sign(titleDelta.x)*120f,155f)*dt;
+            if(face.sqrMagnitude<1f)
+                vel+=face.normalized*(1f-face.magnitude)*410f*dt;
 
             float turn = ExtrasRand(-1f, 1f) * 1.9f * dt;
             float cos = Mathf.Cos(turn);
@@ -6486,7 +6522,7 @@ public partial class Main
             vel = new Vector2(vel.x * cos - vel.y * sin,
                               vel.x * sin + vel.y * cos);
             if (rng.NextDouble() < dt * 0.22f)
-                floatTarget[i] = ExtrasRand(30f, 52f);
+                floatTarget[i] = ExtrasRand(18f, 32f);
             float speed = vel.magnitude;
             if (speed > 0.01f)
             {

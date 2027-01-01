@@ -1920,21 +1920,12 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
     private bool firstMarkSettled; // 首出入场完成：稳态不再每帧写变换
     private string fxLevelNote = "";
     private Graphic fxHeadline;
-    private Material fxLight;
-    private bool fxLightLoaded;
-    private Material LightMaterial()
-    {
-        if (!fxLightLoaded)
-        {
-            var shader = Resources.Load<Shader>("GuandanFXLight");
-            if (shader != null && shader.isSupported) fxLight = new Material(shader);
-            fxLightLoaded = true;
-        }
-        return fxLight;
-    }
+    // GuandanFXLight 加色混合 shader 已入仓库，下次整包
+    // 打进 Resources 后再接 LightMaterial；v51 热更整包里
+    // 没有该 shader，且 Material/Shader 是新增 AOT TypeRef
+    // 过不了门禁，先走默认混合（光感略打折不崩）。
     private void OnDestroy()
     {
-        if (fxLight != null) Destroy(fxLight);
         foreach (var sprite in fxTexCache.Values)
             if (sprite != null) { Destroy(sprite.texture); Destroy(sprite); }
         fxTexCache.Clear();
@@ -2689,7 +2680,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
 
     private void BuildPerformanceRows(Transform parent,float x,float width,float y,List<Action> syncs)
     {
-        Action refreshBoth = null;
+        var refreshBoth = new List<Action>();
         for (int row=0;row<2;row++)
         {
             bool quality=row==1;
@@ -2709,7 +2700,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     perfMode==0 ? "自动调节 · 30–60 帧" : "目标 "+Application.targetFrameRate+" 帧";
             };
             syncs.Add(refresh);
-            refreshBoth += refresh;
+            refreshBoth.Add(refresh);
             for(int i=0;i<items.Length;i++)
             {
                 int index=i;
@@ -2719,7 +2710,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                     else { perfMode=index; autoLow=false; ApplyFrameRate(); }
                     ClickHaptic();
                     SaveSettings();
-                    refreshBoth();
+                    foreach (var fn in refreshBoth) fn();
                 });
                 marks[i]=Panel(parent,cx,cy+20,w*.62f,3,AccentText(),true,false,1.5f).gameObject;
             }
@@ -9686,9 +9677,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
                 else fxSparkPool.Add(img);
             }
             bool rect = kind == "streak" || kind == "ribbon";
-            // Reset on every checkout: smoke and coins must not inherit additive blending.
-            img.material = kind == "flame" || kind == "glow" || kind == "streak"
-                ? LightMaterial() : null;
+            // v51 不设 material（见 LightMaterial 说明），
+            // 粒子池恒为默认混合，无残留加色状态。
             img.sprite = kind == "coin" ? FxTex("coin3") : rect ? RoundedSprite(3f)
                 : kind == "flame" ? FxTex("spr_fire")
                 : kind == "smoke" ? FxTex("spr_smoke")

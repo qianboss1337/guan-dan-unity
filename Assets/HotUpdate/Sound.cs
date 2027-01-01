@@ -1,7 +1,7 @@
 // 「一起来掼蛋」声音系统（Unity 版），逐项移植 Godot 版 sound.gd
 // （688 行，本身对照 iOS SoundManager.swift 合成参数与安卓 Sound.kt
 // 队列上限/震动）。画面、参数、时序与现版一致，只换引擎 API：
-//  · BGM：热更 BGM.mp3 优先（v48 编钟古琴 3 分钟）、包内 Resources 兜底，音量 0.40，循环；原生端进首页自动播，
+//  · BGM：只用热更 BGM.mp3（编钟古琴 3 分钟，旧曲已移除、无包内兜底），音量 0.40，循环；原生端进首页自动播，
 //    WebGL 等首次手势 StartBgm()（浏览器自动播放策略）；切后台暂停、
 //    回前台按开关恢复。
 //  · 合成音效：采样率 22050 单声道，attack/衰减/低通噪声参数与
@@ -200,31 +200,44 @@ public class GuandanSound : MonoBehaviour
 
     IEnumerator LoadBgm()
     {
-        // 热更 BGM.mp3 优先（v48 编钟古琴 3 分钟版随
-        // 热更下发）：原生读已校验落盘文件、网页拉同源
-        // URL；拉不到/解码失败才回退包内 Resources 旧曲，
-        // 不静默无声。WebGL 下 Resources 异步加载回来的
-        // clip 可能还没加载音频数据，直接 Play 无声且
-        // isPlaying 照常——显式 LoadAudioData 后再开播。
-        yield return LoadBgmFromHotfix();
+        // BGM 只用热更 BGM.mp3（编钟古琴 3 分钟版随热更
+        // 下发，旧曲与包内 Resources BGM 已移除，不再
+        // 双份、不回退旧曲）：原生读已校验落盘文件、网页
+        // 拉同源 URL。失败限次重试，放弃后看门狗 30 秒
+        // 再拉一轮（原生/网页都有看门狗，不永久无声）。
         while (_bgmClip == null && _bgmLoadAttempts < 5)
         {
             _bgmLoadAttempts++;
-            var req = Resources.LoadAsync<AudioClip>("BGM");
-            yield return req;
-            _bgmClip = req.asset as AudioClip;
-            if (_bgmClip == null && _bgmLoadAttempts >= 3)
-                _bgmClip = Resources.Load<AudioClip>("BGM");
+            yield return LoadBgmFromHotfix();
             if (_bgmClip == null)
             {
                 Main.RunLog(Main.LOG_AUDIO, "BGM 加载失败 第"
                     + _bgmLoadAttempts + "次");
-                yield return new WaitForSeconds(2f);
+                if (_bgmLoadAttempts < 5)
+                    yield return new WaitForSeconds(2f);
             }
         }
         if (_bgmClip != null)
         {
-            _bgmClip.LoadAudioData();
+            // 已 Loaded 的 clip 绝不再调 LoadAudioData：
+            // 压缩态 clip 会被打回 Loading 重新解码，此时
+            // Play 可能 isPlaying=true 却无声且不再自愈
+            // （v48 新 BGM 不播放的嫌疑点）。只有 Unloaded
+            // 才显式加载并等到 Loaded 再开播。
+            if (_bgmClip.loadState
+                == AudioDataLoadState.Unloaded)
+            {
+                _bgmClip.LoadAudioData();
+                float loadDeadline =
+                    Time.realtimeSinceStartup + 20f;
+                while (_bgmClip.loadState
+                        != AudioDataLoadState.Loaded
+                    && _bgmClip.loadState
+                        != AudioDataLoadState.Failed
+                    && Time.realtimeSinceStartup
+                        < loadDeadline)
+                    yield return null;
+            }
             Main.RunLog(Main.LOG_AUDIO, "BGM 加载成功 时长="
                 + _bgmClip.length.ToString("0.0") + "s 声道="
                 + _bgmClip.channels + " 采样率=" + _bgmClip.frequency
@@ -243,8 +256,8 @@ public class GuandanSound : MonoBehaviour
         }
     }
 
-    // 热更 BGM.mp3 兜底: 网页走同源/域名 URL 直拉
-    // (1.28MB 转 data URI 解码在 Chrome 实测卡死无
+    // 热更 BGM.mp3 加载: 网页走同源/域名 URL 直拉
+    // (4.3MB 转 data URI 解码在 Chrome 实测卡死无
     // 回调, 协程永久挂起不再重试, 2026-12-27 日志
     // 坐实; 语音小文件 data URI 没事), 原生走
     // 已校验落盘 file://。每源 20 秒超时+失败日志,
@@ -306,7 +319,7 @@ public class GuandanSound : MonoBehaviour
                     ulong bytes = req.downloadedBytes;
                     req.Abort();
                     Main.RunLog(Main.LOG_AUDIO,
-                        "BGM 兜底超时 clip=null length=0"
+                        "BGM 加载超时 clip=null length=0"
                         + " loadState=Unloaded"
                         + " downloadedBytes=" + bytes
                         + " " + url);
@@ -340,12 +353,12 @@ public class GuandanSound : MonoBehaviour
                     {
                         _bgmClip = clip;
                         Main.RunLog(Main.LOG_AUDIO,
-                            "BGM 走热更新文件兜底");
+                            "BGM 走热更新文件");
                         yield break;
                     }
                 }
                 Main.RunLog(Main.LOG_AUDIO,
-                    "BGM 兜底失败 " + req.result + " "
+                    "BGM 热更加载失败 " + req.result + " "
                     + req.error
                     + " clip=" + (clip == null
                         ? "null" : "nonnull")
@@ -415,8 +428,34 @@ public class GuandanSound : MonoBehaviour
         }
 #if UNITY_WEBGL && !UNITY_EDITOR
         WebglAudioWatchdog();
+#else
+        NativeBgmWatchdog();
 #endif
     }
+
+#if !UNITY_WEBGL || UNITY_EDITOR
+    // 原生 BGM 看门狗（1 秒一次）：加载放弃 30 秒后重拉；
+    // clip 已好、开关开、CG 门已放行、前台却没在播时补播。
+    // 旧版只有网页有看门狗，原生一旦加载/开播环节卡住
+    // 就永久无声。用户关 BGM（BgmOn=false）/后台/CG 门
+    // 期间不补播，MaybeStartBgm 内已有全部门禁。
+    void NativeBgmWatchdog()
+    {
+        if (Time.realtimeSinceStartup < _webglWatchdogAt) return;
+        _webglWatchdogAt = Time.realtimeSinceStartup + 1f;
+        if (_bgmClip == null && !_bgmLoadRequested
+            && Time.realtimeSinceStartup >= _bgmRetryAt)
+        {
+            _bgmLoadRequested = true;
+            _bgmLoadAttempts = 0;
+            StartCoroutine(LoadBgm());
+            return;
+        }
+        if (_bgmClip != null && _bgmPlayer != null
+            && !_bgmPlayer.isPlaying)
+            MaybeStartBgm();
+    }
+#endif
 
     // 预热一种音效：合成波形并同帧建好 3 源池，首次 Play 不再
     // 现建 GameObject/AudioSource（旧版池在首次 Play 时才建）。

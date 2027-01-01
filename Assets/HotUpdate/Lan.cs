@@ -540,7 +540,7 @@ public static class GuandanJson
 /// 拒绝镜像/GitHub 等第三方域名冒充服务器；port 只认
 /// 80/443/1024-65535）。且新地址须多源确认才生效：
 /// 同一轮查更新里至少两个独立源组（服务器/jsDelivr/
-/// statically/ghfast/raw）给出同一地址，或与上一轮待
+/// statically/gh-proxy/raw）给出同一地址，或与上一轮待
 /// 确认值一致（两轮确认），单个镜像被篡改改不动地址。
 /// </summary>
 public static class ServerConfig
@@ -674,7 +674,7 @@ public static class ServerConfig
         "objects.githubusercontent.com",
         "release-assets.githubusercontent.com",
         "cdn.jsdelivr.net", "fastly.jsdelivr.net",
-        "gcore.jsdelivr.net", "cdn.statically.io", "ghfast.top",
+        "gcore.jsdelivr.net", "cdn.statically.io", "gh-proxy.com",
     };
     public static bool IsValidDomain(string domain)
     {
@@ -3852,6 +3852,8 @@ public class GuandanLan : MonoBehaviour
             if (!ValidIntArray(sd, "finished", 0, 4, 0, 3, true))
                 return false;
             if (!ValidIntField(sd, "winTeam", 0, 1))
+                return false;
+            if (sd.ContainsKey("matchWinner") && !ValidIntField(sd, "matchWinner", 0, 1))
                 return false;
             if (!ValidIntField(sd, "partnerRank", 1, 4))
                 return false;

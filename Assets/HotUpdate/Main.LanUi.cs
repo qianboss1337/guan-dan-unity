@@ -1207,29 +1207,13 @@ public partial class Main : IGuandanNetGame
         lanRoundsPlayed++;
         var cfg = RoomCfg;
         if (netRole == "none") return res.MatchWin;
-        if (cfg.RuleMode == "rounds")
+        if (cfg.RuleMode == "rounds" || cfg.RuleMode == "time")
         {
-            if (lanRoundsPlayed < cfg.Rounds) return false;
-            int winner = teamLevelIdx[0] == teamLevelIdx[1]
-                ? res.WinTeam
-                : teamLevelIdx[0] > teamLevelIdx[1] ? 0 : 1;
-            note = cfg.Rounds + "局打满，"
-                + (winner == 0 ? "我方" : "对方")
-                + "级别更高，赢下整场。";
-            lanMatchEndNote = note;
-            return true;
-        }
-        if (cfg.RuleMode == "time")
-        {
-            float elapsed = lanMatchStartAt < 0 ? 0
-                : Time.realtimeSinceStartup - lanMatchStartAt;
-            if (elapsed < cfg.Minutes * 60f) return false;
-            int winner = teamLevelIdx[0] == teamLevelIdx[1]
-                ? res.WinTeam
-                : teamLevelIdx[0] > teamLevelIdx[1] ? 0 : 1;
-            note = cfg.Minutes + "分钟到时，"
-                + (winner == 0 ? "我方" : "对方")
-                + "级别更高，赢下整场。";
+            if (cfg.RuleMode == "rounds" && lanRoundsPlayed < cfg.Rounds) return false;
+            if (cfg.RuleMode == "time" && (lanMatchStartAt < 0
+                || Time.realtimeSinceStartup - lanMatchStartAt < cfg.Minutes * 60f)) return false;
+            note = GuandanEngine.MatchReason(cfg.RuleMode, cfg.PassTarget,
+                cfg.Rounds, cfg.Minutes, teamLevelIdx[0] == teamLevelIdx[1]);
             lanMatchEndNote = note;
             return true;
         }
@@ -1238,9 +1222,8 @@ public partial class Main : IGuandanNetGame
         int win = res.WinTeam;
         if (prevIdx[win] >= targetIdx && res.PartnerRank != 4)
         {
-            note = cfg.PassTarget == "flip"
-                ? "翻山成功，全场结束。"
-                : "过" + cfg.PassTarget + "成功，全场结束。";
+            note = GuandanEngine.MatchReason(cfg.RuleMode, cfg.PassTarget,
+                cfg.Rounds, cfg.Minutes, false);
             lanMatchEndNote = note;
             return true;
         }
@@ -6474,7 +6457,7 @@ public partial class Main : IGuandanNetGame
     }
 
     // Settle 钩子：结算信息 + 结算语音 + 房主广播（照 main.gd _settle）
-    private void LanOnSettle()
+    private void LanOnSettle(int up, int matchWinner)
     {
         if (finished.Count != 4) return;
         // 不洗牌收牌堆收尾：已打出顺序 + 各家剩余手牌（座位
@@ -6494,7 +6477,6 @@ public partial class Main : IGuandanNetGame
         }
         int winTeam = finished[0] % 2;
         int partnerRank = finished.IndexOf((finished[0] + 2) % 4) + 1;
-        int up = partnerRank == 2 ? 3 : partnerRank == 3 ? 2 : 1;
         if (netRole == "host")
         {
             settlementInfo = new Dictionary<string, object>
@@ -6507,6 +6489,7 @@ public partial class Main : IGuandanNetGame
                 { "bombCount", bombCount },
                 { "roundLevelAfter", roundLevel },
             };
+            if (matchOver) settlementInfo["matchWinner"] = matchWinner;
         }
         LanSyncSound();
         if (lanSound != null)
@@ -7200,6 +7183,12 @@ public partial class Main : IGuandanNetGame
         return key;
     }
 
+    private static string LanUpgradeText(int up, int next)
+    {
+        if (up != 0) return "升 " + up + " 级";
+        return next == 2 ? "翻山失败，回到打 2" : "保级";
+    }
+
     // 客人结算文案（照 main.gd _guest_settlement_strings）
     private void LanGuestSettlementStrings(
         Dictionary<string, object> info, int r)
@@ -7224,21 +7213,26 @@ public partial class Main : IGuandanNetGame
         int mult = Mathf.Min(32, (int)Mathf.Pow(2f, bombN));
         if (GuandanJson.GetBool(info, "matchWin", false))
         {
-            settlementTitle = "★ " + (win ? "我方" : "对方") + " 赢下整场！";
-            settlementText = "打 A 成功，全场结束。点击下一局重新从打 2 开始。";
+            var cfg = RoomCfg;
+            // 旧房主没有 matchWinner。teamLevelIdx 已旋转到本地视角。
+            int fallback = GuandanEngine.MatchWinner(cfg.RuleMode, teamLevelIdx[0],
+                teamLevelIdx[1], win ? 0 : 1);
+            int winner = GuandanJson.GetInt(info, "matchWinner", -1);
+            bool wonMatch = winner < 0 ? fallback == 0 : winner == r % 2;
+            settlementTitle = "★ " + (wonMatch ? "我方" : "对方") + " 赢下整场！";
+            settlementText = GuandanEngine.MatchReason(cfg.RuleMode, cfg.PassTarget,
+                cfg.Rounds, cfg.Minutes, teamLevelIdx[0] == teamLevelIdx[1])
+                + "点击下一局重新从打 2 开始。";
         }
         else
         {
             settlementTitle = win ? "我方获胜" : "对方获胜";
+            int up = Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3);
+            int next = Mathf.Clamp(GuandanJson.GetInt(info, "roundLevelAfter", 2), 2, 14);
             settlementText = (win ? "我方" : "对方") + "头游，队友第 "
-                + Mathf.Clamp(
-                    GuandanJson.GetInt(info, "partnerRank", 4), 1, 4)
-                + " 名，升 "
-                + Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3)
-                + " 级。下一局打 "
-                + GuandanEngine.RankText(Mathf.Clamp(
-                    GuandanJson.GetInt(info, "roundLevelAfter", 2),
-                    2, 14)) + "。";
+                + Mathf.Clamp(GuandanJson.GetInt(info, "partnerRank", 4), 1, 4)
+                + " 名，" + LanUpgradeText(up, next) + "。下一局打 "
+                + GuandanEngine.RankText(next) + "。";
         }
         settlementText += " 本局倍数 ×" + mult + "（炸弹 " + bombN
             + " 个）。\n" + rankLine;
@@ -7250,9 +7244,12 @@ public partial class Main : IGuandanNetGame
             settlementText = "快速开始结果："
                 + (win ? "我方获胜" : "对方获胜")
                 + " · 头游 " + names[(fin[0] - r + 4) % 4]
-                + " · " + (win ? "我方" : "对方") + "升 "
-                + Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3)
-                + " 级。快速开始到此结束，点下面按钮回首页看结果。\n"
+                + " · " + (win ? "我方" : "对方")
+                + (Mathf.Clamp(GuandanJson.GetInt(info, "up", 0), 0, 3) == 0
+                    ? "保级"
+                    : "升 " + Mathf.Clamp(
+                        GuandanJson.GetInt(info, "up", 0), 0, 3) + " 级")
+                + "。快速开始到此结束，点下面按钮回首页看结果。\n"
                 + rankLine;
         }
         broadcast = settlementTitle;

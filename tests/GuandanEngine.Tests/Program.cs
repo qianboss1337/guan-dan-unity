@@ -59,6 +59,19 @@ static class Program
         BeatTable();
         Tribute();
         Settle();
+        foreach (string mode in new[] { "time", "rounds" })
+        {
+            Eq(mode + " 末局输但整场赢", GuandanEngine.MatchWinner(mode, 10, 3, 1), 0);
+            Eq(mode + " 交换视角", GuandanEngine.MatchWinner(mode, 3, 10, 0), 1);
+            Eq(mode + " 同级末局决胜", GuandanEngine.MatchWinner(mode, 3, 3, 1), 1);
+            string reason = GuandanEngine.MatchReason(mode, "A", 3, 30, true);
+            Check(mode + " 结束原因", reason.Contains("同级") &&
+                reason.Contains(mode == "time" ? "30分钟" : "3局"));
+        }
+        Eq("过关按本局胜方", GuandanEngine.MatchWinner("pass", 6, 9, 0), 0);
+        foreach (string target in new[] { "8", "10", "A", "flip" })
+            Check("结束文案 " + target, GuandanEngine.MatchReason("pass", target, 3, 30, false)
+                .Contains(target == "flip" ? "翻山" : "过" + target));
         AiBlockSingle();
         AiBlockSameType();
         FeedPartnerSmallest();

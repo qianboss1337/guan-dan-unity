@@ -196,6 +196,22 @@ public class CheckRoundEndResult
 
 public static class GuandanEngine
 {
+    // 队伍编号与等级数组须使用同一视角。限时、定局同级时由末局决胜。
+    public static int MatchWinner(string mode, int first, int second, int roundWinner)
+    {
+        if ((mode == "rounds" || mode == "time") && first != second)
+            return first > second ? 0 : 1;
+        return roundWinner;
+    }
+
+    public static string MatchReason(string mode, string target, int rounds, int minutes, bool tied)
+    {
+        if (mode == "rounds" || mode == "time")
+            return (mode == "rounds" ? rounds + "局打满" : minutes + "分钟到时")
+                + (tied ? "，双方同级，末局胜方获胜。" : "，级别较高的一方获胜。");
+        return target == "flip" ? "翻山成功，全场结束。" : "过" + target + "成功，全场结束。";
+    }
+
     public static readonly int[] Levels = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
     // suit 0♠ 1♥ 2♣ 3♦，与 Swift/Godot 一致
     public static readonly string[] Suits = { "♠", "♥", "♣", "♦" };

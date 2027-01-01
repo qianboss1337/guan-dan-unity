@@ -1577,7 +1577,7 @@ public partial class Main
     // 2026-12-15 朋友 V1.1 手动检查一直「检查中」：旧版两源串
     // 行、各 15 秒超时、全失败再重试 3 轮，最坏要等近 3 分钟，
     // 且 raw.githubusercontent 国内常连不上。现改为多源并行
-    // （服务器 + jsDelivr 三个 CDN 节点 + statically + ghfast 国内镜像
+    // （服务器 + jsDelivr 三个 CDN 节点 + statically + gh-proxy 国内镜像
     // + raw 兜底，均已实测返回当前 version-unity.json）、每源
     // 6 秒硬超时（到点主动 Abort，不只靠 req.timeout，防 DNS
     // 挂死）。V1.6 提速：IP 源排第一（域名国内直连被拦时不
@@ -1612,7 +1612,7 @@ public partial class Main
         "https://fastly.jsdelivr.net/gh/qianboss1337/guan-dan-unity@main/version-unity.json",
         "https://gcore.jsdelivr.net/gh/qianboss1337/guan-dan-unity@main/version-unity.json",
         "https://cdn.statically.io/gh/qianboss1337/guan-dan-unity/main/version-unity.json",
-        "https://ghfast.top/https://raw.githubusercontent.com/qianboss1337/guan-dan-unity/main/version-unity.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/qianboss1337/guan-dan-unity/main/version-unity.json",
         "https://raw.githubusercontent.com/qianboss1337/guan-dan-unity/main/version-unity.json",
     };
     private static string[] BuildUpdateSources()
@@ -1642,7 +1642,7 @@ public partial class Main
         if (sourceIdx < UpdateServerSourceCount) return "server";
         if (sourceIdx <= 4) return "jsdelivr";
         if (sourceIdx == 5) return "statically";
-        if (sourceIdx == 6) return "ghfast";
+        if (sourceIdx == 6) return "gh-proxy";
         return "raw";
     }
     // 下载/手动下载域名白名单（更新源下发的 apk/ipa/url 字段
@@ -1655,7 +1655,7 @@ public partial class Main
     //   objects.githubusercontent.com /
     //   release-assets.githubusercontent.com  GitHub 系
     //   cdn/fastly/gcore.jsdelivr.net、cdn.statically.io、
-    //   ghfast.top  现有镜像源域名
+    //   gh-proxy.com  现有镜像源域名
     // 协议只认 https；唯一例外当前服务器 IP 可 http（IP 直连
     // 无证书，安卓安装有签名校验兜底）。白名单动态扩展不
     // 放松包校验：apk/ipa 的 sha256 仍强制，缺失/不符拒下。
@@ -1669,7 +1669,7 @@ public partial class Main
         "fastly.jsdelivr.net",
         "gcore.jsdelivr.net",
         "cdn.statically.io",
-        "ghfast.top",
+        "gh-proxy.com",
     };
     private const long UpdatePkgMinBytes = 10L * 1024 * 1024;
     private const long UpdatePkgMaxBytes = 512L * 1024 * 1024;
@@ -2468,7 +2468,7 @@ public partial class Main
             || host == "gcore.jsdelivr.net"
             || host == "cdn.statically.io")
             pathOk = path.StartsWith("/gh/qianboss1337/");
-        else if (host == "ghfast.top")
+        else if (host == "gh-proxy.com")
             pathOk = path.StartsWith(
                     "/https://github.com/qianboss1337/")
                 || path.StartsWith(
@@ -2685,7 +2685,7 @@ public partial class Main
     // 被杀、重启后点下载更新接着下。下载前对各源并行发
     // 32KB 小范围 Range 请求测速（限时 3 秒，不下大文件），
     // 按耗时排序选最快；测速全失败按 IP>域名>下发直链>
-    // ghfast 原序兜底。源失败/卡死换源保留 .part 续传；
+    // gh-proxy 原序兜底。源失败/卡死换源保留 .part 续传；
     // 换源校验总大小一致（不一致的源排除）、同主机 ETag
     // 一致（跨主机 ETag 格式不同不比，靠总大小+最终
     // sha256/魔数校验），校验失败删包整包重下一次。不做
@@ -3129,7 +3129,7 @@ public partial class Main
             updateDownloading = true;
             RunLog(LOG_UPDATE, "开始下载 " + updateTag);
             // 源序（测速失败时兜底序）：IP > 域名 > 下发直链 >
-            // ghfast 镜像。所有源都带目标版本号，绝不用无版本号
+            // gh-proxy 镜像。所有源都带目标版本号，绝不用无版本号
             // 路径（服务器无版本号路径是旧版包，下到会装回旧版）。
             string ext = Application.platform ==
                 RuntimePlatform.Android ? ".apk" : ".ipa";
@@ -3159,7 +3159,7 @@ public partial class Main
                 sourceList.Add(primary);
             if (!string.IsNullOrEmpty(primary)
                 && primary.StartsWith("https://github.com/"))
-                sourceList.Add("https://ghfast.top/" + primary);
+                sourceList.Add("https://gh-proxy.com/" + primary);
 
             long metaTotal;
             string metaEtag, metaHost;

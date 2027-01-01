@@ -11962,6 +11962,8 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         roundLevel = res.RoundLevel;
         string matchNote;
         matchOver = LanApplyMatchRules(res, prevIdx, out matchNote);
+        int matchWinner = GuandanEngine.MatchWinner(RoomCfg.RuleMode,
+            teamLevelIdx[0], teamLevelIdx[1], res.WinTeam);
         string[] rankNames = { "头游", "二游", "三游", "末游" };
         string rankLine = "";
         for (int i = 0; i < 4; i++)
@@ -11973,10 +11975,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         string winName = res.WinTeam == 0 ? "我方" : "对方";
         if (matchOver)
         {
-            settlementTitle = matchNote != ""
-                && (RoomCfg.RuleMode == "rounds"
-                    || RoomCfg.RuleMode == "time")
-                ? "★ 整场结束" : "★ " + winName + " 赢下整场！";
+            settlementTitle = "★ " + (matchWinner == 0 ? "我方" : "对方") + " 赢下整场！";
             settlementText = (matchNote != "" ? matchNote
                 : "打 A 成功，全场结束。")
                 + "点击下一局重新从打 2 开始。";
@@ -11985,7 +11984,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         {
             settlementTitle = winName + "获胜";
             settlementText = winName + "头游，队友第 " + res.PartnerRank +
-                " 名，升 " + res.Up + " 级。下一局打 " +
+                " 名，" + LanUpgradeText(res.Up, roundLevel) + "。下一局打 " +
                 GuandanEngine.RankText(roundLevel) + "。"
                 + (matchNote != "" ? matchNote : "");
         }
@@ -11994,8 +11993,9 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         if (mode == "quick")
         {
             settlementText = "快速开始结果：" + winName + "获胜 · 头游 " +
-                names[finished[0]] + " · " + winName + "升 " + res.Up +
-                " 级。快速开始到此结束，点「再来一局」直接重开，或回到首页。\n" +
+                names[finished[0]] + " · " + winName
+                + (res.Up == 0 ? "保级" : "升 " + res.Up + " 级")
+                + "。快速开始到此结束，点「再来一局」直接重开，或回到首页。\n" +
                 rankLine;
         }
         broadcast = settlementTitle;
@@ -12004,7 +12004,7 @@ public partial class Main : MonoBehaviour, IGuandanNetGame
         settlementFxStarted = true;
         ShowSettlementFx();
         RefreshTable();
-        LanOnSettle();
+        LanOnSettle(res.Up, matchWinner);
     }
 
     // ------------------------------------------------------------ 提示/花色/理牌/托管

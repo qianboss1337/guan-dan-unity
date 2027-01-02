@@ -1989,7 +1989,6 @@ public partial class Main : IGuandanNetGame
             btnStyle=="esport" ? new Color(.03f,.07f,.16f) : new Color(.014f,.09f,.08f),
             btnStyle=="esport" ? new Color(.05f,.13f,.28f) : new Color(.02f,.25f,.19f),
             0f);
-        Panel(overlayLayer,377f,253f,1.5f,310f,WithA(accent,.35f),false);
         LanEllipse(150f, 45f, 260f, 260f, WithA(accent, 0.05f));
         LanEllipse(875f, 400f, 340f, 340f, WithA(accent, 0.08f));
         LanEllipse(800f, 40f, 180f, 180f, WithA(accent, 0.07f));
@@ -2013,7 +2012,13 @@ public partial class Main : IGuandanNetGame
         float listW = listRight - listLeft;
         float listCx = (listLeft + listRight) / 2f;
         float botCy = SafeH - 42f;       // 底部行中心
-        float noteCy = (308f + botCy) / 2f; // 两主按钮之间小字行
+        float dividerX = (leftCx + 160f + listLeft) * .5f;
+        float dividerBottom = botCy + 23f;
+        Panel(overlayLayer, dividerX, (110f + dividerBottom) * .5f,
+            1f, dividerBottom - 110f, WithA(accent,.28f),false);
+        float createY = Mathf.Min(308f, botCy - 74f);
+        float shift = 308f - createY;
+        float noteCy = (createY + botCy) / 2f; // 两主按钮之间小字行
 
         // 标题/副标题/主题线 + 右上返回（左箭头图标+文字，次按钮）
         LabelLeft(overlayLayer, online ? "在线联机" : "局域网联机",
@@ -2050,15 +2055,15 @@ public partial class Main : IGuandanNetGame
 
         yield return null;
         // 左栏创建区：+ 圆标/创建房间/说明/立即开房/小字/复制邀请
-        LanEllipse(leftCx, 190f, 62f, 62f, accent);
-        Label(overlayLayer, "＋", 36, ink, leftCx, 192f, 52, 46);
-        Label(overlayLayer, "创建房间", 30, Color.white, leftCx, 240f,
+        LanEllipse(leftCx, 190f-shift*.4f, 62f-shift*.5f, 62f-shift*.5f, accent);
+        Label(overlayLayer, "＋", 36, ink, leftCx, 192f-shift*.4f, 52, 46);
+        Label(overlayLayer, "创建房间", 30, Color.white, leftCx, 240f-shift*.8f,
             220, 40);
         Label(overlayLayer,
             online ? "开房生成房间号，发给朋友"
                    : "开房后，附近朋友会自动看到",
-            16, subBlue, leftCx, 266f, 320, 24);
-        Btn(overlayLayer, "立即开房", leftCx, 308f, 300f, 46f,
+            16, subBlue, leftCx, 266f-shift, 320, 24);
+        Btn(overlayLayer, "立即开房", leftCx, createY, 300f, 46f,
             true, 20f, () => LanActivate("lan_open_settings"));
         // 小字行：错误/状态优先，其次邀请预检提示/自测入口/提示
         if (lan.ErrorText != "")
@@ -2675,6 +2680,12 @@ public partial class Main : IGuandanNetGame
         lanSearchDot = lanEntrySearchDot;
         lanScrollThumb = lanEntryScrollThumb;
         lanListContentRt = lanEntryListRt;
+        // Restore this lobby’s geometry before resuming the next build step.
+        lanListViewTop = lanEntryListViewTop;
+        lanListViewH = lanEntryListViewH;
+        lanListContentH = lanEntryListContentH;
+        lanListThumbX = lanEntryListThumbX;
+        lanListThumbH = lanEntryListThumbH;
         var keepNote = lanDynNoteLabel;
         var keepStatus = lanDynStatusLabel;
         var keepNoteBtn = lanDynNoteBtn;
@@ -3109,6 +3120,12 @@ public partial class Main : IGuandanNetGame
         lanSearchDot = onlineEntrySearchDot;
         lanScrollThumb = onlineEntryScrollThumb;
         lanListContentRt = onlineEntryListRt;
+        // Restore this lobby’s geometry before resuming the next build step.
+        lanListViewTop = onlineEntryListViewTop;
+        lanListViewH = onlineEntryListViewH;
+        lanListContentH = onlineEntryListContentH;
+        lanListThumbX = onlineEntryListThumbX;
+        lanListThumbH = onlineEntryListThumbH;
         var keepNote = lanDynNoteLabel;
         var keepStatus = lanDynStatusLabel;
         var keepNoteBtn = lanDynNoteBtn;

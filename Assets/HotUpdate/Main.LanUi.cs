@@ -2,7 +2,7 @@
 //
 // 对照 Godot 版 project/scripts/main.gd 的联机页与 _net_* 一组逻辑移植：
 //  · 大厅：未进房时是在线/局域网统一骨架入口页（V1.7 定版：
-//    左昵称胶囊+创建区，右可滚动房间列表，底部 6 位房间号+
+//    左昵称胶囊+创建区，右可滚动房间列表，6 位房间号+
 //    加入+粘贴邀请，双主题按钮；局域网开房生成 6 位房间号，
 //    输号按号匹配发现房间，邀请链接带房主地址粘贴加入）；
 //    建房/加入后是围桌椭圆桌 + 上下左右四
@@ -121,6 +121,44 @@ public partial class Main : IGuandanNetGame
     private bool lanLobbyRebuildPending; // 输入中暂缓的大厅重建
     private InputField lanCodeInput;
     private string lanCodeText = "";
+    // 手机横屏键盘会遮住底部。顶行右侧给返回键保留 112 + 12。
+    private bool topRoomInput;
+    private void UsePlatformRoomLayout()
+    {
+        topRoomInput = Application.platform == RuntimePlatform.Android
+            || Application.platform == RuntimePlatform.IPhonePlayer;
+    }
+
+    // 只规范纯房间号。邀请链接和文字仍由原有解析器识别，不拼接不同字段的数字。
+    private static string NormalizeRoomEntry(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        var digits = new System.Text.StringBuilder(6);
+        foreach (char c in raw)
+        {
+            if (char.IsWhiteSpace(c)) continue;
+            if (c >= '0' && c <= '9') digits.Append(c);
+            else if (c >= '０' && c <= '９') digits.Append((char)('0' + (c - '０')));
+            else return raw;
+        }
+        return digits.ToString();
+    }
+
+    // 规范化仅移除空白、等长替换全角数字。分别映射选区两端，保留反向选择。
+    private static int RoomEntryOffset(string raw, int position)
+    {
+        int offset = 0;
+        for (int i = 0; i < position && i < raw.Length; i++)
+            if (!char.IsWhiteSpace(raw[i])) offset++;
+        return offset;
+    }
+
+    private static bool CompleteRoomEntry(string code)
+    {
+        if (code == null || code.Length != 6) return false;
+        foreach (char c in code) if (c < '0' || c > '9') return false;
+        return true;
+    }
     private InputField lanRoomPwdInput;
     private string lanRoomPwdText = "";
     private InputField lanPwdInput;
@@ -621,6 +659,7 @@ public partial class Main : IGuandanNetGame
     // ------------------------------------------------------------ 初始化/声音
     private void LanInit()
     {
+        UsePlatformRoomLayout();
         if (lanSound == null)
         {
             lanSound = gameObject.AddComponent<GuandanSound>();
@@ -732,7 +771,7 @@ public partial class Main : IGuandanNetGame
         lanPastePending = false;
         if (overlay != "lan" || lan == null
             || lan.State != "idle") return;
-        string clip = text ?? "";
+        string clip = NormalizeRoomEntry(text);
         string lanHost, lanCode;
         int lanPort;
         bool isLanInvite = GuandanLan.ExtractLanInvite(clip,
@@ -1955,7 +1994,7 @@ public partial class Main : IGuandanNetGame
     // 在线/局域网同一坐标骨架（定版图 online-lan-lobby-unified-
     // mockup-v2）：左栏昵称胶囊+创建区+立即开房+复制邀请链接，
     // 右栏列表标题/状态点/刷新（图标搜索时旋转）+可滚动房间
-    // 列表（标题与底部行固定）+底部 6 位房间号/加入/粘贴邀请。
+    // 列表（标题与底部行固定）+6 位房间号/加入/粘贴邀请。
     // 按钮全部走设置双主题 Btn：国风朱红主/玉绿次金边圆角 10，
     // 电竞蓝紫斜切主/霓虹描边次；所有「加入」同主按钮色。
     private void BuildOnlineEntryPage()
@@ -2055,14 +2094,14 @@ public partial class Main : IGuandanNetGame
 
         yield return null;
         // 左栏创建区：+ 圆标/创建房间/说明/立即开房/小字/复制邀请
-        LanEllipse(leftCx, 190f-shift*.4f, 62f-shift*.5f, 62f-shift*.5f, accent);
+        LanEllipse(leftCx, 190f-shift*.4f, 62f-shift*.85f, 62f-shift*.85f, accent);
         Label(overlayLayer, "＋", 36, ink, leftCx, 192f-shift*.4f, 52, 46);
-        Label(overlayLayer, "创建房间", 30, Color.white, leftCx, 240f-shift*.8f,
+        Label(overlayLayer, "创建房间", 30, Color.white, leftCx, 239f-shift,
             220, 40);
         Label(overlayLayer,
             online ? "开房生成房间号，发给朋友"
                    : "开房后，附近朋友会自动看到",
-            16, subBlue, leftCx, 266f-shift, 320, 24);
+            16, subBlue, leftCx, 267f-shift, 320, 24);
         Btn(overlayLayer, "立即开房", leftCx, createY, 300f, 46f,
             true, 20f, () => LanActivate("lan_open_settings"));
         // 小字行：错误/状态优先，其次邀请预检提示/自测入口/提示
@@ -2156,7 +2195,8 @@ public partial class Main : IGuandanNetGame
 
         yield return null;
         // 右栏房间列表：真滚动（标题/底部行固定，列表上提）
-        float viewTop = 156f, viewBot = botCy - 32f;
+        bool topInput = topRoomInput;
+        float viewTop = 156f, viewBot = topInput ? botCy + 23f : botCy - 32f;
         float viewH = viewBot - viewTop;
         const float rowH = 56f, pitch = 64f;
         float contentH = Mathf.Max(viewH, roomCount * pitch + 8f);
@@ -2192,7 +2232,7 @@ public partial class Main : IGuandanNetGame
                 20, WithA(subBlue, 0.95f), listCx,
                 vy(viewTop + viewH / 2f - 18f), 400, 30);
             string emptyHint = online
-                ? "让朋友先创建房间，或在下面输房间号加入"
+                ? "让朋友先创建房间，或输入房间号加入"
 #if UNITY_ANDROID
                 : "让朋友先创建房间；确保与朋友连同一 WiFi";
 #else
@@ -2260,20 +2300,35 @@ public partial class Main : IGuandanNetGame
         }
 
         yield return null;
-        // 右栏底部行：6 位房间号 + 加入（主）+ 粘贴邀请（次）
-        float pasteW = 140f, joinW = 104f, gap = 8f;
-        float pasteCx = listRight - pasteW / 2f;
+        float joinY = topInput ? 54f : botCy;
+        float pasteW = topInput ? 106f : 140f, joinW = topInput ? 76f : 104f, gap = 8f;
+        float pasteCx = listRight - (topInput ? 124f : 0f) - pasteW / 2f;
         float joinCx = pasteCx - pasteW / 2f - gap - joinW / 2f;
-        float inputRight = joinCx - joinW / 2f - gap;
-        float inputW = inputRight - listLeft;
-        lanCodeInput = LanMakeInput(listLeft + inputW / 2f, botCy,
-            inputW, 46f, "6 位房间号", lanCodeText, 6, 20f, true,
-            v => lanCodeText = v, 16f, 12f, 12f, accent, inputBg);
-        Btn(overlayLayer, "加入", joinCx, botCy, joinW, 46f,
-            true, 20f,
+        float inputW = joinCx - joinW / 2f - gap - listLeft;
+        // 允许系统粘贴带空白的内容，再检查六位，避免先截断后误入其他房间。
+        var codeField = LanMakeInput(listLeft + inputW / 2f, joinY,
+            inputW, 46f, "6 位房间号", lanCodeText, 64, topInput ? 17f : 20f, true,
+            null, 16f, 12f, 12f, accent, inputBg);
+        lanCodeInput = codeField;
+        codeField.onValueChanged.AddListener(value =>
+        {
+            string number = NormalizeRoomEntry(value);
+            if (number != value)
+            {
+                int anchor = RoomEntryOffset(value, codeField.selectionAnchorPosition);
+                int focus = RoomEntryOffset(value, codeField.selectionFocusPosition);
+                // 避免再次触发输入回调。写回后让 Unity 将光标位置同步给系统键盘。
+                codeField.SetTextWithoutNotify(number);
+                codeField.selectionAnchorPosition = anchor;
+                codeField.selectionFocusPosition = focus;
+            }
+            if (lanCodeInput == codeField) lanCodeText = number;
+        });
+        Btn(overlayLayer, "加入", joinCx, joinY, joinW, 46f,
+            true, topInput ? 18f : 20f,
             () => LanActivate(online ? "online_join" : "lan_join"));
-        Btn(overlayLayer, "粘贴邀请", pasteCx, botCy, pasteW, 46f,
-            false, 17f, LanPasteInvite);
+        Btn(overlayLayer, "粘贴邀请", pasteCx, joinY, pasteW, 46f,
+            false, topInput ? 16f : 17f, LanPasteInvite);
 
         yield return null;
         // 在线密码房输密码弹窗（加入同主按钮色，取消次按钮）
@@ -2983,7 +3038,7 @@ public partial class Main : IGuandanNetGame
                 WithA(subBlue, 0.95f), listCx,
                 vy(viewTop + viewH / 2f - 18f), 400, 30);
             Label(content,
-                "让朋友先创建房间，或在下面输房间号加入",
+                "让朋友先创建房间，或输入房间号加入",
                 14, WithA(subBlue, 0.7f), listCx,
                 vy(viewTop + viewH / 2f + 14f), listW - 16f, 22);
         }
@@ -4884,6 +4939,11 @@ public partial class Main : IGuandanNetGame
         LanCaptureInputs();
         lan.Nickname = (lanNickText ?? "").Trim();
         LanClick();
+        if ((id == "lan_join" || id == "online_join") && !CompleteRoomEntry(lanCodeText))
+        {
+            ShowToast(string.IsNullOrEmpty(lanCodeText) ? "请输入 6 位房间号" : "房间号应为 6 位数字，邀请链接请点「粘贴邀请」");
+            return;
+        }
         switch (id)
         {
             case "lan_create":
